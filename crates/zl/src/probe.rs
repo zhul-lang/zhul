@@ -1140,7 +1140,13 @@ fn cmdline(cmd: &str, args: &[String]) -> String {
 /// 但那是**正常**的（我们要连它）；真正要挡的是"这个端口被**别的**东西占着"。
 fn port_in_use(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok()
+    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok() {
+        return true;
+    }
+    matches!(
+        std::net::TcpListener::bind(addr),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
+    )
 }
 
 /// 等 GDB server 把端口监听起来（**只认端口**：server 说"等连接"但没监听不算数）。

@@ -394,10 +394,37 @@ fn bare_busy_wait_calls_the_chip_delay() {
 // ══ A4. 没有实现的芯片包 ⇒ C 编译期 `#error` 点名（不是链接期缺符号）═══════════
 #[test]
 fn bare_missing_chip_delay_is_a_named_compile_error() {
+    // 真实 `st/stm32f401ccu6` 已在 task-106 补齐 `zl_delay_us`，因此构造一份剥离
+    // `zl_delay_us` 声明的最小芯片包副本，专门验证「缺驱动时必须 C 编译期 #error 点名」。
+    let stub_chip = workspace_root().join("target/zl-e2e/lang-primitives-stub-nodelay");
+    let _ = std::fs::remove_dir_all(&stub_chip);
+    std::fs::create_dir_all(&stub_chip).expect("建 stub 芯片目录");
+    let src_chip = chip("stm32f401ccu6");
+    for f in [
+        "zl.toml",
+        "chip.toml",
+        "registers.h",
+        "registers.c",
+        "interrupts.h",
+    ] {
+        let p = src_chip.join(f);
+        if p.is_file() {
+            std::fs::copy(&p, stub_chip.join(f)).expect("复制芯片文件");
+        }
+    }
+    let drv = std::fs::read_to_string(src_chip.join("drivers.h")).expect("读 drivers.h");
+    let stripped: String = drv
+        .lines()
+        .filter(|l| !l.contains("zl_delay_us"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(stub_chip.join("drivers.h"), stripped).expect("写剥离后的 drivers.h");
+
     let dir = project(
         "bare-f401",
-        &[("st/stm32f401ccu6", chip("stm32f401ccu6"))],
-        r#"// F401 的芯片包**没有** zl_delay_us ⇒ 真机档用 busy_wait_us 必须在编译期被点名
+        &[("st/stm32f401ccu6", stub_chip)],
+        r#"// 芯片包没有 zl_delay_us ⇒ 真机档用 busy_wait_us 必须在编译期被点名
 import "st/stm32f401ccu6" as chip
 
 periph line: Gpio.Output on chip.pa0

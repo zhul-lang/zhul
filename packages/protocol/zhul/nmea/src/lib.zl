@@ -214,8 +214,8 @@ pub fn get_u16(inout st: Buf, at: u8) -> u16 {
 
 /// 写小端 u16。
 pub fn set_u16(inout st: Buf, at: u8, v: u16) {
-  st[at] = v as u8
-  st[at + 1u8] = (v >> 8) as u8
+  st[at] = (v and 0xFFu16) as u8
+  st[at + 1u8] = ((v >> 8) and 0xFFu16) as u8
 }
 
 /// 小端 u32。
@@ -225,10 +225,10 @@ pub fn get_u32(inout st: Buf, at: u8) -> u32 {
 
 /// 写小端 u32。
 pub fn set_u32(inout st: Buf, at: u8, v: u32) {
-  st[at] = v as u8
-  st[at + 1u8] = (v >> 8) as u8
-  st[at + 2u8] = (v >> 16) as u8
-  st[at + 3u8] = (v >> 24) as u8
+  st[at] = (v and 0xFFu32) as u8
+  st[at + 1u8] = ((v >> 8) and 0xFFu32) as u8
+  st[at + 2u8] = ((v >> 16) and 0xFFu32) as u8
+  st[at + 3u8] = ((v >> 24) and 0xFFu32) as u8
 }
 
 /// 小端 i32（两补数，与 `set_i32` 对称）。

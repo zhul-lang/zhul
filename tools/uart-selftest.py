@@ -275,14 +275,19 @@ _BAUD = {
 class SerialPort:
     """最小串口：raw 8N1、无流控、非阻塞 + select。"""
 
-    def __init__(self, path: str, baud: int = DEFAULT_BAUD):
+    def __init__(self, path: str, baud: int = DEFAULT_BAUD, preopened_fd: int | None = None):
         self.path = path
         self.baud = baud
         self.fd = -1
+        self._preopened_fd = preopened_fd
 
     def open(self) -> None:
         try:
-            self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            if self._preopened_fd is not None:
+                self.fd = os.dup(self._preopened_fd)
+                os.set_blocking(self.fd, False)
+            else:
+                self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         except OSError as exc:
             raise SerialError(f"打不开串口 {self.path}：{exc}") from exc
         try:
@@ -1007,8 +1012,11 @@ def run_fixture(args, mode: str) -> dict:
     stop = threading.Event()
     board = FakeBoard(master, args.fixture, args.bytes, stop, args.encoding)
     board.start()
-    slave_path = os.ttyname(slave)
-    ser = SerialPort(slave_path, args.baud)
+    try:
+        slave_path = os.ttyname(slave)
+    except OSError:
+        slave_path = f"<pty-fd:{slave}>"
+    ser = SerialPort(slave_path, args.baud, preopened_fd=slave)
     try:
         ser.open()
         return run_mode(args, mode, ser, boot_wait=0.02)

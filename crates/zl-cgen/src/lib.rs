@@ -4363,7 +4363,7 @@ impl<'a> Gen<'a> {
         // **只对 Uart 族**：`accepts` 里的整数按十进制 ASCII（`Uart.write`/`write_line`）。
         // 其它族（如 I2c 的 `accepts` 只用于放宽地址类型 u8/u16）**不能**走十进制转换，
         // 否则会生成 `zl_uart_write(...)`（task-178 实测踩到：ssd1306 示例编不过）。
-        if family == Some("Uart")
+        if matches!(family, Some("Uart") | Some("FakeUart"))
             && !sig.accepts.is_empty()
             && let Some(arg) = args.first()
             && matches!(arg.ty(), Ty::U8 | Ty::U16 | Ty::U32)
@@ -4434,6 +4434,12 @@ impl<'a> Gen<'a> {
                 return format!("(({to_c}){s})");
             }
         };
+        if let Expr::Const(Const::Int(x), _) = inner
+            && *x >= min
+            && *x <= max
+        {
+            return format!("(({to_c}){s})");
+        }
         let signed_src = matches!(from, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64);
         let cond = if signed_src {
             format!("{v} < ({from_c})({min}) || {v} > ({from_c})({max})")

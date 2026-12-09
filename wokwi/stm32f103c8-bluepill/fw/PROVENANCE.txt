@@ -2,15 +2,15 @@
 # 作用：钉住 fw/ 里的固件是哪份源码、哪个 zl 编出来的（cargo test --test wokwi_handoff 会核对）。
 zl_version = zl 0.3.0
 source = examples/wokwi-bluepill/main.zl
-source_sha256 = 30693435b48fd51939e4b70a422af5377c10913ecbcfbb218a53310e271f7ea9
-source_bytes = 4308
+source_sha256 = ba2566b31339fb20f39b7deb4a5d975d802703d1b20d503b2c4b681e042949ea
+source_bytes = 4305
 source_lines = 104
 build_cmd = zl build --release --target thumbv7m-none-eabi examples/wokwi-bluepill/main.zl
-app_bin_bytes = 3232
-app_hex_bytes = 8916
+app_bin_bytes = 3492
+app_hex_bytes = 9640
 app_elf_bytes = 134316
 vector_sp = 0x20005000
-vector_reset = 0x080007C5
+vector_reset = 0x080007D5
 flash_len_used_of = 65536
 elf_machine = 40
 hex_base = 0x08000000

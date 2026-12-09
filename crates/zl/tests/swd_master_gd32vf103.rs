@@ -202,8 +202,13 @@ fn fresh_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// 串行化 `build_example`：两个测试共用 `target/zl-build/rv32imac-release-swd-master-gd32vf103-main`，
+/// 并行跑会互相清理/覆盖 `app.elf`。
+static BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 构建示例的真机档并**读回产物**核对。返回（elf 路径，emit-c 目录）。
 fn build_example(cc: &str) -> (PathBuf, PathBuf) {
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = fresh_dir("target-build");
     let c_path = dir.join("main.c");
     let (ok, log) = sh(Command::new(zl()).current_dir(workspace_root()).args([

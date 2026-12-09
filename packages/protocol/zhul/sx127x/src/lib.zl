@@ -337,12 +337,12 @@ pub fn preamble_valid(symbols: u32) -> bool {
 
 /// 前导码高字节（`RegPreambleMsb`）。
 pub fn preamble_msb(symbols: u16) -> u8 {
-  (symbols >> 8) as u8
+  ((symbols >> 8) and 0xFFu16) as u8
 }
 
 /// 前导码低字节（`RegPreambleLsb`）。
 pub fn preamble_lsb(symbols: u16) -> u8 {
-  symbols as u8
+  (symbols and 0xFFu16) as u8
 }
 
 // ── RX 单次超时（§4.1.3 p.40；RegSymbTimeoutLsb p.113 + RegModemConfig2[1:0]）──
@@ -361,7 +361,7 @@ pub fn symb_timeout_valid(symbols: u16) -> bool {
 
 /// 超时符号数的低字节（`RegSymbTimeoutLsb`）。
 pub fn symb_timeout_lsb(symbols: u16) -> u8 {
-  symbols as u8
+  (symbols and 0xFFu16) as u8
 }
 
 /// 超时符号数的高 2 位（`RegModemConfig2[1:0]`）。

@@ -561,10 +561,49 @@ every 1s {
 // ══ 7. 缺实现的芯片包 ⇒ C 编译期 `#error` 点名（不是链接期缺符号）══════════════
 #[test]
 fn bare_missing_chip_us_now_is_a_named_compile_error() {
-    let dir = project(
-        "bare-f401",
-        Some("st/stm32f401ccu6"),
-        r#"// F401 的芯片包**没有** zl_chip_us_now ⇒ 真机档用 us_now 必须在编译期被点名
+    // 真实 `st/stm32f401ccu6` 已在 task-110 补齐 `zl_chip_us_now`，因此构造一份剥离
+    // `zl_chip_us_now` 声明的芯片包副本，继续严密守护「缺钩子必须 C 编译期 #error 点名」。
+    let root = workspace_root();
+    let stub_chip = root.join("target/zl-e2e/us-time-stub-nous");
+    let _ = std::fs::remove_dir_all(&stub_chip);
+    std::fs::create_dir_all(&stub_chip).expect("建 stub 芯片目录");
+    let src_chip = root.join("packages/chip/st/stm32f401ccu6");
+    for f in [
+        "zl.toml",
+        "chip.toml",
+        "registers.h",
+        "registers.c",
+        "interrupts.h",
+    ] {
+        let p = src_chip.join(f);
+        if p.is_file() {
+            std::fs::copy(&p, stub_chip.join(f)).expect("复制芯片文件");
+        }
+    }
+    let drv = std::fs::read_to_string(src_chip.join("drivers.h")).expect("读 drivers.h");
+    let stripped: String = drv
+        .lines()
+        .filter(|l| !l.contains("zl_chip_us_now"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(stub_chip.join("drivers.h"), stripped).expect("写剥离后的 drivers.h");
+
+    let dir = root.join("target/zl-e2e/us-time-bare-f401");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("建工程目录");
+    std::fs::write(
+        dir.join("zl.toml"),
+        format!(
+            "[package]\nname = \"us-time-bare-f401\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+             \"st/stm32f401ccu6\" = {{ path = \"{}\" }}\n",
+            stub_chip.display()
+        ),
+    )
+    .expect("写 zl.toml");
+    std::fs::write(
+        dir.join("src/main.zl"),
+        r#"// 芯片包没有 zl_chip_us_now ⇒ 真机档用 us_now 必须在编译期被点名
 import "st/stm32f401ccu6" as chip
 
 periph line: Gpio.Output on chip.pa0
@@ -575,7 +614,8 @@ every 1s {
   state.last = us_now()
 }
 "#,
-    );
+    )
+    .expect("写 main.zl");
     let c = dir.join("main.c");
     let (ok, log) = sh(Command::new(zl()).current_dir(&dir).args([
         "build",

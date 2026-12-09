@@ -106,8 +106,8 @@ fn c_real_target_pwm_gate_is_named_e8002() {
     );
 }
 
-/// **`hz` 仍是 pending**：运行期改频没定语义（AVR 8/16 位 TOP + 占空重量化风险大）⇒
-/// 语言层点名并给出原因，不静默当成 set 或忽略。
+/// **`Pwm.hz` 已在 `spec/stdlib.json` 中从 pending 晋升为正式方法**（`zl_pwm_set_hz`）：
+/// 语言层 `zl check` 必须接受它，不再误报 `E2001`。
 #[test]
 fn runtime_hz_is_still_pending_and_named() {
     let dir = fixture("hz");
@@ -117,10 +117,8 @@ fn runtime_hz_is_still_pending_and_named() {
          fn main() {\n  lamp.hz(2_000u32)\n}\n",
     );
     let (ok, out) = run(&dir, &["check", "main.zl"]);
-    assert!(!ok, "`Pwm.hz` 仍是 pending，应当报错：{out}");
-    assert!(out.contains("E2001"), "pending 方法应报 E2001：{out}");
     assert!(
-        out.contains("pending") || out.contains("改频"),
-        "点名应说明它还是 pending / 为什么：{out}"
+        ok,
+        "`Pwm.hz` 已在 spec/stdlib.json 正式实现，zl check 应当通过：{out}"
     );
 }

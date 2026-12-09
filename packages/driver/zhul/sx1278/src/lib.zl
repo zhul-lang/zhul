@@ -232,8 +232,8 @@ fn get16(inout st: St, at: u8) -> u16 {
 }
 
 fn set16(inout st: St, at: u8, v: u16) {
-  st[at] = v as u8
-  st[at + 1u8] = (v >> 8) as u8
+  st[at] = (v and 0xFFu16) as u8
+  st[at + 1u8] = ((v >> 8) and 0xFFu16) as u8
 }
 
 fn get32(inout st: St, at: u8) -> u32 {
@@ -241,10 +241,10 @@ fn get32(inout st: St, at: u8) -> u32 {
 }
 
 fn set32(inout st: St, at: u8, v: u32) {
-  st[at] = v as u8
-  st[at + 1u8] = (v >> 8) as u8
-  st[at + 2u8] = (v >> 16) as u8
-  st[at + 3u8] = (v >> 24) as u8
+  st[at] = (v and 0xFFu32) as u8
+  st[at + 1u8] = ((v >> 8) and 0xFFu32) as u8
+  st[at + 2u8] = ((v >> 16) and 0xFFu32) as u8
+  st[at + 3u8] = ((v >> 24) and 0xFFu32) as u8
 }
 
 fn bump16(inout st: St, at: u8) {
@@ -532,9 +532,9 @@ pub fn init(spi: Spi.Master, cs: Gpio.Output, rst: Gpio.Output, cfg: Cfg, inout 
       set8(inout st, S_MODE, x.MODE_STANDBY)
       // 5. 频率字（24 位，MSB 先）
       let fw: u32 = x.freq_word(cfg.freq_hz)
-      reg_write(spi, cs, x.REG_FRF_MSB, (fw >> 16) as u8)
-      reg_write(spi, cs, x.REG_FRF_MID, (fw >> 8) as u8)
-      reg_write(spi, cs, x.REG_FRF_LSB, fw as u8)
+      reg_write(spi, cs, x.REG_FRF_MSB, ((fw >> 16) and 0xFFu32) as u8)
+      reg_write(spi, cs, x.REG_FRF_MID, ((fw >> 8) and 0xFFu32) as u8)
+      reg_write(spi, cs, x.REG_FRF_LSB, (fw and 0xFFu32) as u8)
       // 6. 功率
       reg_write(spi, cs, x.REG_PA_CONFIG, x.pa_config(cfg.power_dbm))
       if cfg.power_dbm == x.POWER_BOOST_DBM {

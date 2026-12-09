@@ -52,12 +52,12 @@ invert_driver = true       # 驱动已实现 `zl_pwm_init_pin_ex`（按 invert �
 [pin.pc13]
 port = "C"
 bit = 13
-caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Gpio.InputPullUp", "Gpio.Exti"]
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
 
 [pin.pa0]
 port = "A"
 bit = 0
-caps = ["Gpio.InputPullDown", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+caps = ["Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Adc", "Gpio.Exti"]
 
 [pin.pa1]
 port = "A"

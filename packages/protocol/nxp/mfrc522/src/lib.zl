@@ -614,12 +614,12 @@ pub fn crc_a(in f: Frame, n: u8) -> u16 {
 
 /// CRC 的低字节（**线路上先发低字节**；MF0ICU1 Fig 14 p.16 的画法 `C0 C1`）。
 pub fn crc_lo(crc: u16) -> u8 {
-  crc as u8
+  (crc and 0xFFu16) as u8
 }
 
 /// CRC 的高字节（**后发**）。
 pub fn crc_hi(crc: u16) -> u8 {
-  (crc >> 8) as u8
+  ((crc >> 8) and 0xFFu16) as u8
 }
 
 /// 把 CRC 追加到 `f[n]`、`f[n+1]`（低字节在前），返回新的长度 `n+2`。
