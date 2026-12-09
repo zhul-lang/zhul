@@ -8,7 +8,12 @@ description = "仿真适配层：Renode 平台与设备模型 shim、QEMU 冒烟
 
 [dependencies]
 zl-hir.workspace = true
+zl-mir.workspace = true
 zl-diag.workspace = true
+
+[dev-dependencies]
+zl-text.workspace = true
+zl-syntax.workspace = true
 
 [lints]
 workspace = true
