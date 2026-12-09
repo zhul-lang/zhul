@@ -318,25 +318,25 @@ pub fn last_fix(inout st: St, t_ms: u32) -> Fix {
   let stamp: u32 = nmea.get_u32(inout st, G_STAMP)
   let age: u32 = t_ms -% stamp
   Fix(
-    valid = valid,
-    talker = nmea.get_u8(inout st, G_TLK),
-    quality = nmea.get_u8(inout st, G_QUAL),
-    sats = nmea.get_u8(inout st, G_SATS),
-    lat_e7 = nmea.get_i32(inout st, G_LAT),
-    lon_e7 = nmea.get_i32(inout st, G_LON),
-    alt_cm = nmea.get_i32(inout st, G_ALT),
-    utc_cs = nmea.get_u32(inout st, G_UTC),
-    year = nmea.get_u16(inout st, G_YEAR),
-    month = nmea.get_u8(inout st, G_MON),
-    day = nmea.get_u8(inout st, G_DAY),
-    speed_kn_c = nmea.get_u16(inout st, G_SPD),
-    course_cdeg = nmea.get_u16(inout st, G_CRS),
-    stamp_ms = stamp,
-    age_ms = age,
-    from_gga = (f and FLAG_GGA) != 0u8,
-    from_rmc = (f and FLAG_RMC) != 0u8,
-    has_alt = (f and FLAG_ALT) != 0u8,
-    has_date = (f and FLAG_DATE) != 0u8,
+  valid = valid,
+  talker = nmea.get_u8(inout st, G_TLK),
+  quality = nmea.get_u8(inout st, G_QUAL),
+  sats = nmea.get_u8(inout st, G_SATS),
+  lat_e7 = nmea.get_i32(inout st, G_LAT),
+  lon_e7 = nmea.get_i32(inout st, G_LON),
+  alt_cm = nmea.get_i32(inout st, G_ALT),
+  utc_cs = nmea.get_u32(inout st, G_UTC),
+  year = nmea.get_u16(inout st, G_YEAR),
+  month = nmea.get_u8(inout st, G_MON),
+  day = nmea.get_u8(inout st, G_DAY),
+  speed_kn_c = nmea.get_u16(inout st, G_SPD),
+  course_cdeg = nmea.get_u16(inout st, G_CRS),
+  stamp_ms = stamp,
+  age_ms = age,
+  from_gga = (f and FLAG_GGA) != 0u8,
+  from_rmc = (f and FLAG_RMC) != 0u8,
+  has_alt = (f and FLAG_ALT) != 0u8,
+  has_date = (f and FLAG_DATE) != 0u8,
   )
 }
 
@@ -609,11 +609,11 @@ fn t_diag(in s: u8[96], n: u16) -> Diag {
   reset(inout st)
   feed_bytes(inout line, inout st, in s, n, 0u32)
   Diag(
-    bad = bad(inout st),
-    err = error(inout st),
-    ign = ignored(inout st),
-    msgs = msgs(inout st),
-    framed = frames(inout st) > 0u16,
+  bad = bad(inout st),
+  err = error(inout st),
+  ign = ignored(inout st),
+  msgs = msgs(inout st),
+  framed = frames(inout st) > 0u16,
   )
 }
 
@@ -676,14 +676,14 @@ fn t_split(in s: u8[96], n: u16, chunk: u16) -> Split {
   }
   let cf: Fix = last_fix(inout c_st, 500u32)
   Split(
-    lat_whole = wf.lat_e7,
-    lat_chunked = cf.lat_e7,
-    lon_whole = wf.lon_e7,
-    lon_chunked = cf.lon_e7,
-    msgs_whole = msgs(inout w_st),
-    msgs_chunked = msgs(inout c_st),
-    bad_whole = bad(inout w_st),
-    bad_chunked = bad(inout c_st),
+  lat_whole = wf.lat_e7,
+  lat_chunked = cf.lat_e7,
+  lon_whole = wf.lon_e7,
+  lon_chunked = cf.lon_e7,
+  msgs_whole = msgs(inout w_st),
+  msgs_chunked = msgs(inout c_st),
+  bad_whole = bad(inout w_st),
+  bad_chunked = bad(inout c_st),
   )
 }
 

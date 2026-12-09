@@ -147,17 +147,17 @@ fn eq7(in line: LineBuf, n: u16, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8
 }
 
 fn eq9(
-  in line: LineBuf,
-  n: u16,
-  a: u8,
-  b: u8,
-  c: u8,
-  d: u8,
-  e: u8,
-  f: u8,
-  g: u8,
-  h: u8,
-  i: u8,
+in line: LineBuf,
+n: u16,
+a: u8,
+b: u8,
+c: u8,
+d: u8,
+e: u8,
+f: u8,
+g: u8,
+h: u8,
+i: u8,
 ) -> bool {
   n == 9u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d) and byte_is(line, n, 4u16, e) and byte_is(line, n, 5u16, f) and byte_is(line, n, 6u16, g) and byte_is(line, n, 7u16, h) and byte_is(line, n, 8u16, i)
 }
@@ -470,11 +470,11 @@ pub fn recvd_data_at(in line: LineBuf, n: u16) -> u16 {
 /// · `budget`：最多尝试读取的次数（命中一个字节算一次，读到 `Empty` 也算一次）——
 ///   它给循环一个**静态上界**，所以本函数可以在 `every` 任务里直接调用（E9207）。
 pub fn read_line(
-  console: Uart,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   let len: u16 = 0
   let out: AtResult = Timeout
@@ -562,11 +562,11 @@ pub fn wait_prompt(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32,
 /// （`AT+CWJAP` 的 `WIFI CONNECTED` / `WIFI GOT IP`、`AT+CIPSTART` 的 `CONNECT`），
 /// 只读一行会把"通知"当成命令的结论。
 pub fn wait_result(
-  console: Uart,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   let out: AtResult = Timeout
   for i in 0u16..8 {
@@ -639,14 +639,14 @@ pub fn drain(console: Uart, budget: u16) -> u16 {
 /// · `BadFrame`：`+IPD` 但头形状非法（无法知道长度 ⇒ 流会失步，调用方必须重新同步）
 /// · `Timeout`：期限或预算先用完（半个帧也丢，不假装收到了）
 pub fn read_ipd(
-  console: Uart,
-  inout line: LineBuf,
-  inout payload: Buf,
-  mux: u8,
-  dinfo: u8,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+inout line: LineBuf,
+inout payload: Buf,
+mux: u8,
+dinfo: u8,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> IpdResult {
   let len: u16 = 0
   let out: IpdResult = IpdTimeout
@@ -751,11 +751,11 @@ pub fn at_reset(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, bu
 
 /// 等模块启动完成（读到 `ready`）。
 pub fn at_wait_ready(
-  console: Uart,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   let out: AtResult = Timeout
   for i in 0u16..8 {
@@ -789,12 +789,12 @@ pub fn at_wait_ready(
 
 /// `AT+CWMODE=<mode>`：设 WiFi 模式（Wi-Fi AT Commands：响应 `OK`）。
 pub fn at_set_mode(
-  console: Uart,
-  mode: u8,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+mode: u8,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([65u8, 84u8, 43u8, 67u8, 87u8, 77u8, 79u8, 68u8, 69u8, 61u8]) // "AT+CWMODE="
   put_dec(console, mode as u16)
@@ -811,15 +811,15 @@ pub fn at_set_mode(
 /// 注意：SSID 最长 32 字节、密码最长 64 字节（文档），两者都走 `Buf = u8[64]`；
 /// 含 `,` `"` `\` 的 SSID/密码按文档要求需要转义，本函数**不做转义**（如实登记）。
 pub fn at_join_ap(
-  console: Uart,
-  in ssid: Buf,
-  ssid_len: u16,
-  in pwd: Buf,
-  pwd_len: u16,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+in ssid: Buf,
+ssid_len: u16,
+in pwd: Buf,
+pwd_len: u16,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> JoinResult {
   console.write([65u8, 84u8, 43u8, 67u8, 87u8, 74u8, 65u8, 80u8, 61u8, 34u8]) // "AT+CWJAP=\""
   put_bytes(console, ssid, ssid_len)
@@ -875,12 +875,12 @@ pub fn at_join_ap(
 
 /// `AT+CIPMUX=<mode>`：单/多连接（TCP/IP AT Commands：响应 `OK`）。
 pub fn at_set_mux(
-  console: Uart,
-  mux: u8,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+mux: u8,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 77u8, 85u8, 88u8, 61u8]) // "AT+CIPMUX="
   put_dec(console, mux as u16)
@@ -890,15 +890,15 @@ pub fn at_set_mux(
 
 /// `AT+CIPRECVMODE=<mode>`：主动（`+IPD` 推送）/ 被动（缓冲区取）接收模式。
 pub fn at_set_recv_mode(
-  console: Uart,
-  mode: u8,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+mode: u8,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 77u8, 79u8, 68u8, 69u8, 61u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 77u8, 79u8, 68u8, 69u8, 61u8,
   ]) // "AT+CIPRECVMODE="
   put_dec(console, mode as u16)
   put_crlf(console)
@@ -907,15 +907,15 @@ pub fn at_set_recv_mode(
 
 /// `AT+CIPDINFO=<mode>`：`+IPD` 里带不带远端 IP/端口。
 pub fn at_set_dinfo(
-  console: Uart,
-  mode: u8,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+mode: u8,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 68u8, 73u8, 78u8, 70u8, 79u8, 61u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 68u8, 73u8, 78u8, 70u8, 79u8, 61u8,
   ]) // "AT+CIPDINFO="
   put_dec(console, mode as u16)
   put_crlf(console)
@@ -927,18 +927,18 @@ pub fn at_set_dinfo(
 /// 响应（TCP/IP AT Commands）：`CONNECT` 然后 `OK`；失败是 `ERROR` / `ALREADY CONNECTED`。
 /// `wait_result` 会把 `CONNECT` 当通知跳过、以 `OK` 为结论。
 pub fn at_tcp_connect(
-  console: Uart,
-  in host: Buf,
-  host_len: u16,
-  port: u16,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+in host: Buf,
+host_len: u16,
+port: u16,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 84u8, 65u8, 82u8, 84u8, 61u8, 34u8, 84u8, 67u8, 80u8,
-    34u8, 44u8, 34u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 84u8, 65u8, 82u8, 84u8, 61u8, 34u8, 84u8, 67u8, 80u8,
+  34u8, 44u8, 34u8,
   ]) // "AT+CIPSTART=\"TCP\",\""
   put_bytes(console, host, host_len)
   console.write([34u8, 44u8]) // "\","
@@ -955,16 +955,16 @@ pub fn at_tcp_connect(
 /// 数据发完等 `SEND OK`；`ERROR`/`SEND FAIL` → `Failed`，`busy…` → `Busy`。
 /// 提示符没等到就**不发数据**（`busy` 那条路径下断言过：发送字节数不变）。
 pub fn at_send(
-  console: Uart,
-  in data: Buf,
-  n: u16,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+in data: Buf,
+n: u16,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 69u8, 78u8, 68u8, 61u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 69u8, 78u8, 68u8, 61u8,
   ]) // "AT+CIPSEND="
   put_dec(console, n)
   put_crlf(console)
@@ -1020,16 +1020,16 @@ pub fn at_send(
 /// 所以载荷里出现 CR/LF 会被截断；`LineBuf` 只有 96 字节，单次可取的数据另有上限。
 /// 要收二进制/大块数据用**主动模式**的 `read_ipd`（长度前缀，没有这个限制）。
 pub fn at_recv_data(
-  console: Uart,
-  want: u16,
-  inout line: LineBuf,
-  inout payload: Buf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+want: u16,
+inout line: LineBuf,
+inout payload: Buf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> RecvResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 68u8, 65u8, 84u8, 65u8, 61u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 68u8, 65u8, 84u8, 65u8, 61u8,
   ]) // "AT+CIPRECVDATA="
   put_dec(console, want)
   put_crlf(console)
@@ -1089,7 +1089,7 @@ pub fn at_recv_data(
 /// `AT+CIPCLOSE`：关连接（TCP/IP AT Commands：响应 `OK`）。
 pub fn at_close(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
   console.write([
-    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 67u8, 76u8, 79u8, 83u8, 69u8,
+  65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 67u8, 76u8, 79u8, 83u8, 69u8,
   ]) // "AT+CIPCLOSE"
   put_crlf(console)
   simple(console, inout line, t0, timeout_ms, budget)
@@ -1100,13 +1100,13 @@ pub fn at_close(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, bu
 /// `cmd` 里是不含 CRLF 的命令文本（调用方自己填 `Buf`），`cmd_len` 是有效长度；
 /// 本函数补 CRLF 并等结论。这样"驱动没封装的命令"也有确定的路，不必改这个包。
 pub fn at_custom(
-  console: Uart,
-  in cmd: Buf,
-  cmd_len: u16,
-  inout line: LineBuf,
-  t0: u32,
-  timeout_ms: u32,
-  budget: u16,
+console: Uart,
+in cmd: Buf,
+cmd_len: u16,
+inout line: LineBuf,
+t0: u32,
+timeout_ms: u32,
+budget: u16,
 ) -> AtResult {
   put_bytes(console, cmd, cmd_len)
   put_crlf(console)

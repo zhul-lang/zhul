@@ -3,7 +3,7 @@
 // 演示：记录声明 / 构造式 `Point(x = …)`（**没有**记录字面量）/ 字段读写 /
 //       记录作为函数参数与返回值。跑法： zl build --run examples/record-point/main.zl
 type Point = { x: i16
-               y: i16 }
+  y: i16 }
 
 // 记录按值传递与返回（本语言没有指针/引用可选传参，记录直接按值）
 fn shift(p: Point, dx: i16) -> Point {

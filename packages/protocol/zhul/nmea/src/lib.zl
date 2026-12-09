@@ -1052,19 +1052,19 @@ pub fn decode_gga(in l: Line, n: u16) -> Gga {
   let lon: Num = gga_coord(in l, n, 4u8, 5u8, 3u8, q.v)
   status = keep(status, lon.code)
   Gga(
-    status = status,
-    talker = talker(in l, n),
-    quality = q.v as u8,
-    sats = sv.v as u8,
-    utc_cs = t.v as u32,
-    lat_e7 = lat.v,
-    lon_e7 = lon.v,
-    alt_cm = al.v,
-    geoid_cm = gs.v,
-    hdop_c = hd.v as u16,
-    age_cs = age.v as u16,
-    station = stn.v as u16,
-    fix_ok = q.v != 0i32,
+  status = status,
+  talker = talker(in l, n),
+  quality = q.v as u8,
+  sats = sv.v as u8,
+  utc_cs = t.v as u32,
+  lat_e7 = lat.v,
+  lon_e7 = lon.v,
+  alt_cm = al.v,
+  geoid_cm = gs.v,
+  hdop_c = hd.v as u16,
+  age_cs = age.v as u16,
+  station = stn.v as u16,
+  fix_ok = q.v != 0i32,
   )
 }
 
@@ -1146,18 +1146,18 @@ pub fn decode_rmc(in l: Line, n: u16) -> Rmc {
   let co: Num = rmc_scaled(in l, n, 8u8, 2u8, valid)
   status = keep(status, co.code)
   Rmc(
-    status = status,
-    talker = talker(in l, n),
-    valid = valid,
-    utc_cs = t.v as u32,
-    year = (d.v / 10_000i32) as u16,
-    month = ((d.v / 100i32) % 100i32) as u8,
-    day = (d.v % 100i32) as u8,
-    lat_e7 = lat.v,
-    lon_e7 = lon.v,
-    speed_kn_c = sp.v as u16,
-    course_cdeg = co.v as u16,
-    mode = fld_char(in l, n, 12u8),
+  status = status,
+  talker = talker(in l, n),
+  valid = valid,
+  utc_cs = t.v as u32,
+  year = (d.v / 10_000i32) as u16,
+  month = ((d.v / 100i32) % 100i32) as u8,
+  day = (d.v % 100i32) as u8,
+  lat_e7 = lat.v,
+  lon_e7 = lon.v,
+  speed_kn_c = sp.v as u16,
+  course_cdeg = co.v as u16,
+  mode = fld_char(in l, n, 12u8),
   )
 }
 
@@ -1221,14 +1221,14 @@ pub fn decode_gsa(in l: Line, n: u16) -> Gsa {
   let vd: Num = fld_scaled(in l, n, 17u8, 2u8)
   status = keep(status, vd.code)
   Gsa(
-    status = status,
-    talker = talker(in l, n),
-    op_mode = op,
-    nav_mode = nm.v as u8,
-    sats_used = used,
-    pdop_c = pd.v as u16,
-    hdop_c = hd.v as u16,
-    vdop_c = vd.v as u16,
+  status = status,
+  talker = talker(in l, n),
+  op_mode = op,
+  nav_mode = nm.v as u8,
+  sats_used = used,
+  pdop_c = pd.v as u16,
+  hdop_c = hd.v as u16,
+  vdop_c = vd.v as u16,
   )
 }
 
@@ -1313,13 +1313,13 @@ pub fn decode_gsv(in l: Line, n: u16) -> Gsv {
   let sig: Num = if gsv_has_sig(cnt) { fld_u32(in l, n, cnt -% 1u8) } else { num_ok(0i32) }
   status = keep(status, sig.code)
   Gsv(
-    status = status,
-    talker = talker(in l, n),
-    total = total.v as u8,
-    index = idx.v as u8,
-    in_view = inv.v as u8,
-    sats = used,
-    sig_id = sig.v as u8,
+  status = status,
+  talker = talker(in l, n),
+  total = total.v as u8,
+  index = idx.v as u8,
+  in_view = inv.v as u8,
+  sats = used,
+  sig_id = sig.v as u8,
   )
 }
 
@@ -1493,12 +1493,12 @@ fn hx_digit(v: u8) -> u8 {
 /// 把状态仓里的帧层结果拍成快照。
 fn snap(inout st: Buf) -> Snap {
   Snap(
-    status = status(inout st),
-    err = error(inout st),
-    len = body_len(inout st),
-    frames = frames(inout st),
-    errs = errors(inout st),
-    resyncs = resyncs(inout st),
+  status = status(inout st),
+  err = error(inout st),
+  len = body_len(inout st),
+  frames = frames(inout st),
+  errs = errors(inout st),
+  resyncs = resyncs(inout st),
   )
 }
 
@@ -1684,10 +1684,10 @@ fn t_slot(in s: u8[96], n: u16, slot: u8) -> Slot {
   feed_bytes(inout line, inout st, in s, n)
   let m: u16 = body_len(inout st)
   Slot(
-    prn = gsv_prn(in line, m, slot),
-    elv = gsv_elv(in line, m, slot),
-    az = gsv_az(in line, m, slot),
-    cno = gsv_cno(in line, m, slot),
+  prn = gsv_prn(in line, m, slot),
+  elv = gsv_elv(in line, m, slot),
+  az = gsv_az(in line, m, slot),
+  cno = gsv_cno(in line, m, slot),
   )
 }
 

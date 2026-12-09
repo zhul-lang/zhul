@@ -45,10 +45,10 @@ fn main() {
   spi.transfer([0u8, 0u8, 0u8], state.rx)
   // ③ 把收到的 3 个原始字节 + CRLF 打到 UART0（元素是运行期 u8 表达式）。
   console.write([
-    state.rx[0],
-    state.rx[1],
-    state.rx[2],
-    0x0Du8,
-    0x0Au8,
+  state.rx[0],
+  state.rx[1],
+  state.rx[2],
+  0x0Du8,
+  0x0Au8,
   ])
 }

@@ -366,45 +366,45 @@ pub fn class_of(code: u8) -> u8 {
 /// `inout`，所以它们是"返回修改后的副本"）。
 pub fn config(freq_hz: u32, sf: u8, bw_x10: u16, cr: u8, power_dbm: u8, preamble: u16, symb_timeout: u16) -> Cfg {
   Cfg(
-    freq_hz = freq_hz,
-    sf = sf,
-    bw_x10 = bw_x10,
-    cr = cr,
-    power_dbm = power_dbm,
-    preamble = preamble,
-    symb_timeout = symb_timeout,
-    crc_on = true,
-    sync_word = x.SYNC_WORD_RESET
+  freq_hz = freq_hz,
+  sf = sf,
+  bw_x10 = bw_x10,
+  cr = cr,
+  power_dbm = power_dbm,
+  preamble = preamble,
+  symb_timeout = symb_timeout,
+  crc_on = true,
+  sync_word = x.SYNC_WORD_RESET
   )
 }
 
 /// 返回"改了 CRC 开关"的副本。
 pub fn with_crc(c: Cfg, enable: bool) -> Cfg {
   Cfg(
-    freq_hz = c.freq_hz,
-    sf = c.sf,
-    bw_x10 = c.bw_x10,
-    cr = c.cr,
-    power_dbm = c.power_dbm,
-    preamble = c.preamble,
-    symb_timeout = c.symb_timeout,
-    crc_on = enable,
-    sync_word = c.sync_word
+  freq_hz = c.freq_hz,
+  sf = c.sf,
+  bw_x10 = c.bw_x10,
+  cr = c.cr,
+  power_dbm = c.power_dbm,
+  preamble = c.preamble,
+  symb_timeout = c.symb_timeout,
+  crc_on = enable,
+  sync_word = c.sync_word
   )
 }
 
 /// 返回"改了同步字"的副本（任意 u8 都接受；0x34 是 LoRaWAN 保留值，本包不拦）。
 pub fn with_sync(c: Cfg, sync_word: u8) -> Cfg {
   Cfg(
-    freq_hz = c.freq_hz,
-    sf = c.sf,
-    bw_x10 = c.bw_x10,
-    cr = c.cr,
-    power_dbm = c.power_dbm,
-    preamble = c.preamble,
-    symb_timeout = c.symb_timeout,
-    crc_on = c.crc_on,
-    sync_word = sync_word
+  freq_hz = c.freq_hz,
+  sf = c.sf,
+  bw_x10 = c.bw_x10,
+  cr = c.cr,
+  power_dbm = c.power_dbm,
+  preamble = c.preamble,
+  symb_timeout = c.symb_timeout,
+  crc_on = c.crc_on,
+  sync_word = sync_word
   )
 }
 
@@ -551,10 +551,10 @@ pub fn init(spi: Spi.Master, cs: Gpio.Output, rst: Gpio.Output, cfg: Cfg, inout 
       } else {
       }
       reg_write(
-        spi,
-        cs,
-        x.REG_MODEM_CONFIG2,
-        (cfg.sf << 4) or crc_bit or x.symb_timeout_msb2(cfg.symb_timeout)
+      spi,
+      cs,
+      x.REG_MODEM_CONFIG2,
+      (cfg.sf << 4) or crc_bit or x.symb_timeout_msb2(cfg.symb_timeout)
       )
       reg_write(spi, cs, x.REG_SYMB_TIMEOUT_LSB, x.symb_timeout_lsb(cfg.symb_timeout))
       reg_write(spi, cs, x.REG_MODEM_CONFIG3, 0x04u8) // AgcAutoOn（p.114 bit2，驱动选择）
@@ -759,18 +759,18 @@ pub fn packet_status(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> PktStatu
   set8(inout st, S_MODEM, stat)
   set8(inout st, S_HOP, hop)
   PktStatus(
-    rssi_dbm = x.rssi_lf_dbm(pkt_rssi),
-    current_rssi_dbm = x.rssi_lf_dbm(cur_rssi),
-    snr_cdb = x.snr_cdb(snr_u as i8),
-    pkt_rssi_raw = pkt_rssi,
-    pkt_snr_raw = snr_u as i8,
-    crc_on = x.crc_on_payload(hop),
-    crc_error = x.irq_crc_error(irq),
-    pll_timeout = x.pll_timeout(hop),
-    rx_len = nb,
-    modem_stat = stat,
-    irq = irq,
-    channel = x.hop_channel(hop)
+  rssi_dbm = x.rssi_lf_dbm(pkt_rssi),
+  current_rssi_dbm = x.rssi_lf_dbm(cur_rssi),
+  snr_cdb = x.snr_cdb(snr_u as i8),
+  pkt_rssi_raw = pkt_rssi,
+  pkt_snr_raw = snr_u as i8,
+  crc_on = x.crc_on_payload(hop),
+  crc_error = x.irq_crc_error(irq),
+  pll_timeout = x.pll_timeout(hop),
+  rx_len = nb,
+  modem_stat = stat,
+  irq = irq,
+  channel = x.hop_channel(hop)
   )
 }
 

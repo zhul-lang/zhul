@@ -239,8 +239,8 @@ pub fn sample_ok(us: u16) -> bool {
 /// tPDLOW 60–240），只回 bool 就把"宽度对不对"丢掉了 —— 那正是真机上最常错的地方。
 /// 有了这两个数，调用方（或测试）可以直接用 `presence_high_ok` / `presence_low_ok` 判。
 pub type Presence = { seen: bool
-                      high_us: u16
-                      low_us: u16 }
+  high_us: u16
+  low_us: u16 }
 // 仅本文件末尾的 `test` 块 `bind` 用（不被应用继承）。
 // 1-Wire 是**一条**线：**一个** `Gpio.OpenDrain` 句柄既驱动又读回（`is_high()` 读 IDR，
 // 写 1 = 释放、由外部上拉拉高；写 0 = 强拉低）。
@@ -603,4 +603,3 @@ test "1-Wire 读字节：按脚本回放位流，采样点 12µs（tRDV ≤ 15�
   assert fake_wait_us(3u32) == 2u32
   assert fake_waited_us() == 480u32
 }
-

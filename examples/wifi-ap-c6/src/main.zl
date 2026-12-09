@@ -32,30 +32,30 @@ periph wifi: Wifi
 // 没有运行期拼接；见 `examples/str-demo`）。`%count%` 是 `http_serve` 唯一的动态替换点
 // （7 字节标记 → 计数的十进制），其它字节原样发出去。
 const PAGE: str = "<!DOCTYPE html>\r\n" ++
-  "<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\r\n" ++
-  "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\r\n" ++
-  "<title>ZL-C6</title>\r\n" ++
-  "<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;" ++
+"<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\r\n" ++
+"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\r\n" ++
+"<title>ZL-C6</title>\r\n" ++
+"<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;" ++
   "background:#0f172a;color:#e2e8f0}h1{font-size:22px;margin:0 0 4px}" ++
-  ".sub{color:#94a3b8;font-size:13px;margin-bottom:18px}" ++
-  "table{border-collapse:collapse;margin:12px 0 18px}td{padding:6px 10px;border-bottom:1px solid #1e293b;" ++
+".sub{color:#94a3b8;font-size:13px;margin-bottom:18px}" ++
+"table{border-collapse:collapse;margin:12px 0 18px}td{padding:6px 10px;border-bottom:1px solid #1e293b;" ++
   "font-size:14px}td.k{color:#94a3b8}" ++
-  "b{color:#38bdf8;font-size:20px}" ++
-  "a.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;" ++
+"b{color:#38bdf8;font-size:20px}" ++
+"a.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;" ++
   "text-decoration:none;font-size:15px}a.btn:active{background:#1d4ed8}" ++
-  "footer{margin-top:22px;color:#64748b;font-size:12px}</style></head>\r\n" ++
-  "<body>\r\n" ++
-  "<h1>zhul ZL · ESP32-C6</h1>\r\n" ++
-  "<div class=\"sub\">RISC-V RV32IMAC · Wi-Fi 6 · 16 MiB Flash · CH343 串口</div>\r\n" ++
-  "<table>\r\n" ++
-  "<tr><td class=\"k\">芯片</td><td>ESP32-C6-N16</td></tr>\r\n" ++
-  "<tr><td class=\"k\">热点</td><td>ZL-C6（本机 AP，192.168.4.1）</td></tr>\r\n" ++
-  "<tr><td class=\"k\">固件</td><td>esp-idf v5.1.4 WiFi 栈 + ZL 语言层</td></tr>\r\n" ++
-  "</table>\r\n" ++
-  "<div>本页第 <b>%count%</b> 次被请求</div>\r\n" ++
-  "<p><a class=\"btn\" href=\"/led\">切换 GPIO4</a></p>\r\n" ++
-  "<footer>每次刷新 +1；按钮走 /led（先切 GPIO4 再回这一页）。</footer>\r\n" ++
-  "</body></html>\r\n"
+"footer{margin-top:22px;color:#64748b;font-size:12px}</style></head>\r\n" ++
+"<body>\r\n" ++
+"<h1>zhul ZL · ESP32-C6</h1>\r\n" ++
+"<div class=\"sub\">RISC-V RV32IMAC · Wi-Fi 6 · 16 MiB Flash · CH343 串口</div>\r\n" ++
+"<table>\r\n" ++
+"<tr><td class=\"k\">芯片</td><td>ESP32-C6-N16</td></tr>\r\n" ++
+"<tr><td class=\"k\">热点</td><td>ZL-C6（本机 AP，192.168.4.1）</td></tr>\r\n" ++
+"<tr><td class=\"k\">固件</td><td>esp-idf v5.1.4 WiFi 栈 + ZL 语言层</td></tr>\r\n" ++
+"</table>\r\n" ++
+"<div>本页第 <b>%count%</b> 次被请求</div>\r\n" ++
+"<p><a class=\"btn\" href=\"/led\">切换 GPIO4</a></p>\r\n" ++
+"<footer>每次刷新 +1；按钮走 /led（先切 GPIO4 再回这一页）。</footer>\r\n" ++
+"</body></html>\r\n"
 
 state S = {
   // 页面被请求的次数（每次 `http_serve` 返回后 +1）。页面上看到的就是它。

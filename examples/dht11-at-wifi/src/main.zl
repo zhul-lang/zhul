@@ -339,15 +339,15 @@ fn net_step() {
   } else if state.phase == PH_JOIN {
     // `+CWJAP:<code>` 的错误码会被带回来（`Rejected(code)`），不是"看起来跑了"
     match esp.at_join_ap(
-      console,
-      state.ssid,
-      netcfg.SSID_LEN,
-      state.pwd,
-      netcfg.PWD_LEN,
-      inout state.atline,
-      t0,
-      45000u32,
-      16384u16,
+    console,
+    state.ssid,
+    netcfg.SSID_LEN,
+    state.pwd,
+    netcfg.PWD_LEN,
+    inout state.atline,
+    t0,
+    45000u32,
+    16384u16,
     ) {
       Joined(n) => {
         state.at_rc = 0u8
@@ -410,14 +410,14 @@ fn net_step() {
     }
   } else if state.phase == PH_CONN {
     match esp.at_tcp_connect(
-      console,
-      state.host,
-      netcfg.HOST_LEN,
-      netcfg.PORT,
-      inout state.atline,
-      t0,
-      8000u32,
-      4096u16,
+    console,
+    state.host,
+    netcfg.HOST_LEN,
+    netcfg.PORT,
+    inout state.atline,
+    t0,
+    8000u32,
+    4096u16,
     ) {
       Done(n) => {
         state.at_rc = 0u8
