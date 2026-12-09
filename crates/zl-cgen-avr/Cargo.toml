@@ -18,5 +18,6 @@ workspace = true
 # 语义测试用：把后端生成的机器码**真跑**一遍（`crates/zl-cgen-avr/tests/semantics.rs`）。
 # 只用 dev-dependency ⇒ 生产构建不引入仿真代码。
 zl-avr-sim = { path = "../zl-avr-sim" }
+zl-sim.workspace = true
 # `zl_mir::compile(FileId, src)` 的 spec 级真跑测试要 `FileId`（task-140）。
 zl-text.workspace = true

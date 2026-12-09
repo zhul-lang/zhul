@@ -1318,6 +1318,7 @@ dependencies = [
  "zl-diag",
  "zl-mir",
  "zl-pkg",
+ "zl-sim",
  "zl-text",
 ]
 
