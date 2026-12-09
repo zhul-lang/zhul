@@ -71,6 +71,10 @@ zl —— zhul平台命令行（嵌入式 ZL 语言的编译、校验与测试�
   zl lsp                          以 LSP 服务器方式运行（stdio；供编辑器插件调用）
   zl fmt [--check|--stdout] <文件.zl>...
                                   格式化源码（默认原地写回；--check 仅检查差异；--stdout 输出到标准输出）
+  zl hw check [--json] <文件或工程>
+                                  构建确定性网表并运行电气规则检查（ERC）
+  zl hw export <文件或工程> --out <目录>
+                                  导出硬件一期交接物（netlist.json / 接线表 / 引脚图 / BOM 草稿 / ERC 报告）
   zl explain <错误码>             解释一个错误码（如 E3007）
   zl explain --all [--json]       列出全部错误码
   zl --version                    打印版本（`zl <版本>`，供脚本与插件解析）\n  zl --help                       显示本帮助
@@ -98,6 +102,7 @@ fn main() -> ExitCode {
             }
         },
         Some("fmt") => cmd_fmt(&args[1..]),
+        Some("hw") => cmd_hw(&args[1..]),
         Some("explain") => cmd_explain(&args[1..]),
         Some("--version" | "-V") => {
             // 机器可读：脚本与编辑器插件会解析这一行
@@ -5516,6 +5521,186 @@ fn cmd_fmt(args: &[String]) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// 解析项目入口文件：若传入目录，则依次查找 `src/main.zl` / `main.zl`。
+fn resolve_entry_file(raw: &str) -> Result<PathBuf, String> {
+    let p = Path::new(raw);
+    if p.is_file() {
+        return Ok(p.to_path_buf());
+    }
+    if p.is_dir() {
+        for cand in ["src/main.zl", "main.zl"] {
+            let c = p.join(cand);
+            if c.is_file() {
+                return Ok(c);
+            }
+        }
+        return Err(format!(
+            "目录 `{}` 下未找到 src/main.zl 或 main.zl",
+            p.display()
+        ));
+    }
+    Err(format!("路径 `{}` 不存在", p.display()))
+}
+
+/// 从真实工程加载并构建 `zl_hw::Netlist`。
+fn build_hw_netlist(entry: &Path) -> Result<zl_hw::Netlist, String> {
+    let entry_str = entry
+        .to_str()
+        .ok_or_else(|| format!("路径不是合法 UTF-8：{}", entry.display()))?;
+    let project = zl_pkg::load_project(entry).map_err(|ds| {
+        ds.iter()
+            .map(|d| d.message().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let chip_name = project
+        .chip
+        .as_ref()
+        .map(|c| c.name.clone())
+        .or_else(|| project.chip_packages.first().cloned())
+        .unwrap_or_default();
+    let board_name = project
+        .deps
+        .iter()
+        .find(|m| m.path.to_string_lossy().contains("packages/board/"))
+        .map(|m| m.package.clone())
+        .unwrap_or_default();
+
+    let mut map = SourceMap::new();
+    let (_ds, lowered, _info) = compile_project(&mut map, entry_str, false, true)
+        .map_err(|ds| zl_diag::render_text(ds.items(), &map))?;
+
+    let periphs: Vec<zl_hw::PeriphPinInfo> = lowered
+        .program
+        .periphs
+        .iter()
+        .map(|p| zl_hw::PeriphPinInfo {
+            name: p.name.clone(),
+            kind: p.kind.clone(),
+            pin: p.pin.map(|(port_idx, bit)| {
+                let port_ch = (b'A'.saturating_add(port_idx)) as char;
+                (port_ch, bit)
+            }),
+            open_drain: p.open_drain,
+        })
+        .collect();
+
+    Ok(zl_hw::build_netlist_from_periphs(
+        &chip_name,
+        &board_name,
+        None,
+        &periphs,
+    ))
+}
+
+/// `zl hw check [--json] <文件或工程>` / `zl hw export <文件或工程> --out <目录>`。
+fn cmd_hw(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("check") => {
+            let mut json = false;
+            let mut target: Option<&str> = None;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    s if s.starts_with('-') => {
+                        return usage_error(&format!("zl hw check 不认识选项 `{s}`"));
+                    }
+                    s => {
+                        if target.is_some() {
+                            return usage_error("zl hw check 一次只接受一个工程路径");
+                        }
+                        target = Some(s);
+                    }
+                }
+            }
+            let Some(raw) = target else {
+                return usage_error("zl hw check 需要指定 .zl 文件或工程目录");
+            };
+            let entry = match resolve_entry_file(raw) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("错误：{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let nl = match build_hw_netlist(&entry) {
+                Ok(nl) => nl,
+                Err(e) => {
+                    eprintln!("错误：构建硬件网表失败：\n{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let erc = zl_hw::run_erc(&nl);
+            if json {
+                print!("{}", erc.to_json());
+            } else {
+                print!("{}", erc.to_text());
+            }
+            if erc.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Some("export") => {
+            let mut out_dir: Option<PathBuf> = None;
+            let mut target: Option<&str> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--out" => {
+                        i += 1;
+                        let Some(d) = args.get(i) else {
+                            return usage_error("zl hw export 的 --out 需要一个目录路径");
+                        };
+                        out_dir = Some(PathBuf::from(d));
+                    }
+                    s if s.starts_with('-') => {
+                        return usage_error(&format!("zl hw export 不认识选项 `{s}`"));
+                    }
+                    s => {
+                        if target.is_some() {
+                            return usage_error("zl hw export 一次只接受一个工程路径");
+                        }
+                        target = Some(s);
+                    }
+                }
+                i += 1;
+            }
+            let (Some(raw), Some(out_dir)) = (target, out_dir) else {
+                return usage_error("用法：zl hw export <文件或工程> --out <目录>");
+            };
+            let entry = match resolve_entry_file(raw) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("错误：{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let nl = match build_hw_netlist(&entry) {
+                Ok(nl) => nl,
+                Err(e) => {
+                    eprintln!("错误：构建硬件网表失败：\n{e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let erc = zl_hw::run_erc(&nl);
+            if let Err(e) = zl_hw::export_handoff(&nl, &erc, &out_dir) {
+                eprintln!("错误：导出硬件交接物失败：{e}");
+                return ExitCode::from(1);
+            }
+            println!(
+                "已导出硬件交接物到 {}（ERC: {} errors, {} warnings）",
+                out_dir.display(),
+                erc.error_count(),
+                erc.warning_count()
+            );
+            ExitCode::SUCCESS
+        }
+        _ => usage_error("用法：zl hw check [--json] <路径> ｜ zl hw export <路径> --out <目录>"),
     }
 }
 

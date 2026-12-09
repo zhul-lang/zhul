@@ -565,6 +565,110 @@ pub fn export_handoff(netlist: &Netlist, erc: &ErcReport, out_dir: &Path) -> std
     Ok(())
 }
 
+/// 从编译器外设列表构建网表的输入条目（由 CLI 从 MIR `Program::periphs` 映射而来，
+/// 保持 `zl-hw` 不依赖 `zl-mir` 的单向分层）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriphPinInfo {
+    /// 外设实例名（如 `"led"`）。
+    pub name: String,
+    /// 外设种类路径（如 `"Gpio.Output"` / `"I2c.Master"`）。
+    pub kind: String,
+    /// 物理引脚（端口字母如 `'C'`，位号如 `13`）；总线型外设为 `None`。
+    pub pin: Option<(char, u8)>,
+    /// 是否开漏。
+    pub open_drain: bool,
+}
+
+/// 从真实工程的芯片/板级包名与外设列表构建确定性 [`Netlist`]。
+///
+/// 不编造任何未声明字段：封装留空（BOM 导出时显式标为「未声明」），
+/// 电压域仅在传入 `io_voltage` 时写入。
+pub fn build_netlist_from_periphs(
+    chip: &str,
+    board: &str,
+    io_voltage: Option<&str>,
+    periphs: &[PeriphPinInfo],
+) -> Netlist {
+    let mcu_part = chip.rsplit('/').next().unwrap_or("").to_ascii_uppercase();
+    let mut components = Vec::new();
+    if !chip.is_empty() {
+        components.push(Component {
+            refdes: "U1".to_string(),
+            part: mcu_part,
+            package: String::new(),
+            role: "mcu".to_string(),
+            declared_by: chip.to_string(),
+        });
+    }
+
+    let mut nets = Vec::new();
+    let mut io_volts = BTreeMap::new();
+
+    for p in periphs {
+        let net_name = p.name.to_ascii_uppercase();
+        let mut pins = Vec::new();
+        let mut drives = BTreeMap::new();
+        let mut requires = Vec::new();
+
+        let drive = if p.open_drain || p.kind.starts_with("I2c") {
+            PinDrive::OpenDrain
+        } else if p.kind.starts_with("Gpio.Input")
+            || p.kind == "Adc"
+            || p.kind == "AnalogIn"
+            || p.kind == "Timer.Capture"
+            || p.kind.starts_with("PwmCapture")
+        {
+            PinDrive::Input
+        } else if p.kind.starts_with("Gpio.Output")
+            || p.kind.starts_with("Pwm")
+            || p.kind.starts_with("Uart")
+            || p.kind.starts_with("Spi")
+        {
+            PinDrive::PushPullOutput
+        } else {
+            PinDrive::Passive
+        };
+
+        if p.kind.starts_with("I2c") {
+            requires.push("pullup:declared-required".to_string());
+        }
+
+        if let Some((port, bit)) = p.pin {
+            let pin_id = format!("U1.P{}{}", port.to_ascii_uppercase(), bit);
+            if let Some(v) = io_voltage {
+                io_volts.insert(pin_id.clone(), v.to_string());
+            }
+            drives.insert(pin_id.clone(), drive);
+            pins.push(pin_id);
+        }
+
+        nets.push(Net {
+            name: net_name,
+            pins,
+            requires,
+            drives,
+            has_pullup: false,
+        });
+    }
+
+    let mut nl = Netlist {
+        schema_version: "1.0".to_string(),
+        target: NetlistTarget {
+            chip: chip.to_string(),
+            board: board.to_string(),
+        },
+        components,
+        nets,
+        attributes: NetlistAttributes {
+            io_voltage: io_volts,
+            unconnected_required_pins: Vec::new(),
+        },
+        waivers: Vec::new(),
+    };
+    nl.canonicalize();
+    nl
+}
+
 fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
