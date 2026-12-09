@@ -9,6 +9,7 @@ description = "硬件声明解析、网表 IR、电气规则检查（ERC）、�
 [dependencies]
 zl-pkg.workspace = true
 zl-diag.workspace = true
+zl-json.workspace = true
 
 [lints]
 workspace = true

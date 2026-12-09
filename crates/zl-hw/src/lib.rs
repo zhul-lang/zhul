@@ -1,13 +1,746 @@
-//! zl-hw —— 硬件声明解析、网表 IR、电气规则检查（ERC）、交接物导出
+//! `zl-hw` —— 硬件声明模型、确定性网表 IR、电气规则检查（ERC）与一期交接物导出。
 //!
-//! 设计依据：[`docs/02-总体架构与工程结构.md`](../../docs/02-总体架构与工程结构.md)
-//! ｜ [`docs/03-语法与类型系统.md`](../../docs/03-语法与类型系统.md)
-//! ｜ [`docs/04-语义规范.md`](../../docs/04-语义规范.md)
-//!
-//! 依赖：
-//! - `zl-pkg`
-//! - `zl-diag`
-//!
-//! 状态：**骨架**（P0 起逐步实现；接口以 docs 与 spec/ 为准）。
+//! 设计依据：[`docs/13-硬件产出与电气检查.md`](../../docs/13-硬件产出与电气检查.md)（一期范围）：
+//! - 硬件声明模型（§2）：`[hardware]` 的 `io_voltage`、`rails`、`requires`、`waivers`；
+//! - 网表 IR（§4）：确定性 `netlist.json`（组件按 `ref`、网络按 `name`、引脚按字典序，无时间戳与绝对路径）；
+//! - 电气规则检查 ERC（§5）：`H1001`（缺上拉）、`H1002`（重复驱动）、`H1004`（电压域冲突）、
+//!   `H1040`（必需引脚未连接）、`H1090`（声明缺失/非法），码表与 `spec/diagnostics.json` 一致；
+//! - 一期交接物（§6）：`netlist.json`、接线表（CSV/Markdown）、引脚分配图（SVG）、BOM 草稿（不编造字段）、ERC 报告。
 
-// TODO(P0): 按 docs 与 spec/ 实现本 crate。
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use zl_diag::Diagnostic;
+
+/// 硬件电源轨声明（`docs/13 §2`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerRail {
+    /// 电源轨名（如 `"3V3"`）。
+    pub name: String,
+    /// 来源（如 `"ldo"` / `"buck"`）。
+    pub source: String,
+    /// 最大电流能力（如 `"300mA"`）。
+    pub max_current: String,
+}
+
+/// 硬件外部电路需求（`docs/13 §2` 的 `[hardware] requires`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardwareRequirement {
+    /// 需求类型：`pullup` / `series` / `transceiver` / `termination` / `crystal` / `decoupling` / `device`。
+    pub kind: String,
+    /// 作用的总线或网络名（如 `"i2c1"` / `"led1"` / `"I2C1_SCL"`）。
+    pub target: String,
+    /// 参数值（如 `"4.7k"` / `"330R"` / `"120R"`）；缺失时为空字符串。
+    pub value: String,
+    /// 器件型号（可选，来自包声明，不编造）。
+    pub part: String,
+    /// IO 电压域（可选，如 `"3V3"` / `"5V"`）。
+    pub io_voltage: String,
+    /// 声明来源包（可追溯 `declared_by`）。
+    pub declared_by: String,
+    /// 原因说明。
+    pub reason: String,
+}
+
+/// ERC 豁免条目（`docs/13 §5`：`reason` 不得为空，否则报 `H1090`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiver {
+    /// 豁免的诊断码（如 `"H1031"`）。
+    pub code: String,
+    /// 豁免原因（必填）。
+    pub reason: String,
+    /// 有效期（可选）。
+    pub until: Option<String>,
+}
+
+/// 单个引脚的电气驱动方向（用于 `H1002` 重复驱动检查）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinDrive {
+    /// 推挽输出（同一网络出现 >= 2 个推挽输出 ⇒ `H1002`）。
+    PushPullOutput,
+    /// 开漏输出（共享总线需上拉，否则 `H1001`）。
+    OpenDrain,
+    /// 输入（高阻）。
+    Input,
+    /// 电源/被动引脚。
+    Passive,
+}
+
+/// 网表组件（`docs/13 §4`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    /// 唯一参考标号（如 `"U1"`、`"D1"`）。
+    pub refdes: String,
+    /// 型号（来自芯片/板级/驱动包；缺失时为空，不编造）。
+    pub part: String,
+    /// 封装（来自包声明；缺失时为空，不编造）。
+    pub package: String,
+    /// 角色（如 `"mcu"` / `"device"` / `"transceiver"`）。
+    pub role: String,
+    /// 声明来源包名。
+    pub declared_by: String,
+}
+
+/// 网表中的一根网络（`docs/13 §4`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Net {
+    /// 网络名（全局唯一）。
+    pub name: String,
+    /// 连接的引脚列表（形如 `"U1.PC13"`），序列化时自动按字典序去重排序。
+    pub pins: Vec<String>,
+    /// 该网络上的电气需求标签（形如 `"pullup:4.7k"`），序列化时按字典序排序。
+    pub requires: Vec<String>,
+    /// 每个引脚的驱动形态（用于 ERC 检查，不猜测）。
+    pub drives: BTreeMap<String, PinDrive>,
+    /// 该网络是否已声明外部上拉（供 `H1001` 检查）。
+    pub has_pullup: bool,
+}
+
+/// 网表目标信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetlistTarget {
+    /// 芯片包名（如 `"st/stm32f103c8t6"`）。
+    pub chip: String,
+    /// 板级包名（如 `"zhul/bluepill"`）。
+    pub board: String,
+}
+
+/// 网表附加属性（键按字典序输出）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetlistAttributes {
+    /// 引脚 → IO 电压域（如 `"U1.PC13" -> "3V3"`）。
+    pub io_voltage: BTreeMap<String, String>,
+    /// 未连接的芯片必需引脚（如 `["U1.VDDA"]`）。
+    pub unconnected_required_pins: Vec<String>,
+}
+
+/// 确定性硬件网表 IR（`docs/13 §4`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Netlist {
+    /// Schema 版本（固定 `"1.0"`）。
+    pub schema_version: String,
+    /// 目标芯片与板子。
+    pub target: NetlistTarget,
+    /// 组件列表（构造/序列化时按 `refdes` 稳定排序）。
+    pub components: Vec<Component>,
+    /// 网络列表（构造/序列化时按 `name` 稳定排序）。
+    pub nets: Vec<Net>,
+    /// 属性表。
+    pub attributes: NetlistAttributes,
+    /// ERC 豁免列表。
+    pub waivers: Vec<Waiver>,
+}
+
+impl Netlist {
+    /// 规范化内部顺序（保证同一输入产出逐字节一致的 JSON）。
+    pub fn canonicalize(&mut self) {
+        self.components.sort_by(|a, b| a.refdes.cmp(&b.refdes));
+        self.nets.sort_by(|a, b| a.name.cmp(&b.name));
+        for net in &mut self.nets {
+            net.pins.sort();
+            net.pins.dedup();
+            net.requires.sort();
+            net.requires.dedup();
+        }
+        self.attributes.unconnected_required_pins.sort();
+        self.attributes.unconnected_required_pins.dedup();
+    }
+
+    /// 序列化为确定性 `netlist.json`（格式稳定、无时间戳与绝对路径）。
+    pub fn to_json(&self) -> String {
+        let mut canon = self.clone();
+        canon.canonicalize();
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str(&format!(
+            "  \"schemaVersion\": {},\n",
+            json_str(&canon.schema_version)
+        ));
+        out.push_str(&format!(
+            "  \"target\": {{ \"chip\": {}, \"board\": {} }},\n",
+            json_str(&canon.target.chip),
+            json_str(&canon.target.board)
+        ));
+
+        // components
+        out.push_str("  \"components\": [\n");
+        for (i, c) in canon.components.iter().enumerate() {
+            let comma = if i + 1 < canon.components.len() {
+                ","
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "    {{ \"ref\": {}, \"part\": {}, \"package\": {}, \"role\": {}, \"declared_by\": {} }}{comma}\n",
+                json_str(&c.refdes),
+                json_str(&c.part),
+                json_str(&c.package),
+                json_str(&c.role),
+                json_str(&c.declared_by),
+            ));
+        }
+        out.push_str("  ],\n");
+
+        // nets
+        out.push_str("  \"nets\": [\n");
+        for (i, n) in canon.nets.iter().enumerate() {
+            let comma = if i + 1 < canon.nets.len() { "," } else { "" };
+            let pins: Vec<String> = n.pins.iter().map(|p| json_str(p)).collect();
+            let reqs: Vec<String> = n.requires.iter().map(|r| json_str(r)).collect();
+            out.push_str(&format!(
+                "    {{ \"name\": {}, \"pins\": [{}], \"requires\": [{}] }}{comma}\n",
+                json_str(&n.name),
+                pins.join(", "),
+                reqs.join(", "),
+            ));
+        }
+        out.push_str("  ],\n");
+
+        // attributes
+        out.push_str("  \"attributes\": {\n");
+        out.push_str("    \"io_voltage\": {");
+        for (i, (pin, volt)) in canon.attributes.io_voltage.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{}: {}", json_str(pin), json_str(volt)));
+        }
+        out.push_str("},\n");
+        let unconn: Vec<String> = canon
+            .attributes
+            .unconnected_required_pins
+            .iter()
+            .map(|p| json_str(p))
+            .collect();
+        out.push_str(&format!(
+            "    \"unconnected_required_pins\": [{}]\n",
+            unconn.join(", ")
+        ));
+        out.push_str("  }\n");
+        out.push_str("}\n");
+        out
+    }
+}
+
+/// 一条 ERC 检查发现。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErcFinding {
+    /// 诊断码（`H1001` / `H1002` / `H1004` / `H1040` / `H1090` 等）。
+    pub code: &'static str,
+    /// 严重级别（`"error"` / `"warning"`）。
+    pub severity: &'static str,
+    /// 受影响的网络或引脚。
+    pub subject: String,
+    /// 人类可读说明。
+    pub message: String,
+    /// 是否被合法 `waiver` 豁免。
+    pub waived: bool,
+    /// 豁免原因（若有）。
+    pub waiver_reason: Option<String>,
+}
+
+/// ERC 检查报告。
+#[derive(Debug, Clone)]
+pub struct ErcReport {
+    /// 全部发现（按 code + subject 稳定排序）。
+    pub findings: Vec<ErcFinding>,
+    /// 对应 `zl-diag` 结构化诊断（未豁免项）。
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ErcReport {
+    /// 未豁免错误数。
+    pub fn error_count(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| !f.waived && f.severity == "error")
+            .count()
+    }
+
+    /// 未豁免警告数。
+    pub fn warning_count(&self) -> usize {
+        self.findings
+            .iter()
+            .filter(|f| !f.waived && f.severity == "warning")
+            .count()
+    }
+
+    /// 是否通过（无未豁免错误）。
+    pub fn is_ok(&self) -> bool {
+        self.error_count() == 0
+    }
+
+    /// 格式化为人类可读文本报告（`docs/13 §5`）。
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "ERC: {} errors, {} warnings\n",
+            self.error_count(),
+            self.warning_count()
+        );
+        for f in &self.findings {
+            let tag = if f.waived {
+                format!(" [waived: {}]", f.waiver_reason.as_deref().unwrap_or(""))
+            } else if f.severity == "warning" {
+                " (warning)".to_string()
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "  {}  {}: {}{}\n",
+                f.code, f.subject, f.message, tag
+            ));
+        }
+        out
+    }
+
+    /// 格式化为确定性 JSON 报告。
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str("  \"schemaVersion\": \"1.0\",\n");
+        out.push_str(&format!("  \"errors\": {},\n", self.error_count()));
+        out.push_str(&format!("  \"warnings\": {},\n", self.warning_count()));
+        out.push_str("  \"findings\": [\n");
+        for (i, f) in self.findings.iter().enumerate() {
+            let comma = if i + 1 < self.findings.len() { "," } else { "" };
+            out.push_str(&format!(
+                "    {{ \"code\": {}, \"severity\": {}, \"subject\": {}, \"message\": {}, \"waived\": {} }}{comma}\n",
+                json_str(f.code),
+                json_str(f.severity),
+                json_str(&f.subject),
+                json_str(&f.message),
+                if f.waived { "true" } else { "false" },
+            ));
+        }
+        out.push_str("  ]\n");
+        out.push_str("}\n");
+        out
+    }
+}
+
+/// 运行一期基础 ERC 规则（`docs/13 §5`）：
+/// - `H1001`：开漏网络或声明需要 `pullup` 的网络缺少上拉声明；
+/// - `H1002`：同一网络存在 >= 2 个推挽输出驱动（短路风险）；
+/// - `H1004`：同一网络连接的引脚存在不兼容的电压域（如 `5V` 与 `3V3`）；
+/// - `H1040`：存在未连接的芯片必需引脚；
+/// - `H1090`：网表声明不完整（缺少 chip/board 名称或 waiver 缺 reason）。
+pub fn run_erc(netlist: &Netlist) -> ErcReport {
+    let mut findings: Vec<ErcFinding> = Vec::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+
+    // 校验豁免表合法性（docs/13 §5：缺 reason 必须报错 H1090）
+    let mut valid_waivers: BTreeMap<&str, &str> = BTreeMap::new();
+    for w in &netlist.waivers {
+        if w.reason.trim().is_empty() {
+            findings.push(ErcFinding {
+                code: "H1090",
+                severity: "error",
+                subject: format!("waiver:{}", w.code),
+                message: format!("豁免 `{}` 缺少必填的 reason 说明", w.code),
+                waived: false,
+                waiver_reason: None,
+            });
+            diagnostics.push(
+                Diagnostic::new("H1090").arg("what", format!("waiver {} 缺少 reason", w.code)),
+            );
+        } else {
+            valid_waivers.insert(w.code.as_str(), w.reason.as_str());
+        }
+    }
+
+    let mut push_finding =
+        |code: &'static str, severity: &'static str, subject: String, msg: String| {
+            if let Some(reason) = valid_waivers.get(code) {
+                findings.push(ErcFinding {
+                    code,
+                    severity,
+                    subject,
+                    message: msg,
+                    waived: true,
+                    waiver_reason: Some((*reason).to_string()),
+                });
+            } else {
+                findings.push(ErcFinding {
+                    code,
+                    severity,
+                    subject: subject.clone(),
+                    message: msg.clone(),
+                    waived: false,
+                    waiver_reason: None,
+                });
+                diagnostics.push(Diagnostic::new(code).note(format!("{subject}: {msg}")));
+            }
+        };
+
+    // H1090：基本声明完整度
+    if netlist.target.chip.trim().is_empty() || netlist.target.board.trim().is_empty() {
+        push_finding(
+            "H1090",
+            "error",
+            "target".to_string(),
+            "缺少 chip 或 board 目标声明（不猜测默认值）".to_string(),
+        );
+    }
+
+    // 逐网络检查 H1001 / H1002 / H1004
+    for net in &netlist.nets {
+        // H1001：开漏或显式 requires pullup 却无上拉声明
+        let has_open_drain = net.drives.values().any(|d| *d == PinDrive::OpenDrain);
+        let requires_pullup = net.requires.iter().any(|r| r.starts_with("pullup"));
+        if (has_open_drain || requires_pullup) && !net.has_pullup {
+            push_finding(
+                "H1001",
+                "error",
+                net.name.clone(),
+                "开漏/共享总线网络缺少上拉电阻声明".to_string(),
+            );
+        }
+
+        // H1002：同一网络存在多个推挽输出驱动
+        let push_pull_drivers: Vec<&String> = net
+            .drives
+            .iter()
+            .filter_map(|(pin, d)| (*d == PinDrive::PushPullOutput).then_some(pin))
+            .collect();
+        if push_pull_drivers.len() >= 2 {
+            let list: Vec<&str> = push_pull_drivers.iter().map(|s| s.as_str()).collect();
+            push_finding(
+                "H1002",
+                "error",
+                net.name.clone(),
+                format!("同一网络存在多个推挽输出驱动（{}）", list.join(", ")),
+            );
+        }
+
+        // H1004：电压域冲突
+        let domains: BTreeSet<&str> = net
+            .pins
+            .iter()
+            .filter_map(|p| netlist.attributes.io_voltage.get(p).map(String::as_str))
+            .collect();
+        if domains.len() >= 2 {
+            let ds: Vec<&str> = domains.into_iter().collect();
+            push_finding(
+                "H1004",
+                "error",
+                net.name.clone(),
+                format!("电压域不兼容：同一网络混接 {}", ds.join(" 与 ")),
+            );
+        }
+    }
+
+    // H1040：未连接的芯片必需引脚
+    for pin in &netlist.attributes.unconnected_required_pins {
+        push_finding(
+            "H1040",
+            "error",
+            pin.clone(),
+            "芯片必需引脚未连接或未声明处理方式".to_string(),
+        );
+    }
+
+    findings.sort_by(|a, b| a.code.cmp(b.code).then(a.subject.cmp(&b.subject)));
+    ErcReport {
+        findings,
+        diagnostics,
+    }
+}
+
+/// 导出接线表（CSV，确定性排序）。
+pub fn export_wiring_csv(netlist: &Netlist) -> String {
+    let mut canon = netlist.clone();
+    canon.canonicalize();
+    let mut out = String::from("net,pins,requires\n");
+    for n in &canon.nets {
+        out.push_str(&format!(
+            "{},{},{}\n",
+            csv_cell(&n.name),
+            csv_cell(&n.pins.join("; ")),
+            csv_cell(&n.requires.join("; "))
+        ));
+    }
+    out
+}
+
+/// 导出接线表（Markdown）。
+pub fn export_wiring_markdown(netlist: &Netlist) -> String {
+    let mut canon = netlist.clone();
+    canon.canonicalize();
+    let mut out = String::from("# 接线表\n\n| 网络 | 引脚 | 电气需求 |\n| --- | --- | --- |\n");
+    for n in &canon.nets {
+        let reqs = if n.requires.is_empty() {
+            "—".to_string()
+        } else {
+            n.requires.join(", ")
+        };
+        out.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            n.name,
+            n.pins.join(", "),
+            reqs
+        ));
+    }
+    out
+}
+
+/// 导出 BOM 草稿（CSV；缺失字段明确标「未声明」，绝不编造封装或型号）。
+pub fn export_bom_csv(netlist: &Netlist) -> String {
+    let mut canon = netlist.clone();
+    canon.canonicalize();
+    let mut out = String::from("ref,part,package,role,declared_by\n");
+    for c in &canon.components {
+        let part = if c.part.is_empty() {
+            "未声明"
+        } else {
+            &c.part
+        };
+        let pkg = if c.package.is_empty() {
+            "未声明"
+        } else {
+            &c.package
+        };
+        let decl = if c.declared_by.is_empty() {
+            "未声明"
+        } else {
+            &c.declared_by
+        };
+        out.push_str(&format!(
+            "{},{},{},{},{}\n",
+            csv_cell(&c.refdes),
+            csv_cell(part),
+            csv_cell(pkg),
+            csv_cell(&c.role),
+            csv_cell(decl)
+        ));
+    }
+    out
+}
+
+/// 导出确定性引脚分配图（SVG）。
+pub fn export_pinout_svg(netlist: &Netlist) -> String {
+    let mut canon = netlist.clone();
+    canon.canonicalize();
+    let row_h = 26usize;
+    let height = 70 + canon.nets.len().max(1) * row_h;
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"{height}\" viewBox=\"0 0 640 {height}\">\n"
+    );
+    out.push_str("  <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n");
+    out.push_str(&format!(
+        "  <text x=\"16\" y=\"28\" font-family=\"monospace\" font-size=\"14\" font-weight=\"bold\">{} ({})</text>\n",
+        xml_escape(&canon.target.board),
+        xml_escape(&canon.target.chip)
+    ));
+    for (i, n) in canon.nets.iter().enumerate() {
+        let y = 56 + i * row_h;
+        out.push_str(&format!(
+            "  <text x=\"16\" y=\"{y}\" font-family=\"monospace\" font-size=\"12\">{} : {}</text>\n",
+            xml_escape(&n.name),
+            xml_escape(&n.pins.join(" -- "))
+        ));
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// 一次导出全部一期交接物到 `out_dir`（`docs/13 §6`）。
+pub fn export_handoff(netlist: &Netlist, erc: &ErcReport, out_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(out_dir)?;
+    std::fs::write(out_dir.join("netlist.json"), netlist.to_json())?;
+    std::fs::write(out_dir.join("wiring.csv"), export_wiring_csv(netlist))?;
+    std::fs::write(out_dir.join("wiring.md"), export_wiring_markdown(netlist))?;
+    std::fs::write(out_dir.join("bom.csv"), export_bom_csv(netlist))?;
+    std::fs::write(out_dir.join("pinout.svg"), export_pinout_svg(netlist))?;
+    std::fs::write(out_dir.join("erc-report.txt"), erc.to_text())?;
+    std::fs::write(out_dir.join("erc-report.json"), erc.to_json())?;
+    std::fs::write(
+        out_dir.join("README.md"),
+        "# 硬件交接物说明\n\n\
+         - `netlist.json`：确定性硬件网表 IR（schema 1.0），供脚本与 EDA 消费。\n\
+         - `wiring.csv` / `wiring.md`：按网络与引脚字典序排列的接线表。\n\
+         - `pinout.svg`：引脚分配概览图。\n\
+         - `bom.csv`：BOM 草稿（仅来自包声明，缺失字段标注「未声明」，不编造参数）。\n\
+         - `erc-report.txt` / `erc-report.json`：电气规则检查（ERC）报告。\n",
+    )?;
+    Ok(())
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_bluepill_netlist() -> Netlist {
+        let mut io_voltage = BTreeMap::new();
+        io_voltage.insert("U1.PC13".to_string(), "3V3".to_string());
+        io_voltage.insert("D1.A".to_string(), "3V3".to_string());
+        io_voltage.insert("U1.PB6".to_string(), "3V3".to_string());
+        io_voltage.insert("U2.SCL".to_string(), "3V3".to_string());
+
+        let mut led_drives = BTreeMap::new();
+        led_drives.insert("U1.PC13".to_string(), PinDrive::PushPullOutput);
+        led_drives.insert("D1.A".to_string(), PinDrive::Passive);
+
+        let mut i2c_drives = BTreeMap::new();
+        i2c_drives.insert("U1.PB6".to_string(), PinDrive::OpenDrain);
+        i2c_drives.insert("U2.SCL".to_string(), PinDrive::OpenDrain);
+
+        Netlist {
+            schema_version: "1.0".to_string(),
+            target: NetlistTarget {
+                chip: "st/stm32f103c8t6".to_string(),
+                board: "zhul/bluepill".to_string(),
+            },
+            components: vec![
+                Component {
+                    refdes: "U1".to_string(),
+                    part: "STM32F103C8T6".to_string(),
+                    package: "LQFP48".to_string(),
+                    role: "mcu".to_string(),
+                    declared_by: "st/stm32f103c8t6".to_string(),
+                },
+                Component {
+                    refdes: "D1".to_string(),
+                    part: "LED-GREEN".to_string(),
+                    package: String::new(),
+                    role: "device".to_string(),
+                    declared_by: "zhul/bluepill".to_string(),
+                },
+            ],
+            nets: vec![
+                Net {
+                    name: "LED1".to_string(),
+                    pins: vec!["U1.PC13".to_string(), "D1.A".to_string()],
+                    requires: vec!["series:330R".to_string()],
+                    drives: led_drives,
+                    has_pullup: false,
+                },
+                Net {
+                    name: "I2C1_SCL".to_string(),
+                    pins: vec!["U1.PB6".to_string(), "U2.SCL".to_string()],
+                    requires: vec!["pullup:4.7k".to_string()],
+                    drives: i2c_drives,
+                    has_pullup: true,
+                },
+            ],
+            attributes: NetlistAttributes {
+                io_voltage,
+                unconnected_required_pins: Vec::new(),
+            },
+            waivers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn netlist_json_is_byte_deterministic_regardless_of_input_order() {
+        let a = sample_bluepill_netlist();
+        let mut b = sample_bluepill_netlist();
+        b.components.reverse();
+        b.nets.reverse();
+        for n in &mut b.nets {
+            n.pins.reverse();
+        }
+        let ja = a.to_json();
+        let jb = b.to_json();
+        assert_eq!(ja, jb, "相同声明打乱顺序后输出必须逐字节一致");
+        assert!(ja.contains("\"schemaVersion\": \"1.0\""));
+        assert!(ja.contains("\"I2C1_SCL\""));
+    }
+
+    #[test]
+    fn erc_passes_clean_netlist_and_catches_all_four_basic_violations() {
+        let clean = sample_bluepill_netlist();
+        let ok = run_erc(&clean);
+        assert!(ok.is_ok(), "合规网表应无错误：{}", ok.to_text());
+
+        // 负例 1：去掉上拉声明 ⇒ 必须报 H1001
+        let mut no_pullup = sample_bluepill_netlist();
+        no_pullup.nets[1].has_pullup = false;
+        let r1 = run_erc(&no_pullup);
+        assert!(r1.findings.iter().any(|f| f.code == "H1001" && !f.waived));
+
+        // 负例 2：同一网络双推挽输出 ⇒ 必须报 H1002
+        let mut dual_drive = sample_bluepill_netlist();
+        dual_drive.nets[0]
+            .drives
+            .insert("D1.A".to_string(), PinDrive::PushPullOutput);
+        let r2 = run_erc(&dual_drive);
+        assert!(r2.findings.iter().any(|f| f.code == "H1002" && !f.waived));
+
+        // 负例 3：电压域冲突（5V 接 3V3）⇒ 必须报 H1004
+        let mut volt_conflict = sample_bluepill_netlist();
+        volt_conflict
+            .attributes
+            .io_voltage
+            .insert("U2.SCL".to_string(), "5V".to_string());
+        let r3 = run_erc(&volt_conflict);
+        assert!(r3.findings.iter().any(|f| f.code == "H1004" && !f.waived));
+
+        // 负例 4：必需引脚未连接 ⇒ 必须报 H1040
+        let mut unconn = sample_bluepill_netlist();
+        unconn
+            .attributes
+            .unconnected_required_pins
+            .push("U1.VDDA".to_string());
+        let r4 = run_erc(&unconn);
+        assert!(r4.findings.iter().any(|f| f.code == "H1040" && !f.waived));
+    }
+
+    #[test]
+    fn handoff_exports_all_artifacts_without_fabricating_missing_fields() {
+        let nl = sample_bluepill_netlist();
+        let erc = run_erc(&nl);
+        let dir = std::env::temp_dir().join(format!("zl-hw-handoff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        export_handoff(&nl, &erc, &dir).expect("export handoff");
+
+        for f in [
+            "netlist.json",
+            "wiring.csv",
+            "wiring.md",
+            "bom.csv",
+            "pinout.svg",
+            "erc-report.txt",
+            "erc-report.json",
+            "README.md",
+        ] {
+            assert!(dir.join(f).is_file(), "缺少交接物 {f}");
+        }
+        let bom = std::fs::read_to_string(dir.join("bom.csv")).unwrap();
+        assert!(
+            bom.contains("D1,LED-GREEN,未声明,device,zhul/bluepill"),
+            "缺失封装必须标「未声明」而不编造：{bom}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
