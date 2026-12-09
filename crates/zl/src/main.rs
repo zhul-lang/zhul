@@ -69,6 +69,8 @@ zl —— zhul平台命令行（嵌入式 ZL 语言的编译、校验与测试�
   zl pkg init <命名空间/名字> --kind <种类>
                                   生成合规骨架（chip/board/platform/driver/lib/sim/probe/app）
   zl lsp                          以 LSP 服务器方式运行（stdio；供编辑器插件调用）
+  zl fmt [--check|--stdout] <文件.zl>...
+                                  格式化源码（默认原地写回；--check 仅检查差异；--stdout 输出到标准输出）
   zl explain <错误码>             解释一个错误码（如 E3007）
   zl explain --all [--json]       列出全部错误码
   zl --version                    打印版本（`zl <版本>`，供脚本与插件解析）\n  zl --help                       显示本帮助
@@ -95,6 +97,7 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        Some("fmt") => cmd_fmt(&args[1..]),
         Some("explain") => cmd_explain(&args[1..]),
         Some("--version" | "-V") => {
             // 机器可读：脚本与编辑器插件会解析这一行
@@ -5426,6 +5429,94 @@ fn cmd_build(args: &[String]) -> ExitCode {
     }
     println!("已生成 {}（C 源码：{}）", exe.display(), main_c.display());
     ExitCode::SUCCESS
+}
+
+/// `zl fmt [--check|--stdout] <文件.zl>...`：复用 `zl-lsp` 的确定性格式化器。
+///
+/// 安全网：非 trivia token 序列不一致时拒绝写回并返回非零退出码（1）。
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    let mut check_only = false;
+    let mut to_stdout = false;
+    let mut after_dashdash = false;
+    let mut files: Vec<&str> = Vec::new();
+
+    for arg in args {
+        if !after_dashdash {
+            match arg.as_str() {
+                "--check" => {
+                    check_only = true;
+                    continue;
+                }
+                "--stdout" => {
+                    to_stdout = true;
+                    continue;
+                }
+                "--" => {
+                    after_dashdash = true;
+                    continue;
+                }
+                s if s.starts_with('-') => {
+                    return usage_error(&format!("zl fmt 不认识选项 `{s}`"));
+                }
+                _ => {}
+            }
+        }
+        files.push(arg.as_str());
+    }
+
+    if check_only && to_stdout {
+        return usage_error("zl fmt 不能同时指定 --check 与 --stdout");
+    }
+    if files.is_empty() {
+        return usage_error("zl fmt 需要至少一个 .zl 文件路径");
+    }
+
+    let mut has_diff = false;
+    let mut failed = false;
+
+    for raw_path in files {
+        let path = Path::new(raw_path);
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("错误：无法读取 `{}`：{e}", path.display());
+                failed = true;
+                continue;
+            }
+        };
+
+        match zl_lsp::features::format_checked(&src) {
+            zl_lsp::features::FormatOutcome::TokenMismatch => {
+                eprintln!(
+                    "错误：`{}` 格式化前后 token 序列不一致，已拒绝写回",
+                    path.display()
+                );
+                failed = true;
+            }
+            zl_lsp::features::FormatOutcome::Unchanged => {
+                if to_stdout {
+                    print!("{src}");
+                }
+            }
+            zl_lsp::features::FormatOutcome::Formatted(formatted) => {
+                if check_only {
+                    eprintln!("需要格式化：{}", path.display());
+                    has_diff = true;
+                } else if to_stdout {
+                    print!("{formatted}");
+                } else if let Err(e) = std::fs::write(path, formatted) {
+                    eprintln!("错误：无法写入 `{}`：{e}", path.display());
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    if failed || has_diff {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn kind_name(k: zl_syntax::SyntaxKind) -> &'static str {

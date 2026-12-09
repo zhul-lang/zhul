@@ -18,6 +18,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       # 以下门禁需要 target/debug/zl（上一步的 cargo test 会构建它）
+      - run: find examples packages -name target -prune -o -type f -name '*.zl' -print0 | xargs -0 ./target/debug/zl fmt --check
       - run: python3 tools/check-stdlib-methods.py --quiet
       - run: python3 tools/check-assertions.py
       - run: python3 tools/check-packages.py --quiet

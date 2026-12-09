@@ -662,11 +662,22 @@ fn range_to_json(r: Range) -> Json {
     ])
 }
 
-/// 格式化：按括号深度重排缩进。
+/// `format_checked` 的结构化结果：区分「无需改动」与「安全网拦截」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatOutcome {
+    /// 已符合格式，无需改动。
+    Unchanged,
+    /// 格式化完成，且格式化前后非 trivia token 序列完全一致。
+    Formatted(String),
+    /// 安全网拦截：格式化前后非 trivia token 序列不一致，拒绝修改。
+    TokenMismatch,
+}
+
+/// 格式化：按括号深度重排缩进（返回结构化结果，供 CLI 区分「无改动」与「安全网拦截」）。
 ///
 /// **安全网**：格式化前后的**非 trivia token 序列必须完全一致**，
-/// 否则返回 `None`（宁可不格式化，也不能改坏代码）。
-pub fn format(text: &str) -> Option<String> {
+/// 否则返回 [`FormatOutcome::TokenMismatch`]（宁可不格式化，也不能改坏代码）。
+pub fn format_checked(text: &str) -> FormatOutcome {
     let before: Vec<(zl_syntax::SyntaxKind, String)> = zl_syntax::lex(zl_text::FileId(0), text)
         .tokens
         .iter()
@@ -725,12 +736,23 @@ pub fn format(text: &str) -> Option<String> {
         .map(|t| (t.kind, out[t.start as usize..t.end as usize].to_string()))
         .collect();
     if before != after {
-        return None;
+        return FormatOutcome::TokenMismatch;
     }
     if out == text {
-        return None; // 没有变化就不返回编辑
+        return FormatOutcome::Unchanged;
     }
-    Some(out)
+    FormatOutcome::Formatted(out)
+}
+
+/// 格式化：按括号深度重排缩进。
+///
+/// **安全网**：格式化前后的**非 trivia token 序列必须完全一致**，
+/// 否则返回 `None`（宁可不格式化，也不能改坏代码）。
+pub fn format(text: &str) -> Option<String> {
+    match format_checked(text) {
+        FormatOutcome::Formatted(s) => Some(s),
+        FormatOutcome::Unchanged | FormatOutcome::TokenMismatch => None,
+    }
 }
 
 #[cfg(test)]
