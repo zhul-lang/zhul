@@ -1375,6 +1375,7 @@ name = "zl-hw"
 version = "0.3.0"
 dependencies = [
  "zl-diag",
+ "zl-json",
  "zl-pkg",
 ]
 
@@ -1471,6 +1472,9 @@ version = "0.3.0"
 dependencies = [
  "zl-diag",
  "zl-hir",
+ "zl-mir",
+ "zl-syntax",
+ "zl-text",
 ]
 
 [[package]]
