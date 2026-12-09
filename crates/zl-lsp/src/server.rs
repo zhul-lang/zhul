@@ -175,6 +175,60 @@ impl Server {
                 let def = features::definition(proj, file, text, pos);
                 vec![self.respond(id, def.unwrap_or(Json::Null))]
             }
+            "textDocument/references" => {
+                self.ensure_analysis();
+                let Some(proj) = self.proj() else {
+                    return vec![self.respond(id, Json::Arr(Vec::new()))];
+                };
+                let Some((file, text, pos)) = locate(proj, msg) else {
+                    return vec![self.respond(id, Json::Arr(Vec::new()))];
+                };
+                let include_decl = msg
+                    .get("params")
+                    .and_then(|p| p.get("context"))
+                    .and_then(|c| c.bool_at("includeDeclaration"))
+                    .unwrap_or(true);
+                let refs = features::references(proj, file, text, pos, include_decl);
+                vec![self.respond(id, Json::Arr(refs))]
+            }
+            "textDocument/prepareRename" => {
+                self.ensure_analysis();
+                let Some(proj) = self.proj() else {
+                    return vec![self.respond(id, Json::Null)];
+                };
+                let Some((file, text, pos)) = locate(proj, msg) else {
+                    return vec![self.respond(id, Json::Null)];
+                };
+                let prep = features::prepare_rename(proj, file, text, pos);
+                vec![self.respond(id, prep.unwrap_or(Json::Null))]
+            }
+            "textDocument/rename" => {
+                self.ensure_analysis();
+                let Some(proj) = self.proj() else {
+                    return vec![self.error(id, -32602, "工程未就绪，无法重命名")];
+                };
+                let Some((file, text, pos)) = locate(proj, msg) else {
+                    return vec![self.error(id, -32602, "缺少有效的文档或位置参数")];
+                };
+                let new_name = msg
+                    .get("params")
+                    .and_then(|p| p.str_at("newName"))
+                    .unwrap_or_default();
+                match features::rename(proj, file, text, pos, new_name) {
+                    Ok(edit) => vec![self.respond(id, edit)],
+                    Err(reason) => vec![self.error(id, -32602, &reason)],
+                }
+            }
+            "textDocument/semanticTokens/full" => {
+                self.ensure_analysis();
+                let Some(proj) = self.proj() else {
+                    return vec![self.respond(id, Json::obj([("data", Json::Arr(Vec::new()))]))];
+                };
+                let Some((file, text)) = file_of(proj, msg) else {
+                    return vec![self.respond(id, Json::obj([("data", Json::Arr(Vec::new()))]))];
+                };
+                vec![self.respond(id, features::semantic_tokens_full(file, text))]
+            }
             "textDocument/documentSymbol" => {
                 self.ensure_analysis();
                 let Some(proj) = self.proj() else {
@@ -447,6 +501,40 @@ fn initialize_result() -> Json {
                 ),
                 ("hoverProvider", Json::Bool(true)),
                 ("definitionProvider", Json::Bool(true)),
+                ("referencesProvider", Json::Bool(true)),
+                (
+                    "renameProvider",
+                    Json::obj([("prepareProvider", Json::Bool(true))]),
+                ),
+                (
+                    "semanticTokensProvider",
+                    Json::obj([
+                        (
+                            "legend",
+                            Json::obj([
+                                (
+                                    "tokenTypes",
+                                    Json::Arr(
+                                        features::SEMANTIC_TOKEN_TYPES
+                                            .iter()
+                                            .map(|s| Json::str(*s))
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "tokenModifiers",
+                                    Json::Arr(
+                                        features::SEMANTIC_TOKEN_MODIFIERS
+                                            .iter()
+                                            .map(|s| Json::str(*s))
+                                            .collect(),
+                                    ),
+                                ),
+                            ]),
+                        ),
+                        ("full", Json::Bool(true)),
+                    ]),
+                ),
                 ("documentSymbolProvider", Json::Bool(true)),
                 ("documentFormattingProvider", Json::Bool(true)),
                 (

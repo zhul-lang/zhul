@@ -110,6 +110,15 @@ fn full_protocol_flow() {
     assert!(caps.get("completionProvider").is_some(), "应声明补全");
     assert_eq!(caps.bool_at("hoverProvider"), Some(true));
     assert_eq!(caps.bool_at("definitionProvider"), Some(true));
+    assert_eq!(caps.bool_at("referencesProvider"), Some(true));
+    assert!(
+        caps.get("renameProvider").is_some(),
+        "应声明 renameProvider"
+    );
+    assert!(
+        caps.get("semanticTokensProvider").is_some(),
+        "应声明 semanticTokensProvider"
+    );
     assert_eq!(caps.bool_at("documentSymbolProvider"), Some(true));
     assert_eq!(caps.bool_at("documentFormattingProvider"), Some(true));
     assert_eq!(init[0].int_at("id"), Some(1));
@@ -320,9 +329,114 @@ fn full_protocol_flow() {
         "格式化结果应与预期一致"
     );
 
-    // ⑩ 未实现的方法：必须回 MethodNotFound，而不是静默
-    let unknown = server.handle(&msg(
+    // ⑩ 引用查找：跨文件查找 `util.dark`（util.zl 定义 + main.zl 两处调用 = 3 处）
+    open(&mut server, &main, &main_text);
+    let refs = server.handle(&msg(
         "textDocument/references",
+        Some(90),
+        Json::obj([
+            ("textDocument", text_document(&uri(&main))),
+            ("position", position(8, 11)), // `  if util.dark(lux) {` 里的 dark
+            (
+                "context",
+                Json::obj([("includeDeclaration", Json::Bool(true))]),
+            ),
+        ]),
+    ));
+    let ref_list = refs[0]
+        .get("result")
+        .and_then(|r| match r {
+            Json::Arr(a) => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        ref_list.len(),
+        3,
+        "util.dark 应有 3 处位置（1 定义 + 2 调用）：{ref_list:?}"
+    );
+    assert!(
+        ref_list
+            .iter()
+            .any(|l| l.str_at("uri") == Some(uri(&util).as_str())),
+        "引用列表应包含 util.zl 里的定义：{ref_list:?}"
+    );
+
+    // ⑩-b prepareRename + rename（跨文件重命名 + 拒绝关键字）
+    let prep = server.handle(&msg(
+        "textDocument/prepareRename",
+        Some(91),
+        Json::obj([
+            ("textDocument", text_document(&uri(&main))),
+            ("position", position(8, 11)),
+        ]),
+    ));
+    assert_eq!(
+        prep[0].get("result").and_then(|r| r.str_at("placeholder")),
+        Some("dark"),
+        "prepareRename 应返回占位名 dark：{:?}",
+        prep[0]
+    );
+
+    let ren = server.handle(&msg(
+        "textDocument/rename",
+        Some(92),
+        Json::obj([
+            ("textDocument", text_document(&uri(&main))),
+            ("position", position(8, 11)),
+            ("newName", Json::str("is_dark")),
+        ]),
+    ));
+    let changes = ren[0]
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .expect("rename 应返回 WorkspaceEdit.changes");
+    assert!(
+        changes.arr_at(&uri(&util)).map(|a| a.len()) == Some(1),
+        "util.zl 应有 1 处重命名编辑：{changes:?}"
+    );
+    assert!(
+        changes.arr_at(&uri(&main)).map(|a| a.len()) == Some(2),
+        "main.zl 应有 2 处重命名编辑：{changes:?}"
+    );
+
+    // 拒绝重命名为关键字
+    let bad_ren = server.handle(&msg(
+        "textDocument/rename",
+        Some(93),
+        Json::obj([
+            ("textDocument", text_document(&uri(&main))),
+            ("position", position(8, 11)),
+            ("newName", Json::str("if")),
+        ]),
+    ));
+    assert!(
+        bad_ren[0].get("error").is_some(),
+        "重命名为关键字必须被拒绝：{:?}",
+        bad_ren[0]
+    );
+
+    // ⑩-c 语义高亮（semanticTokens/full）
+    let sem = server.handle(&msg(
+        "textDocument/semanticTokens/full",
+        Some(94),
+        Json::obj([("textDocument", text_document(&uri(&main)))]),
+    ));
+    let sem_data = sem[0]
+        .get("result")
+        .and_then(|r| r.arr_at("data"))
+        .expect("semanticTokens/full 应返回 data 数组");
+    assert!(!sem_data.is_empty(), "semanticTokens data 不应为空");
+    assert_eq!(
+        sem_data.len() % 5,
+        0,
+        "LSP 语义高亮数据长度必须是 5 的倍数：{}",
+        sem_data.len()
+    );
+
+    // ⑩-d 未实现的方法：仍必须回 MethodNotFound，而不是静默
+    let unknown = server.handle(&msg(
+        "textDocument/codeLens",
         Some(9),
         Json::obj([("textDocument", text_document(&uri(&main)))]),
     ));
@@ -378,6 +492,41 @@ fn stdio_framing_drives_the_server() {
         ),
         &mut input,
     );
+    push(
+        msg(
+            "textDocument/references",
+            Some(10),
+            Json::obj([
+                ("textDocument", text_document(&uri(&main))),
+                ("position", position(8, 11)),
+                (
+                    "context",
+                    Json::obj([("includeDeclaration", Json::Bool(true))]),
+                ),
+            ]),
+        ),
+        &mut input,
+    );
+    push(
+        msg(
+            "textDocument/rename",
+            Some(11),
+            Json::obj([
+                ("textDocument", text_document(&uri(&main))),
+                ("position", position(8, 11)),
+                ("newName", Json::str("is_dark")),
+            ]),
+        ),
+        &mut input,
+    );
+    push(
+        msg(
+            "textDocument/semanticTokens/full",
+            Some(12),
+            Json::obj([("textDocument", text_document(&uri(&main)))]),
+        ),
+        &mut input,
+    );
     push(msg("shutdown", Some(2), Json::Null), &mut input);
     push(msg("exit", None, Json::Null), &mut input);
 
@@ -398,6 +547,15 @@ fn stdio_framing_drives_the_server() {
         }
     }
     assert!(seen_ids.contains(&1), "initialize 的响应应在：{seen_ids:?}");
+    assert!(
+        seen_ids.contains(&10),
+        "references 的响应应在：{seen_ids:?}"
+    );
+    assert!(seen_ids.contains(&11), "rename 的响应应在：{seen_ids:?}");
+    assert!(
+        seen_ids.contains(&12),
+        "semanticTokens/full 的响应应在：{seen_ids:?}"
+    );
     assert!(
         seen_methods
             .iter()

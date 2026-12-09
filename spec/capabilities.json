@@ -1186,9 +1186,9 @@
       "id": "lsp.unimplemented-methods",
       "name": "LSP：引用查找 / 重命名 / 语义高亮",
       "category": "工具链 · 编辑器",
-      "detail": "**未实现**：请求会回 `MethodNotFound`（-32601）而不是静默返回空——这一点由协议测试断言",
+      "detail": "已实现 `textDocument/references`（含跨文件）、`prepareRename`/`rename`（拒绝关键字与重复定义冲突）、`semanticTokens/full`（LSP 增量编码）；其余未实现方法仍回 `MethodNotFound`（-32601）",
       "status": {
-        "tool": "no"
+        "tool": "yes"
       },
       "doc": "/toolchain/editor",
       "verify": {
@@ -1201,12 +1201,7 @@
           "--test",
           "protocol"
         ],
-        "note": "同一测试也断言未实现方法返回 -32601"
-      },
-      "gap": {
-        "owner": "decide",
-        "why": "引用查找/重命名/语义高亮未实现，请求回 MethodNotFound（不静默）",
-        "next": "引用查找+重命名可以基于现有的项目级分析做（中等工作量）；语义高亮与 TextMate 高亮有重叠，需要你定要不要做"
+        "note": "由 zl-lsp 协议与 stdio 端到端测试覆盖（并断言未实现方法返回 -32601）"
       }
     },
     {
