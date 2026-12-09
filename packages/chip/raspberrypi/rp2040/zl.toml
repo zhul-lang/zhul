@@ -1,0 +1,11 @@
+# 芯片包的包身份（spec/packages.md §3）。硬件事实在 chip.toml。
+[package]
+name        = "raspberrypi/rp2040"
+version     = "0.1.0"
+kind        = "chip"
+description = "RP2040（Cortex-M0+，256 KB 主 SRAM，外部 QSPI Flash 上限 16 MB）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["raspberrypi", "rp2040", "cortex-m0plus", "rp"]
+target      = "zhul/cortex-m0plus"

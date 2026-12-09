@@ -1,0 +1,34 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6）
+#
+# 后端 = "usb-hid"（字节从 **USB HID 64 B 报告**出去，不开串口），协议 = "stc-usb"：
+# `46 B9` 起始 + 方向（主机 `6A` / 芯片 `68`）+ `size`（u16 大端，= data + 6）+ data +
+# 16 位大端和校验 + `16`；一个 HID 报告 64 B，短帧补 `00`。
+#
+# 协议出处（**不是猜的**）：`stc8usb.py` v0.2（Stefan Wagner/wagiminator，**MIT**），
+# 固定 commit `f72f516c37895aad7adcd208f30416ef45e7a214`，
+# 文件 SHA-256 `3490bc647f7da238ebfcdc60128377fb4e2a483450f1094a31b736441bc1f4b7`；
+# 原文件与它的 MIT 许可证都入库在 `vendor/`，逐条事实见 `SOURCE`。
+# 实现：`crates/zl-stc-usb/src/lib.rs`（每个常量都指名参考实现的函数）。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它（会提示一句）。
+
+[probe]
+name       = "zhul/stc-usb-isp"
+backend    = "usb-hid"
+protocol   = "stc-usb"
+artifact   = "hex"          # 吃 `zl build` 出的 app.hex（Intel HEX，带地址与校验和）；也接受 .bin + --addr
+interface  = "usb-hid"
+
+# 支持的能力（spec/probes.md §2）：
+#   flash  = 00 INIT（校验芯片 ID = 0xF784）→ 03 擦除 → 32 第一块 / 02 后续块 → FF EXIT
+#   verify = 00 INIT 复核芯片身份 + 重算帧计划；**协议没有读 Flash 的命令** ⇒ 不做逐字节读回
+#   reset  = 00 INIT → FF EXIT（让芯片离开下载模式、跑用户程序）
+#
+# **没有 read / erase 单列**：`03` 是整片擦除，`flash` 已经包含它；这套协议**没有读 Flash
+# 的命令**（stc8usb.py v0.2 的 8 条命令里没有，stcgal 也没有）⇒ 不把"写应答 02"说成读回。
+# **没有 options**：`04` 写选项字节会改时钟/复位脚/加密位，本包一个字节都不发
+# （`optionsTouched = false`）。
+capabilities = ["flash", "verify", "reset"]
+
+notes = "STC8H8K64U 板载 USB-ISP（芯片内置 USB Bootloader，HID `34BF:1001`，端点 0x84 IN / 0x04 OUT，64 B，bInterval=1）。**macOS 只走 IOKit IOHID，不引第三方 crate**。帧：`46 B9` + `6A/68` + `size`(u16 大端 = data+6) + data + 16 位大端和校验 + `16`，HID 报告 64 B（短帧补 00）。命令：`00` INIT / `01` BAUD_SET + `05` BAUD_CHECK（参考实现 `connect()` 的握手；真机实测省掉它们 `ERASE` 无应答）/ `03` 擦除 / `32` 第一块 / `02` 后续块 / `FF` EXIT；`5A A5` 是擦/写命令的参数标志。写块 ≤128 B，镜像先补 `FF` 到 128 B（照参考实现 `writeflash()`）。**芯片 ID 必须是 0xF784**（不符点名 E9321 + reason=chip-id-mismatch）。**不发 OPTIONS 0x04**。**没有读 Flash 的命令** ⇒ verify 只复核身份与写应答，报告 `readbackChecked=false`。进下载模式：**P3.2 接地 + 重新上电**（STC8H 手册 §5.1.2）。失败不会变砖：Bootloader 在系统 ROM 里，冷启动即可重来。"

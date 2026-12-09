@@ -1,0 +1,20 @@
+# 板级包的包身份与板载事实（spec/packages.md §3）
+[package]
+name        = "raspberrypi/pico"
+version     = "0.1.0"
+kind        = "board"
+description = "Raspberry Pi Pico（RP2040，2 MB 板载 QSPI Flash，12 MHz 晶振）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["raspberrypi", "pico", "rp2040", "board"]
+target      = "zhul/cortex-m0plus"
+
+# 板子的时钟事实：板载 12 MHz 晶振。RP2040 的额定上限是 133 MHz（芯片包），
+# 本仓库的 PLL 模型只支持 2…16 的**整数**倍频 ⇒ 取 12 × 11 = 132 MHz（最接近 133 的整数倍）。
+[clock]
+hse_hz    = 12_000_000
+sysclk_hz = 132_000_000
+
+[dependencies]
+"raspberrypi/rp2040" = { path = "../../../chip/raspberrypi/rp2040" }

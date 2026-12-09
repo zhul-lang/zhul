@@ -1,0 +1,13 @@
+# STC8H8K64U（8051）下译链路的端到端样本（走自研后端 `zl-cgen-8051`）。
+[package]
+name        = "examples/blink-8051"
+version     = "0.1.0"
+kind        = "app"
+description = "STC8H8K64U：P3.4 翻转 + 软件空转；ZL→MIR→8051 IR→机器码→Intel HEX 的端到端样本（H3）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stc8h", "8051", "mcs51", "gpio", "codegen"]
+
+[dependencies]
+"stc/stc8h8k64u" = { path = "../../packages/chip/stc/stc8h8k64u" }

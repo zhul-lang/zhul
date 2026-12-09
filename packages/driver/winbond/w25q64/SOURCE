@@ -1,0 +1,76 @@
+包：winbond/w25q64（W25Q64JV —— 64 Mbit / 8 MB SPI NOR Flash）
+
+一、来源（器件事实逐条核对数据手册）
+    标题：W25Q64JV — 3V 64M-BIT SERIAL FLASH MEMORY WITH DUAL/QUAD SPI
+    厂商：Winbond
+    URL：https://www.winbond.com/resource-files/w25q64jv%20revj%2003272018%20plus.pdf
+    ref：Revision J；Publication Release Date: March 27, 2018
+    SHA-256：452d906c3be0da077fd751a2b8aa062629caf6081f8dd1eda04880854ce7c8f9
+    体积：2565802 字节
+    入库原件：vendor/W25Q64JV-RevJ.pdf（**原件**，未改一个字节）
+    取回日期：2026-10-17
+    许可证：厂商公开数据手册，本仓库只引用数值事实并标章节/页码，不复制正文/图表。
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、协议事实 → 数据手册位置（代码注释里也逐条标了）
+    · JEDEC ID（9Fh）：厂商 **EFh**、器件 **4017h**（限 W25Q64JV-IQ/JQ）
+        §8.1「Manufacturer and Device Identification」表（p.21）
+        **同表里 W25Q64JV-IM/JM 的 9Fh 是 7017h** ⇒ 本包把"ID 不匹配"判成具名 `ERR_BAD_ID`，
+        并把实测三字节留在缓冲里（不"读到了就算成功"）。
+        `zl test` 里有一组断言就是 IM/JM 的 EF 70 17 必须被拒。
+    · 指令集（Instruction Set Table 1，p.22）：
+        06h 写使能 / 04h 写禁止 / 05h 读状态 1 / 35h 读状态 2 / 03h 读数据 /
+        02h 页写 / 20h 扇区擦 4KB / D8h 块擦 64KB / C7h·60h 整片擦 / 9Fh 读 JEDEC ID
+    · 状态寄存器 1（Figure 4a「Status Register-1」，p.13）：S0 = **BUSY**、S1 = WEL；
+      擦写期间**除读状态寄存器以外的指令都被忽略** ⇒ 只能轮询 BUSY
+    · 几何（p.1「Description」）：8 MB = 32768 页 × 256 字节；2048 扇区 × 4 KB；
+      一页最多 256 字节、页写不跨页
+    · 写使能：每条页写/擦除前必须先发 06h（WEL 自动清零）：§8.2.3「Write Enable」
+    · SPI 模式：**Mode 0（0,0）与 Mode 3（1,1）**、MSB first
+        §8「SPI bus operation Mode 0 (0,0) and 3 (1,1) are supported」（p.7）
+    · 时序上界（AC Electrical Characteristics，p.64）：
+        页写 tPP ≤ **3 ms**、扇区擦 tSE ≤ **400 ms**、写状态寄存器 tW ≤ 15 ms、
+        64KB 块擦 tBE2 ≤ 2000 ms、整片擦 tCE ≤ 100 s
+    · 指令以 /CS 下降沿开始、上升沿结束：§8 正文（p.7）
+
+三、**片选（/CS）为什么是独立的一个 `Gpio.Output`**
+    语言层 `Spi.Master` 只有 `transfer` / `write`（`spec/stdlib.json`），没有片选概念；
+    而 W25Q64 的每条指令都以 /CS 边沿定界。本包因此把 CS 作为**第二个句柄**收，
+    由调用方绑到任意一根普通输出脚上（`periph cs: Gpio.Output on board.flash_cs`）。
+    这条设计是显式的：驱动不猜片选、也不假装 SPI 总线自带片选。
+
+四、**一条实测到的语言层限制（本包的写法就是绕开它）**
+    把 `Gpio.Output` 的**形参转发**给另一个函数时，cgen 生成的是**声明的那个句柄常量**
+    （`zl_fn_read_jedec(v_spi, ZL_PERIPH_cs, …)`）而不是形参；如果在 `test` 块里这么做，
+    之后的 `cs.writes()` 还会生成 `v_cs`（未声明的局部变量）⇒ C 编译失败。
+    证据：本包第一版 `verify_jedec` 转发 `cs` 时生成的 C 如上，`cc` 直接报
+    `use of undeclared identifier 'v_cs'`。
+    **修法（本轮已落到 cgen）**：`crates/zl-cgen` 增加"当前函数形参集合"，
+    句柄名只在**确实是当前函数形参**时才用局部名 `v_<name>`，否则一律用 `ZL_PERIPH_<name>`；
+    `Expr::Handle` 与 `Periph.kind` 两条路都走同一个判据 `Gen::handle_ref`。
+    本包的代码仍然保持"每个公开函数自己拉/放 CS"的形状（少一层调用少一层风险），
+    并且这条修复由 `cargo test -p zl --test driver_batch1` 的真机档断言兜住。
+
+五、语言层依赖（不在本包内）
+    · `Spi.Master` 的 `transfer` / `write` 与 `Gpio.Output` 的 `set/high/low`：`spec/stdlib.json`
+    · 句柄形参：`spec/stdlib.md` §1.1 + `crates/zl/tests/handle_param.rs`
+    · 真机档 SPI/GPIO 时序由芯片包提供（`packages/chip/st/stm32f103c8t6`）
+
+六、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/winbond/w25q64/src/lib.zl` —— **11 个 `test` 块**，宿主档逐字节：
+      `[S mosi 0x9F 0x00 0x00 0x00 | miso 0x00 0xEF 0x40 0x17] -> Ok`（JEDEC ID）、
+      `[S mosi 0x05 0x00 | miso 0x00 0x03] -> Ok`（状态寄存器）、
+      `[S mosi 0x03 0x00 0x10 0x00 … | miso …] -> Ok`（读 16 字节，含 4 个命令字节）、
+      `[S mosi 0x06 | miso -] -> Ok` + `[S mosi 0x02 0x00 0x20 0x00 | miso -] -> Ok` + 16 字节数据
+      （页写：先写使能再页写，CS 翻转 4 次）、`[S mosi 0x20 0x00 0x30 0x00 | miso -] -> Ok`（扇区擦）、
+      **有界等待**：两次就绪 → `OK`；一直忙 → 具名 `ERR_BUSY_TIMEOUT`（0xE7，3 次查完就返回）；
+      地址不对齐 → 具名 `ERR_BAD_ARG` 且**一个事务都不发**。
+    · `cargo test -p zl --test driver_batch1` —— CI 里再跑一遍，并做真机档 ELF 的未定义符号检查。
+
+七、未验证（如实登记）
+    · **真器件未验证**：没有 W25Q64 模块、没有 SPI 波形实测；页写/擦除的**实际**耗时没有量过
+      （手册上界 3 ms / 400 ms 只是用来算 `POLL_*` 建议值的）。
+    · 有界等待的轮询**次数**是建议值，不是手册数字（手册只给时间上界）——
+      调用方要按自己的主频/事务开销换算，本包不假装知道。
+    · 双线/四线（Dual/Quad）模式、SFDP、安全寄存器、块锁、复位指令都没有实现（只做标准 SPI 单线）。
+    · 只提供 16 字节粒度的读/页写（`CHUNK`）；256 字节整页与跨页由调用方按块推进。

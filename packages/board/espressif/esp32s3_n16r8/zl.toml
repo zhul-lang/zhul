@@ -1,0 +1,17 @@
+[package]
+name        = "espressif/esp32s3_n16r8"
+version     = "0.1.0"
+kind        = "board"
+description = "ESP32-S3 DevKitC-1（N16R8 模组：16 MB Flash + 8 MB PSRAM；40 MHz 晶振；RGB LED=GPIO48；BOOT=GPIO0）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32s3", "n16r8", "devkitc-1"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../../chip/espressif/esp32s3" }
+
+[clock]
+# 40 MHz 晶振（模组内置）：WROOM-1 Datasheet p.2「40 MHz crystal oscillator」、p.39/40「40MHz(±10ppm)」
+hse_hz    = 40_000_000
+sysclk_hz = 240_000_000   # 芯片上限：S3 Datasheet p.3 / WROOM-1 p.2「up to 240 MHz」

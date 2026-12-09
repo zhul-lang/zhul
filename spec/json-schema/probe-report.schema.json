@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhul.dev/schema/probe-report-1.0.json",
+  "title": "zl probe / zl flash --format json",
+  "description": "探针动作的统一报告（spec/probes.md §3）。CAPABILITY 与 backend 的组合由实现给出；消费者必须忽略未知字段。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "ok",
+    "capability",
+    "probe",
+    "target",
+    "result",
+    "steps",
+    "error"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "description": "契约版本 MAJOR.MINOR；当前 1.0"
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "本次动作是否成功；这是唯一判据"
+    },
+    "capability": {
+      "type": "string",
+      "enum": [
+        "list",
+        "info",
+        "flash",
+        "verify",
+        "reset",
+        "halt",
+        "run",
+        "step",
+        "regs",
+        "read",
+        "write",
+        "erase",
+        "bp",
+        "debug"
+      ]
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name", "backend", "serial", "present"],
+      "properties": {
+        "name": { "type": "string" },
+        "backend": {
+          "type": "string",
+          "description": "空串仅用于 capability = list（本次动作不对某一个探针下手，矩阵在 result.probes[]）",
+          "enum": ["", "external-tool", "probe-rs", "serial-bootloader", "uf2"]
+        },
+        "serial": {
+          "type": ["string", "null"],
+          "description": "null 表示拿不到（不表示没有）"
+        },
+        "present": {
+          "type": "boolean",
+          "description": "这个探针现在能不能用；判定口径见 spec/probes.md §6.3"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["chip", "core", "addr", "size"],
+      "properties": {
+        "chip": { "type": ["string", "null"] },
+        "core": { "type": ["string", "null"] },
+        "addr": { "type": ["integer", "null"], "minimum": 0 },
+        "size": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "动作的结构化结果；成功与失败都在，可为空对象"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["step", "ok", "ms"],
+        "properties": {
+          "step": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["code", "message", "detail"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[EWH][0-9]{4}$",
+              "description": "必须在 spec/diagnostics.json 里登记"
+            },
+            "message": { "type": "string" },
+            "detail": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["kind"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "usage",
+                    "capability-not-supported",
+                    "tool-missing",
+                    "hardware-absent",
+                    "backend-unsupported",
+                    "probe-package-invalid",
+                    "probe-package-not-found",
+                    "template-invalid",
+                    "artifact-missing",
+                    "artifact-outside-flash",
+                    "operation-failed"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

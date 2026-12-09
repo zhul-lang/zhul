@@ -1,0 +1,35 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.8）
+#
+# 后端 = "serial-bootloader"（与 STM32 AN3155 同一个后端取值：字节都从同一条串口线出去），
+# 协议 = "esp-rom"（ESP32-C6 的 ROM 下载协议）：SLIP 帧（`0xC0` 定界 / `0xDB` 转义）＋
+# 命令帧（`SYNC 0x08` / `READ_REG 0x0A` / `GET_SECURITY_INFO 0x14` / `FLASH_BEGIN 0x02` /
+# `FLASH_DATA 0x03` / `FLASH_END 0x04` / `READ_FLASH_SLOW 0x0E`），逐帧照
+# `espressif/esptool@v4.8.1` 的原文（入库副本在 `../esp32c3-serial/vendor/`，本包另存
+# 一份 C6 专属的 `vendor/esptool-targets-esp32c6.py`，URL + ref + SHA-256 见 SOURCE）。
+#
+# 实现：crates/zl-esp-rom/src/lib.rs（每个常量/命令都标了文件与行号），**与 C3 共用同一份实现**
+# —— 每型号的硬件事实（烧写偏移、魔数、chip_id、走不走内置 USB-JTAG）写在芯片包的
+# `[boot.esp-rom]`（`espressif/esp32c6`），拿不到就点名 E9320，**不套用别的型号**。
+#
+# 与 `zhul/esp32c3-serial` 的差别只有两处，都是**数据**而不是代码：
+#   ① `interface`：C3 是芯片内置 USB Serial/JTAG，这颗板子是外置 **CH343**（USB-TTL）；
+#   ② 芯片包 `[boot.esp-rom].usb_serial_jtag = false` ⇒ 复位序列走 esptool 的
+#      **ClassicReset**（`reset.py:86-99`：DTR=0 → RTS=1 → 100ms → DTR=1 → RTS=0 → 50ms → DTR=0），
+#      而不是 C3 的 USB-JTAG 那一套（`reset.py:110-131`）。**本机实测这条序列能自动进下载模式**。
+
+[probe]
+name       = "zhul/esp32c6-serial"
+backend    = "serial-bootloader"
+protocol   = "esp-rom"
+artifact   = "bin"          # ROM 按字节写：吃 `zl build` 产出的 app.espimage.bin（`[chip] image = "esp-app"`）
+interface  = "uart"         # 外置 USB-TTL（CH343）；不是芯片内置 USB Serial/JTAG
+
+# 支持的能力（spec/probes.md §2）。没有 halt/run/step/regs/bp/debug（ROM 下载协议没有调试通道），
+# 也没有 erase（整片擦除只有厂商 stub 才认，见 `../esp32c3-serial/probe.toml` 的同一段说明）。
+#
+# `read` 是**只读**的 Flash 读回（`READ_FLASH_SLOW 0x0E`，esptool 的 `read_flash` 同一套帧）：
+# 它让"动手之前先备份"成为可能 —— 换分区表（`zl flash --partition-table`）之前把 0x8000 的
+# 那 0x1000 字节 dump 出来，坏了好原样写回去。读写都走同一条串口线，不需要厂商 stub。
+capabilities = ["flash", "verify", "reset", "read"]
+
+notes = "ESP32-C6（CH343/USB-TTL）：`--port /dev/cu.usbmodem*`（macOS 上 CH343 免驱；**本机实测** `/dev/cu.usbmodem5CCD0033801`，USB 设备名 `USB Single Serial`）。flash = 经典 DTR/RTS 复位进下载 → SYNC → READ_REG 0x40001000 认魔数 0x2CE0806F → GET_SECURITY_INFO 认 chip_id 13 → SPI_ATTACH → FLASH_BEGIN（含擦除）→ 逐块 FLASH_DATA（每块 0x400）→ FLASH_END，**不跳转**；verify = READ_FLASH_SLOW 逐字节读回对账；reset = 硬复位（RTS 脉冲）；read = READ_FLASH_SLOW 从 --addr 读 --len 字节（result.bytes 是十六进制）。缺省**只写 app 分区（缺省 0x10000）**：0x0 的二级引导与 0x8000 的分区表是出厂固件，**不给 `--partition-table` 就不碰**；给了才按顺序写「分区表 → 应用」并各自读回对账。"

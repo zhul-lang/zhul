@@ -1,0 +1,11 @@
+// DEV EBOX G474RET6 LED 二分定位（第 2 轮：只翻 PC13）
+import "st/stm32g474ret6" as chip
+
+periph p1: Gpio.Output on chip.pc13
+
+state Beat = { n: u32 = 1 }
+
+every 250ms {
+  state.n = state.n +% 1
+  p1.set(state.n % 2u32 == 0u32)
+}

@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/stm32-an3155"
+version     = "0.1.0"
+kind        = "probe"
+description = "STM32 串口引导 探针：用芯片自带 ROM 引导（ST AN3155）把 app.bin 写进芯片，无需调试探针"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stm32-an3155", "uart", "an3155", "probe"]

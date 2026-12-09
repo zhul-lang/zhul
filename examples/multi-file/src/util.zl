@@ -1,0 +1,9 @@
+// 包内模块：被 `import "util"`（裸名）与 `import "../util.zl"`（相对路径）同时引用，
+// 两种写法归一到同一个模块（身份 = 包根相对路径 `util.zl`）。
+pub const STEP: u16 = 7
+
+// 内建函数：`clamp(v, lo, hi)` 按实参类型定型（这里是 u16）
+// 注意：用户函数不能与内建重名（`clamp`/`min`/`max`/`abs` → 重名报 E2002）
+pub fn cap(v: u16, hi: u16) -> u16 {
+  clamp(v, 0u16, hi)
+}

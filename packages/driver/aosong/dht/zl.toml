@@ -1,0 +1,10 @@
+# aosong/dht 的包身份（spec/packages.md §3）
+[package]
+name        = "aosong/dht"
+version     = "0.1.0"
+kind        = "driver"
+description = "奥松 DHT11 / DHT22（AM2302）单总线温湿度驱动：起始/响应/40 位脉宽解码 + 校验和 + 具名状态（TOO_SOON 不阻塞），状态由调用方持有（包静态 RAM 0）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["dht11", "dht22", "am2302", "single-bus", "humidity"]

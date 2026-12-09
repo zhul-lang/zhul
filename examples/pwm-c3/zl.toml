@@ -1,0 +1,13 @@
+# ESP32-C3（RISC-V）示例的清单：**板级包**以 path 依赖提供（真实项目里来自包平台）。
+# 芯片包由板级包自己依赖 —— 应用只需要认识板子。
+[package]
+name        = "examples/pwm-c3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C3-DevKitM-1（RISC-V 真机档）示例：LEDC/PWM 输出（1 kHz，占空比逐拍变化）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"espressif/esp32c3_devkitm_1" = { path = "../../packages/board/espressif/esp32c3_devkitm_1" }

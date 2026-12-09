@@ -1,0 +1,369 @@
+芯片：CH32V00xxx（CPU rv32ec，优先级位宽 4）
+来源：packages/chip/wch/ch32v003/vendor/ch32v003.svd
+许可证：未核实（随 SVD 原始许可证）
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+生成物清单：registers.h / interrupts.h（21 外设 / 23 中断，勿手改；`[pin.*]` 与 `[chip]` 里
+      手写的键会被保留）
+手写：chip.toml 的存储器与引脚；drivers.h / registers.c 的时钟树、系统时基、GPIO（输入+输出）、
+      **USART1**（2026-10-17 落）、**I2C1 / SPI1 / ADC1 / PWM / µs 时基**（2026-10-19 落，
+      见本文末尾的「本批新增」）、trap/向量表（厂商机制）、PFIC 使能链与分发
+
+## 存储器事实与出处（spec/packages.md §4.4）
+
+- `CH32V003F4U6` **16 KB Flash / 2 KB SRAM**。来源：厂商数据手册/官方资料（docs/15 S18
+  的「型号级容量」表，该表同时标注"封装与手册版本仍需核对"）。
+- **Flash 规范基址 = 0x08000000**（已核实）：厂商 EVT 头文件
+  `EVT/EXAM/SRC/Peripheral/inc/ch32v00x.h` 的 `#define FLASH_BASE ((uint32_t)0x08000000)`。
+  （这颗还有 `0x00000000` 的别名指向同一片 Flash；本包用**规范基址** `0x08000000`。）
+- **主频**：`HSE_VALUE = HSI_VALUE = 24000000`（同一个厂商头文件）；评估板（F4P6-EVT-R0）
+  原理图里是 `Y1 24MHz`。`cpu_hz` 仍写 0：芯片包不知道板子用哪个时钟源，**节拍要板级
+  `[clock]`**（构建期检查见 `ZL_CHIP_REQUIRES_BOARD_CLOCK`）。
+
+## 引脚
+
+按厂商 SVD 里存在的 `GPIOA` / `GPIOC` / `GPIOD` 列出全部位（PA1、PA2、PC0-PC7、PD0-PD7）。
+**未核实**：具体封装（F4P6/F4U6）实际引出哪些引脚（要数据手册的引脚定义表）；外设复用
+（AFIO 映射）同样未核实，所以 `caps` 只写数字 GPIO。
+
+## 时基与中断（事实出处）
+
+- 青稞 V2 的系统时基**不是 CSR，而是映射在外设地址空间**：
+  `STK_CTLR 0xE000F000` / `STK_SR 0xE000F004` / `STK_CNTL 0xE000F008` / `STK_CMPLR 0xE000F010`。
+  来源：厂商 SVD（PFIC 段的 `STK_CTLR / STK_SR / STK_CNTL / STK_CMPLR`；SVD 写 `STK_CNTL` /
+  `STK_CMPLR`，手册常写 `STK_CNTR` / `STK_CMPR`，是同一组寄存器）。
+- **`STK_CTLR.STCLK` 的取向（已核实）**：`1 = HCLK`、`0 = HCLK/8`。来源：厂商官方示例
+  `EVT/EXAM/SYSTICK/SYSTICK_Interrupt/User/main.c` —— `SysTick->CMP = SystemCoreClock-1;
+  SysTick->CTLR = 0xF;`（`0xF` = STE|STIE|STCLK|STRE，即 STCLK=1 配"一个系统时钟周期"的比较值）；
+  参考手册同节文字（"置1选取系统时钟，置0取系统时钟的 8 分频"）与之一致。本包按 1 = HCLK 实现。
+- **PFIC 侧要单独使能系统时基中断（已核实）**：同一官方示例第一句就是
+  `NVIC_EnableIRQ(SysTick_IRQn)`；`SysTick_IRQn = 12` 来自厂商头 `ch32v00x.h` 的 IRQn 表；
+  `core_riscv.h` 里 `NVIC_EnableIRQ` 就是 `PFIC->IENR[irq>>5] = 1 << (irq & 31)`。
+  本包在 `zl_chip_tick_init` 里写 `ZL_PFIC->IENR1 = 1 << 12`（以前没写，真机上节拍中断不会来）。
+- **时钟树（已核实）**：`zl_chip_clock_init` 按厂商 `EVT/EXAM/SRC/Startup/system_ch32v00x.c`
+  的 `SetSysClockTo_24MHz_HSE()` 切到 HSE（HCLK = HSE）；位号取自厂商头
+  `RCC_HSEON/HSERDY/SW/SWS/AFIOEN` 与 `FLASH_ACTLR_LATENCY_0`。**只实现 HSE 直连**：
+  板级 `[clock]` 的 sysclk 必须等于 hse_hz，别的频率点名停机（PLL 序列未实现）。
+- **USART1（2026-10-17 实现，来源逐条）**：引脚 **TX = PD5、RX = PD6** 来自厂商
+  `EVT/EXAM/USART/USART_Polling/User/main.c`（`/* USART1 TX-->D.5  RX-->D.6 */` +
+  `GPIO_Init(GPIOD, Pin_5 AF_PP / Pin_6 IN_FLOATING)`）与 `USART_Printf/User/main.c`（`USART1_Tx(PD5)`）；
+  `BRR` 的编码来自厂商 `EVT/EXAM/SRC/Peripheral/src/ch32v00x_usart.c` 的 `USART_Init`（`OVER8 = 0`
+  分支：`integerdivider = (25 * apbclock) / (4 * baud)`，再 `>> 4` / `* 16 + 50` 取整）；
+  位号来自厂商头 `ch32v00x.h`（`USART_STATR_TXE 0x0080` / `RXNE 0x0020` / 错误位低 4 位、
+  `USART_CTLR1_UE 0x2000|TE 0x0008|RE 0x0004`、`USART_DATAR_DR 0x01FF`、
+  `RCC_IOPDEN(1<<5)` / `RCC_USART1EN(1<<14)`）；`PCLK2 = SYSCLK`（本包的时钟树不动 `PPRE2`）。
+  波特率换算被抽成纯函数 `zl_v003_usart_brr(pclk, baud)`（在 `drivers.h`），由
+  `crates/zl/tests/riscv_uart.rs` 在**宿主上真跑**并与独立真值比对。
+- **数字 GPIO（已核实）**：`zl_gpio_init_pin` / `zl_gpio_write_pin` 的来源是厂商
+  `EVT/EXAM/SRC/Peripheral/src/ch32v00x_gpio.c` 的 `GPIO_Init`（CFGLR 每引脚 4 位、输出推挽
+  写 0b0011；置位写 `BSHR`、清位写 `BCR`，单次写不读改写）与厂商头的
+  `RCC_IOPAEN(1<<2)` / `RCC_IOPCEN(1<<4)` / `RCC_IOPDEN(1<<5)`。
+- 软复位 `PFIC.SCTLR.SYSRESET`（bit31）：厂商 SVD。
+- 临界区 `mstatus.MIE`（CSR 0x300）：RISC-V 标准 machine CSR（docs/15 P56 的 CSR 清单里也有）。
+- **不能假设的**：这颗核**没有**标准 `mtime`/`mtimecmp`/`cycle`/`time`，也没有通用 PLIC
+  （中断是 WCH 的 PFIC 机制）。本包因此不走任何"通用 RISC-V 定时器"路径。
+
+## 中断入口：已按**厂商机制**对齐（结构级；硅上未验证）
+
+厂商 `vendor/startup_ch32v00x.S` 的序列是：`li t0, 0x1880; csrw mstatus`（MPP=11|MPIE=1）、
+`li t0, 3; csrw 0x804`（INTSYSCR：中断嵌套 + 硬件压栈）、`la t0, _start; ori t0, t0, 3; csrw mtvec`
+（`mtvec` = **内存向量表基址**、低两位 3；表里每个槽位是**入口地址**，槽位号 = 中断号——表里就是
+`.word XXX_IRQHandler`）。本包声明 `ZL_CHIP_OWNS_MTVEC`，于是 `startup_riscv.c` 按同一序列装，
+表由本包提供：`.zl_vector` 段、`(ZL_IRQ_MAX + 1) = 39` 个槽位、**每个槽位都指向同一个入口**
+`zl_v003_vector_entry`（它保存调用者保存寄存器 → 把 `mcause`/`mepc` 交给 `zl_chip_trap_handler` → `mret`）。
+分发：先看 `STK_SR.CNTIF`（系统时基，IRQ 12），否则扫 `PFIC.IACTR1..4`（"正在活动的中断号"，
+厂商 `core_riscv.h` 的 `NVIC_GetActive()` 就是读它），拿到号之后 `zl_irq_dispatch(号)`。
+**PFIC 侧使能链**：`zl_chip_irq_route_enable(idx)` 写 `PFIC->IENR[(idx>>5)+1] = 1 << (idx & 31)`
+（厂商 `NVIC_EnableIRQ` 的写法）—— `zl_rt_register_irq` 登记 ISR 时调用。
+
+**仍未在硅上验证**：没有开发板；"模式 3"的硬件语义（表项是入口地址、硬件压栈保存哪些寄存器、
+是否切换栈）取自**厂商表的形状**，不是手册文字（青稞 V2A 手册的中断章节仍未到手，见 docs/15 W1/S20）。
+
+## 未核实（宁可标出来，不编造）
+
+- **RV32EC 没有软除法**：`%`/`/` 会拉 `__umodsi3`/`__udivsi3`，`-nostdlib` 下没有 libgcc
+  ⇒ 链接期报缺符号（点名）；本包**依赖** `crates/zl-rt/runtime/zl_rt_softdiv.c`（S19 已接）。
+  注意 UART 的 BRR 里就有一次运行期除法（除数是波特率），所以这条依赖是**实际会被用到**的。
+- **PWM / SPI / I2C / 定时器捕获 / ADC 未实现**：绑这些外设会在**链接期**报缺驱动符号（点名，
+  不静默）。**缺的来源**：数据手册的「引脚定义 + 复用功能」表（哪个脚是 TIM1/TIM2 的哪个通道、
+  SPI1/I2C1 在哪几个脚）—— 见 docs/15 的 W3/W4 与 S30。
+- **封装引脚表**（TSSOP20 引出哪些引脚）与板上器件对应：见板级包 `wch/ch32v003f4p6_evt` 的 SOURCE。
+- **PFIC 优先级分组**未实现：`NVIC_SetPriority` 的"嵌套使能时高 1 位抢占"语义没有写（`register_irq`
+  收到 priority 但没落到 `IPRIOR`）。
+
+
+## 本批新增（2026-10-19）：I2C1 / SPI1 / ADC1 / PWM / µs 时基
+
+### 一、事实来源（URL + ref + SHA-256 + 许可证 + 页码/文件:行）
+
+1. **CH32V003 参考手册 V1.6**（英文，185 页）
+   - 取到的原件：`Web02_CH32V003RM.PDF`（=`CH32V003 Reference Manual V1.6`），
+     SHA-256 `9349c1044cb890aad2d7f60945342a02393ead3fc9011de23a3bfa46d96206b7`，
+     2 287 272 字节。**官方下载页**：<https://www.wch-ic.com/downloads/CH32V003RM_PDF.html>
+     （官方站是 JS 单页，`curl` 只能拿到 4 KB 的壳）；本机实际取到 PDF 的镜像：
+     <https://www.vlsisystemdesign.com/wp-content/uploads/2023/09/Web02_CH32V003RM.PDF>。
+     许可证：WCH 随产品发布的文档，**没有明示的再分发许可证**（与 SVD 那句"未核实"同一档，如实登记）。
+   - 引用位置（页码按 PDF 页脚，与 `V1.6` 印刷页码差 1）：
+     - **AFIO 重映射表**：§7.3.2.1 `AFIO_PCFR1`，p.59–61（`SPI1_RM`/`I2C1_RM`+`I2C1_RM1`/
+       `USART1_RM`+`USART1_RM1`/`TIM1_RM[1:0]`/`TIM2_RM[1:0]`/`ADC_ETRG*_RM`/`PA12_RM`，
+       以及四张「00/01/10/11 分别落在哪几个脚」的组合表）；`AFIO_EXTICR` p.61。
+     - **GPIO 复用配置推荐**：§7.2.10 表 7-1..7-7，p.53–55（TIM1/TIM2/USART/SPI/I2C/ADC 各
+       功能的 GPIO 模式：推挽复用、浮空输入、开漏复用、模拟输入）。
+     - **I2C**：第 13 章，p.146–155（主发送/主接收事件流程；§13.11 的寄存器表**只有 8 个**：
+       CTLR1/CTLR2/OADDR1/OADDR2/DATAR/STAR1/STAR2/CKCFGR —— **没有 TRISE**，与 STM32F1 的差别）；
+       `CKCFGR` 的 F_S/DUTY/CCR 见 §13.11.8，p.154。
+     - **SPI**：第 14 章，p.161–166；`BR[2:0]` = FHCLK/2 … /256 见 §14.3.1，p.164；
+       主模式配置顺序见 §14.2.2，p.162。
+     - **ADC**：第 9 章，p.71–77；10 位、8 外部 + 2 内部通道、`TCONV = 采样 + 11·TADCCLK`
+       见 §9.2.2(5)，p.73；上电/校准序列（ADON → 等 2 个 ADCCLK → RSTCAL → CAL）见 §9.2.2(4)，
+       p.73；`ADCPRE` 见 §3.4（RCC_CFGR0），p.20。
+     - **TIM1/TIM2**：第 10/11 章；`CTLR1.CEN/ARPE` 见 §10.4.1，p.96–98；`BDTR.MOE`
+       见 §10.4.x（刹车与死区），p.107；`PSC`/`ATRLR`/`CHxCVR`/`CCER`/`CHCTLRx` 同在 §10.4。
+     - **SysTick（STK）**：§6.2 p.18「32-bit add counter (SysTick)」；§6.5.4 寄存器表 p.48；
+       §6.5.4.1 `STK_CTLR`（STCLK=1 → HCLK、STRE=1 → 「counting up to the comparison value
+       后从 0 重数」）p.48；§6.5.4.2 `STK_SR.CNTIF`（写 0 清除）p.49；
+       **§6.5.4.3 `STK_CNTL`：`CNT[31:0]`「The current counter count value is 32 bits」p.49**；
+       §6.5.4.4 `STK_CMPLR`：`CMP[31:0]`「Set the comparison counter value to 32 bits」p.49。
+     - **RCC 时钟树**：§3.3 / 图 3-1 p.13–14（HCLK 直接到 TIM1/TIM2；ADCPRE 到 ADC；
+       APB1/APB2 由 HPRE 决定）。
+
+2. **WCH 官方 EVT 固件库**（`openwch/ch32v003` 仓库，`EVT/EXAM/SRC/Peripheral/`）——
+   寄存器操作序列的**代码级**出处。许可证：WCH EVT 代码随仓库发布，**没有明示许可证**
+   （与板级包 SOURCE 里那句一致，如实登记）。逐个文件的 SHA-256（本机实取）：
+   - `src/ch32v00x_i2c.c` I2C 初始化（`I2C_Init`：标准 `CCR=PCLK1/(2·hz)` 下限 4、
+     快速 `CCR=PCLK1/(3·hz)`+F_S、`CTLR2.FREQ=PCLK1/1e6`）`2dbab716…96ce`
+   - `src/ch32v00x_spi.c` `SPI_Init`（CTLR1 的位拼装）`e4f204b1…d18f`
+   - `src/ch32v00x_adc.c` `ADC_Init`/`ADC_RegularChannelConfig`（SAMPTR2 每通道 3 位、
+     RSQR3 的 rank1 在 bit0..4）`100092a8…87e3`
+   - `src/ch32v00x_tim.c` `TIM_TimeBaseInit`/`TIM_OC1Init`/`TIM_CtrlPWMOutputs`（MOE）
+     `7de95000…b36`
+   - `src/ch32v00x_gpio.c` `GPIO_Init`（CFGLR 的 4 位/脚编码）`faf39a96…b56`、
+     `GPIO_PinRemapConfig`（`GPIO_Remap_*` 与 PCFR1 位的对应）
+   - 头文件：`ch32v00x_gpio.h`（`GPIO_Remap_*` 常量，第 77–94 行）`bad5cacb…aaf`、
+     `ch32v00x_i2c.h` `db8b81a7…a75`、`ch32v00x_spi.h` `057ea1a1…97b`、
+     `ch32v00x_adc.h`（`ADC_Channel_0..9`，第 67–79 行）`5c40f05d…20b`、
+     `ch32v00x_tim.h`（`TIM_OCMode_PWM1=0x0060` 第 130 行、`TIM_OutputState_Enable=0x0001`
+     第 165 行、`TIM_OCPreload_Enable=0x0008` 第 346 行）`104f3baa…1a9`
+   - ADC 示例的**通道→引脚**交叉核对：`EVT/EXAM/ADC/ADC_DMA/User/main.c` 第 16 行
+     「ADC channel 2 (PC4)」`950ee2e7…807`；`Auto_Injection` 第 16 行「channel 3 (PD2)」；
+     `Discontinuous_mode` 第 16 行「channel 4 (PD3)」。
+
+3. **WCH 官方 Arduino 核心**（`openwch/arduino_core_ch32`，文件头写 **BSD 3-Clause**）——
+   `variants/CH32V00x/CH32V003F4/PeripheralPins.c`，SHA-256
+   `611a5efccdde373eae260c8f52847c355c3f9db72ad1e7b0367d7ccdd10063c1`。
+   这张表给出 **ADC 的 8 个外部通道到引脚的完整映射**（第 28–41 行）：
+   `PA2=ADC1_IN0 / PA1=IN1 / PC4=IN2 / PD2=IN3 / PD3=IN4 / PD5=IN5 / PD6=IN6 / PD4=IN7`，
+   与上面第 2 条的三条 EVT 示例注释**逐条一致**（IN2/IN3/IN4 有三处独立证据，其余靠这张表）。
+
+4. **包内已 pin 的 SVD**：`vendor/ch32v003.svd`（寄存器地址/位域；`AFIO.PCFR` 的
+   `SPI1RM[0]/I2C1RM[1]/TIM1RM[7:6]/TIM2RM[9:8]/I2C1REMAP1[22]` 与本包 `drivers.h`
+   的位宏逐条核对，见 `crates/zl/tests/hal_ch32v003.rs`）。
+
+### 二、引脚重映射（**按表实现，不成立的组合点名**）
+
+`drivers.h` 里每个外设的配对都是一张**查表**（不是算术）：
+
+| 外设 | 档位（AFIO 位） | 结论 | 本包是否提供 |
+| --- | --- | --- | --- |
+| I2C1 | `I2C1RM=0, I2C1RM1=0` | SCL=PC2、SDA=PC1 | ✅ |
+| I2C1 | `I2C1RM=1, I2C1RM1=0`（01） | SCL=**PD1**、SDA=PD0 | ❌ PD1 是 **SWIO** 调试脚，点名停机 |
+| I2C1 | `I2C1RM=1, I2C1RM1=1`（1X） | SCL=PC5、SDA=PC6 | ✅ |
+| SPI1 | `SPI1RM=0` / `1` | SCK=PC5、MISO=PC7、MOSI=PC6（两档只动 **NSS**：PC1 ↔ PC0） | ✅（软件 NSS，不写 `SPI1RM`） |
+| TIM1 | `TIM1_RM=00` | CH1=PD2、CH2=PA1、CH3=PC3、CH4=PC4；CH1N=PD0、CH2N=PA2、CH3N=PD1 | ✅ CH1/CH3/CH4；CH2=PA1 晶振脚、CHxN 不是 `Pwm` 语义 ⇒ 不给 |
+| TIM2 | `TIM2_RM=00` | CH1(ETR)=PD4、CH2=PD3、CH3=PC0、CH4=PD7 | ✅ CH1/CH2/CH3；CH4=PD7 是 **RST** ⇒ 不给 |
+| ADC1 | 无重映射（通道固定） | AIN2=PC4、AIN3=PD2、AIN4=PD3、AIN5=PD5、AIN6=PD6、AIN7=PD4 | ✅；AIN0/AIN1=PA2/PA1 是 HSE 晶振脚 ⇒ 不给 |
+| USART1 | `USART1_RM/USART1_RM1` 四种 | 00=TX/PD5 RX/PD6；01=TX/PD0 RX/PD1；10=TX/PD6 RX/PD5；11=TX/PC0 RX/PC1 | **本批未扩**（仍是上一批的 PD5/PD6；别的档点名停机）|
+
+**PA1/PA2 的冲突（如实登记）**：本包的 `zl_chip_clock_init` 按厂商
+`SetSysClockTo_24MHz_HSE()` 把 `AFIO_PCFR1.PA12RM` 置 1（PA1/PA2 = 晶振脚），所以这两个脚
+**在本包的时钟树下当不了 GPIO/ADC/TIM1_CH2**。上一批的 `[pin.pa1]`/`[pin.pa2]` 仍写着
+`Gpio.Output/Input` —— 这是**已知的遗留冲突**（本批不动上一批的 cap，只保证不在这两个脚上
+新增 Adc/Pwm）；要用它们得先换成 HSI 时钟树（未实现）。
+
+### 三、两个"手册与 SVD 不一致"的地方（都按手册实现并登记）
+
+1. **`RCC_CFGR0.ADCPRE`**：SVD 只建模 `[14+2]`（2 位，/2 /4 /6 /8），而 RM V1.6 §3.4
+   的位域是 **`{13:11, 15:14}` 5 位**（多出 /12 … /128）。本包只用两支同义的 `11`（= /8），
+   扩展档未实现。
+2. **SysTick 位宽**：任务书写「CH32V003 的 SysTick 是 24 位」，而 **RM V1.6 §6.5.4.3/4 的
+   原文是 32 位**（`CNT[31:0]` / `CMP[31:0]`，p.49；§6.2 p.18 也写 "32-bit add counter"）。
+   本包按手册实现，**但回绕照样处理**：µs 换算不依赖位宽（CMP 从寄存器读），并断言
+   "2^32 µs"与"越过 CMP 的比较值"两种回绕。
+
+### 四、µs 时基（为什么没有静态 RAM、单调性从哪来）
+
+- **时间 = `zl_tick_ms × 1000 + STK_CNTL / (HCLK/1e6)`**：毫秒部分用运行时那份
+  `zl_tick_ms`（1 kHz 节拍中断推进它），亚毫秒部分读 STK 的 32 位计数。
+  `×1000` 用移位减（`(ms<<10) − (ms<<4) − (ms<<3)`）、`/24` 用 16 位逐位除法 ——
+  **RV32EC 没有 M 扩展**，`*` 会拉 `__mulsi3`（运行时**没有**这份实现 ⇒ 链接期缺符号），
+  `/` 会拉 `__udivsi3`。本包一个 libcall 都不拉（`drivers.h` 的两个逐位助手）。
+- **单调**：读 `ms → CNT → CNTIF → ms`，两次 `ms` 不同就重读；若 `CNTIF` 仍置着
+  （边界已过、中断还没跑）就报**边界值** `(ms+1)×1000` —— 中断跑完读到的正好是同一个值，
+  所以**单调不减**；中断被关超过 1 ms 时会停在边界值（plateau，绝不倒流）。
+- **包静态 RAM = 0**：上面没有一处需要"上一次的值"，`registers.c.o` 的 `.data`/`.bss`
+  都是 **0**（`llvm-nm -S` 里没有任何 b/B/d/D；见 `hal_ch32v003.rs` 的断言）。
+
+### 五、未验证（真板一律未验证 ✗）
+
+- 没有 CH32V003 开发板、没有逻辑分析仪/示波器：I²C 的 100k/400k 波形与上拉、SPI 的相位与
+  最高 SCLK、ADC 的实际读数（**未校准**）、PWM 的实际频率/占空比、STK 的实测节拍与 µs
+  分辨率，全部没有硅上数据。
+- `zl build` 对**带驱动包**的工程会以 `E9120` 拒绝（容量估算）：2 KB SRAM 里共享运行时的
+  静态 RAM 已占 1844 B（`uart_buf[32][32]`=1024 + GPIO 记账 512 + …），而门禁的栈上界按
+  **全量调用图**算是 321 B ⇒ 估算 1868 + 321 = 2189 > 2048（Flash 估算同样超：16735 > 16384）。
+  手工链接的真实镜像：`text 10358 / data 24 / bss 1840`（静态 RAM 1864 B，剩 184 B 给栈，
+  Flash 10382 B）——**能烧进去，但栈余量没有实测**。
+  见 `docs/17` §21 与 `crates/zl/tests/hal_ch32v003.rs`。
+
+## ISP 下载模式（`[boot.wch-isp]`）—— 2026-10-19
+
+这份事实的**意义**：CH32V003 属于「**没有下载引脚**」的那一类芯片 —— 把 CH59x 的
+「PB22 接地 → 上电 → 松开」套上来是**假步骤**（用户照做也进不去）。所以每个字段都点名到
+页/文件，进法本身**逐字**写在 `chip.toml` 的 `activation` 里。
+
+### 一、上游出处（URL + ref + 字节 + SHA-256）
+
+| 出处 | 上游 | ref（commit） | 字节 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `devices/0x21-CH32V00x.yaml` | `ch32-rs/wchisp`（GPL-2.0，**只作事实核对**，不进任何二进制；探针包已入库同仓库的 `0x22-CH59x.yaml`，出处与许可证见那边 `SOURCE` §1） | `553327eeeea9fdc30414f1e5c74d1ff14b228a26` | 3826 | `1009b9ca374bfc06925de721b846b5b3696e46d6693d0afb0efc05fb3b3fbd99` |
+| `README.md`（「CH32V00x Notes」那三行） | 同上 | 同上 | 182 行 | `7dbb098a0f6b005c32112a280f238175c7b4e60d376494908a2ce70947ba933b` |
+| `EVT/PUB/CH32V00x Evaluation Board Reference-EN.pdf`（**V1.3**，10 页） | `openwch/ch32v003`（WCH 官方 EVT 仓库；Apache-2.0 仓库、PDF 本体是厂商资料） | `4e1b7437ada5d3ae8831a6f4b811a6320e4e23c7` | 2757209 | `c565840f62a98b79c34726c2a02b2a88b2202983faef184713fbbc5876606d6d` |
+| `EVT/PUB/CH32V00x评估板说明书.pdf`（**V1.3**，8 页，与上一条同版的中文版） | 同上 | 同上 | 2266530 | `9929232c12a338f7f212aa22859ce02ebeba0bc08e279c2e3f62fe3163e8f176` |
+| `Web02_CH32V003RM.PDF` = **RM V1.6**（185 页；本包「本批新增」第 1 条已登记） | 见上文 | — | 2287272 | `9349c1044cb890aad2d7f60945342a02393ead3fc9011de23a3bfa46d96206b7` |
+
+- **取法**：`https://raw.githubusercontent.com/<repo>/<ref>/<路径>`；WCH 那两份 PDF 是
+  `openwch/ch32v003` 的 `EVT/PUB/` 下的原件（**逐字节原文**，页码可复核）。
+- **许可证**：wchisp = GPL-2.0（只作事实核对）；两份评估板文档 = WCH 随产品发布的文档，
+  **没有明示的再分发许可证**（与本文件顶部 SVD 那句「未核实」同一档，如实登记）。
+  两份 PDF **不入库**，只记 URL/ref/字节/SHA-256（复现：按上表重取一次，SHA-256 必须相同）。
+- **页码口径**：与「本批新增」一节一致 —— 按 **PDF 页脚**（RM 的页脚 = 印刷页码；
+  评估板说明书 V1.3 的页脚与 PDF 页序相同）。
+
+### 二、逐字段：值 → 出处（与 CH59x 的异同）
+
+| 字段 | 本包的值 | 出处（原文） | 与 CH592F 的异同 |
+| --- | --- | --- | --- |
+| `mcu_type` | `0x11` | `0x21-CH32V00x.yaml`：`mcu_type: 0x11` | **不同**（CH59x 是 `0x12`） |
+| `device_type` | `0x21` | 同上 `device_type: 0x21`；`wchisp-device.rs:218-221` 的 `device_type() = mcu_type + 0x10` 与之一致 | **不同**（CH59x 是 `0x22`） |
+| `chip_id` | `0x30` | 同上 `variants:` 里 `- name: CH32V003F4P6 / chip_id: 0x30`；评估板说明书 EN p.2「Master control MCU: **CH32V003F4P6**」 | **不同**（CH592 是 `0x92`；CH591 是 `0x91`） |
+| （不套用）同族其他 `chip_id` | `0x31` F4U6 / `0x32` A4M6 / `0x33` J4M6 | 同一份 yaml 的 `variants` | 一律**不套用**：本包的 `chip_id` 只对 F4P6（评估板上那颗）；换封装先换包 |
+| CodeFlash | `16384` B @ `0x08000000` | RM V1.6 §1.2.1 p.4「Built-in **16KB** program Flash memory (CodeFlash)」；CPU 侧基址来自厂商 `ch32v00x.h` 的 `#define FLASH_BASE ((uint32_t)0x08000000)`（本文件「存储器事实」一节）；yaml 的 `variants` 也写 `flash_size: 16K` | 值不同；**起点也不同**（CH592 是 `0x00000000`） |
+| 擦除扇区 | `1024` B | RM V1.6 §16.4.4 p.178「Flash memory can be erased by standard page (**1K bytes**) or by whole chip」 | CH59x 的扇区也是 1024（`wchisp-constants.rs:4`），**这一条两边一致** |
+| 写页 | **64 B** | RM V1.6 §16.4.6 p.179「Fast programming by **page (64 bytes)**」；§16.4.7 p.180「fast page erase (**64 bytes**)」 | CH59x 的手册页大小未入库 ⇒ 这一条**只有 CH32V003 有出处**，所以两边不许互抄 |
+| 页数 | `256` = 16384 / 64 | **算术**（不是手册的句子）：16 KB ÷ 64 B | — |
+| 进下载模式的引脚 | **无** | ① 评估板说明书 EN §3.3 p.7：「The tool is only used for IAP upgrade, the IAP program is cured in BOOT, **users can use the tool to realize IAP upgrade by executing jump to BOOT in the user area**」（中文版 §3.3 p.6 同义：「用户可通过在用户区执行跳转到 BOOT」）；② `wchisp` README「CH32V00x Notes」：「**ISP bootloader entry cannot be controlled via external pin state at reset**」 | **不同**：CH592 有 PB22（评估板说明书 §4 原文） |
+| `activation`（怎么进 BOOT） | ① 用户区代码置 `FLASH_STATR.MODE=1` 再**软件复位**；② 或**断电再上电**（按 `USER.START_MODE` 决定） | RM V1.6 §16.3.4 p.173：`FLASH_STATR` bit14 `MODE`「1：After **software reset**, you can switch to the BOOT area. 0: After software reset, you can switch to the user area.」（复位值 0 = 用户区）；§16.5 p.180 的 `USER` 字节 bit5 `START_MODE`「**Power-on** startup mode 1: Boot from BOOT area 0: Boot from user area」；`wchisp` README 同一条（`FLASH_STATR.MODE` + 软件复位） | **不同**：CH592 是「PB22 接地 → 上电/复位 → 松开」，顺序**不许反**；CH32V003 没有这一步 |
+| `reset_pin` | `PD7` | RM V1.6 §16.5 p.180：`USER[4:3] RST_MODE`「**PD7** multiplexed as external pin reset」（00/01/10 = 开启复位，11 = PD7 当 I/O）；评估板说明书 EN p.2 第 5 条：「Button S1: Reset button … need to configure the `RST_MODE` bit of the user select word register as **non-11b** to turn on the reset function」 | CH592 是 PB23/RST |
+| `serial_port` / `serial_tx` / `serial_rx` | `USART1` / `PD5` / `PD6` | 评估板说明书 EN §3.3 p.7：「only support serial port download (**PD5, PD6**)」（中文版 p.6 同）；与本包 USART1 驱动的事实（厂商 `USART_Polling` 示例 `TX-->D.5  RX-->D.6`）一致 | CH592 是 UART1 `PA9/PA8` |
+| 波特率 | `115200` 8N1 | 探针包 `SOURCE` §1.2（`wchisp-transport-serial.rs:11/:24/:65-73`：串口默认 115200）；**WCH 文档没有逐字写这颗的 BootLoader 波特率** ⇒ 只声称「协议/实现默认档」，见下文「未验证」 | 两边同一档 |
+| BootLoader 本体 | 1920 B 系统区（`0x1FFFF000`） | RM V1.6 §1.2.1 p.4「Built-in **1920B System memory** (bootloader) for storing the system bootloader (factory-cured bootloader)」；WCH《CH32V003_IAP Introduction》p.1 把 `0x1FFFF000` 起的 1920 B 说成 IAP 程序的落点（该文档 209134 B，SHA-256 `8c64dea82c68ebd862a0961a0c6dce06f5b4bd444dbab6c674b65ccc6162dd93`） | CH59x 的 BootLoader 大小见 `0x22-CH59x.yaml`（24576 B），**值不同** |
+
+**为什么 `download_pin` 写成「无」而不是空**：`ChipBootIsp::is_complete()` 要求非空，
+但**空/编一个脚名**都不行 —— 「无」是「这颗芯片确实没有下载引脚」的**明确答案**（不是缺字段）。
+
+### 三、两次被否掉的猜测（写在这里，省得下一个人再猜一遍）
+
+1. **「把某个脚接地再上电」——否掉**：三份出处都反证 —— 评估板说明书只说「在用户区执行跳转到
+   BOOT」；`wchisp` README 原话「cannot be controlled via external pin state at reset」；
+   RM 的进 BOOT 机制只有 `FLASH_STATR.MODE`（软件复位）与 `USER.START_MODE`（上电），
+   没有任何引脚参与。CH59x 的 PB22 是**那个家族**的进法，不属于这颗。
+2. **`0x21` 是型号编号？—— 否掉**：`0x21` 是**家族** `device_type`（CH32V00x 全体），
+   型号级别的只有 `chip_id`（`0x30` = F4P6）。把 `0x21` 当 `chip_id` 会在 `IDENTIFY` 的
+   比对里被 `E9322` + `reason = chip-id` 拒掉（`crates/zl-wch-isp` 的断言）。
+
+### 四、真板（2026-10-19 实测，原始字节见 `docs/15` §S61）
+
+- 端口：USB-TTL 枚举成 **`/dev/cu.usbserial-310`**（`zl probe list --format json` 的
+  `result.serialPorts`；任务书给的 `-1110` 已不存在 —— 同一只适配器换了枚举号）。
+- 接线（用户确认）：USB-TTL 的 **RX ← PD5（芯片 TX）**、**TX → PD6（芯片 RX）**、GND 共地。
+- 结果见 `docs/15` §S61 与 `docs/17` §32（哪种进法真的把芯片弄进 BootLoader、`mismatches` 是几）。
+
+## 冷启动的起始 PC（2026-10-20 登记，**本包未改**）
+
+GD32VF103 那条线查实了一类**与芯片无关、只与"复位 PC 是否等于链接地址"有关**的缺陷：
+`startup_riscv.c` 的 `Reset_Handler` 用 `la sp, _estack`，而 `la` = `auipc` + `addi` 是
+**PC 相对**的；如果复位 PC 不等于链接地址，算出的 `sp` 会整体偏掉（详见 `docs/15` §S67）。
+
+本包**可能**同病，但**本轮不改**，原因逐条：
+
+* 本包 `chip.toml` 的 `flash_origin = 0x08000000`（厂商 `ch32v00x.h` 的
+  `#define FLASH_BASE ((uint32_t)0x08000000)`），而 WCH 官方工程把代码链接在 `0x00000000`
+  （这颗 `0x00000000` 是同一片 Flash 的别名）⇒ **复位 PC 到底是哪一个，本包没有硅上证据**
+  （没有 CH32V003 板子；`docs/15` §S62.6 还记着这只 WCH-Link 烧不了它）。
+* 只要复位 PC ≠ 链接地址，本包的镜像就会在第一条 `sw` 上死循环（与 GD32VF103 完全一样的机器码路径）。
+* 修法只有一行：本包 `drivers.h` 加 `#define ZL_CHIP_BOOT_ALIAS 1`（启动文件已经支持，
+  见 `crates/zl-rt/runtime/startup_riscv.c` 与 `crates/zl/tests/riscv_boot_alias.rs`）。
+  **但它会改掉本包 `app.bin` 的字节**，而本轮的门禁是"其它芯片包零行为变化" ⇒ 留到有硅上证据的轮次。
+* 现在**不加**也有一层保护：`crates/zl/tests/riscv_boot_alias.rs` 断言「不声明这个宏时第一条
+  仍是 `auipc sp`」，所以本包的启动目标文件与本轮之前**逐字节相同**（`cmp` 过）。
+
+## GPIO 上下拉（2026-10-30）
+
+- `registers.c` 的 `zl_gpio_init_input_pin()` 按 `pull` 参数写 CFGLR（每脚 4 位）：
+  `GPIO_Mode_IN_FLOATING = 0x04`（0b0100 浮空）、`GPIO_Mode_IPU = 0x48` / `GPIO_Mode_IPD = 0x28`
+  （0b1000 上/下拉输入），方向由 `BSHR`（上拉）/`BCR`（下拉）选 —— 厂商 EVT 源码
+  `EVT/EXAM/SRC/Peripheral/src/ch32v00x_gpio.c` 的 `GPIO_Init`（逐文件 SHA-256 见上文引用块）。
+- 参考手册 V1.6 §7.2 GPIO 模式表 p.53–55 与之一致。
+- ⇒ `chip.toml` 里凡标 `Gpio.InputPullUp` 的脚同时标 `Gpio.InputPullDown`。
+- **未验证**：真板上的下拉电平/阻值（本项只到构建/代码生成级）。
+
+## ADC 事实（2026-11-02）
+
+- 本节的每个数都来自包内原文；`chip.toml` 的 `[adc]` 段逐键对应。**没有出处的键不写**
+  （缺键 = 未取证 ⇒ 消费方必须点名 `E8002`）。
+- `resolution_bits = 10`：**CH32V003 参考手册 V1.6 第 9 章 p.71–77** 逐字「10 位、8 外部 + 2 内部
+  通道」（本节引用的是本文件「本批新增（2026-10-19）… 一、事实来源 1」里已登记的那份 PDF：
+  SHA-256 `9349c1044cb890aad2d7f60945342a02393ead3fc9011de23a3bfa46d96206b7`，页码按 PDF 页脚，
+  与印刷页码差 1）。该 PDF **没有入库**（只有 URL + SHA-256），与 `[boot.uart]` 引 AN2606 同一档。
+- `continuous = true`：`vendor/ch32v003.svd:6992-6995` 的 `ADC1.CTLR2.CONT`（bit1，原文
+  「Continuous conversion」）。
+- `raw_align` **未写**：无可引出处 —— SVD 把 `RDATAR.DATA` 写成 32 位（`vendor/ch32v003.svd:7519-7532`）
+  没给有效位区间，手册引文只到「10 位」与转换时间（`TCONV = 采样 + 11·TADCCLK`，§9.2.2(5) p.73）。
+  **驱动隐含的右对齐**登记在这里、不当芯片事实：`registers.c` 的 `zl_adc_read_pin()`（第 1195 行）
+  做 `RDATAR & 0x3FF`（第 1217 行，注释「10 位右对齐」）。
+- **驱动接口现状（2026-11-02）**：老接口 `zl_adc_init_pin()`（第 1160 行）/
+  `zl_adc_read_pin()`（第 1196 行）**逐字保留**（默认 = 10 位满分辨率 + 单次）；
+  新增扩展接口 `zl_adc_init_pin_ex()`（第 1233 行）/ `zl_adc_read_pin_ex()`（第 1256 行），
+  语义与出处见本文件最后一节「ADC 可配分辨率 / 连续转换（2026-11-02）」。
+- **真板未验证 ✗**：没有在 CH32V003 真板上量过位数/对齐/连续转换。
+
+## ADC 可配分辨率 / 连续转换（2026-11-02）
+
+- **接口（两个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_adc_init_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits, uint8_t continuous)` +
+  `uint16_t zl_adc_read_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits)`；
+  **老接口 `zl_adc_init_pin` / `zl_adc_read_pin` 逐字保留**（默认路径 = 硬件满分辨率 + 单次转换，
+  行为与以前一致）。为什么不用软件状态：芯片包的 `.bss` 必须为 0（CH32V003 只有 2KB SRAM，
+  `hal_*` 测试把这条钉死了）⇒ 连续模式从硬件寄存器读回、分辨率由调用方每次传参。
+- **本包 `[adc]` 事实同步**：`resolution_programmable = false`（固定 10 位、无分辨率字段）、
+  `resolution_driver = true`（`read_ex` 按 N 右移取高位）、`continuous_driver = true`。
+- **分辨率实现**：`zl_adc_init_pin_ex()`（第 1233 行）只配硬件；`zl_adc_read_pin_ex()`（第 1256 行）
+  读满分辨率原始码后右移 `(10−N)`（N=0 或满位 ⇒ 原样返回）。硬件事实见上一节。
+- **连续转换实现**：`zl_adc_init_pin_ex(..., continuous=1)` 写 `ADC_CTLR2.CONT`（`vendor/ch32v003.svd:6992-6995`「Continuous conversion」）并置 `SWSTART`（svd:6926）启动第一轮；`zl_adc_read_pin_ex()` 在连续模式（`CTLR2.CONT=1`）下只等 `EOC`、读 `RDATAR[9:0]`（最新一次）；`continuous=0` 清 `CONT`。
+- **真板未验证 ✗**：没有在真板上跑过连续采样/分辨率切换。本轮证据 = 宿主夹具逐寄存器断言
+  （`crates/zl/tests/hal_ch32v003.rs` 的 `hal_ch32v003_fake.c`，共 171 条断言、含 `adc_ex/` 段）+ 交叉编译/链接。
+
+## PWM 极性事实（task-53，2026-11-03）
+
+- **接口（一个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_pwm_init_pin_ex(uint8_t port, uint8_t bit, uint32_t hz, uint8_t invert)`；
+  **老接口 `zl_pwm_init_pin()`（第 1373 行）/ `zl_pwm_write_pin()`（第 1404 行）逐字保留**
+  —— 不写 `invert` 时生成代码与产物**逐字节不变**（默认 = 硬件复位极性/非反相）。
+- **硬件事实：输出极性位存在** —— `TIMx_CCER` 的 `CCxP`（每通道 4 位一组的 bit1）。
+  本包 `vendor/ch32v003.svd`：
+  - TIM1.CCER 寄存器 `svd:4395`（resetValue 0x0000 `svd:4403`）：`CC4P` bitOffset 13
+    (`svd:4406`)、`CC3P` 9 (`svd:4434`)、`CC2P` 5 (`svd:4462`)、`CC1P` 1 (`svd:4490`)；
+  - TIM2.CCER 寄存器 `svd:5401`（resetValue 0x0000 `svd:5409`）：`CC4P` 13 (`svd:5412`)、
+    `CC3P` 9 (`svd:5426`)、`CC2P` 5 (`svd:5440`)、`CC1P` 1 (`svd:5454`)；
+  - 字段描述都是「Capture/Compare N output Polarity」。
+- **出处等级（如实登记，别升级）**：SVD **没有 0/1 枚举值**；RM V1.6 的登记只到
+  「§10.4 `CCER` 章节/页」级（上文 PWM 那节），没有逐位 0/1 语义的页号。本包实现为
+  **`invert != 0` ⇒ 置 1（低电平有效）、`invert == 0` ⇒ 清 0（高电平有效）**，依据是
+  「`CCER` 复位值 = 0x0000，且现有驱动不写 `CCxP` 时被当作非反相默认行为（PWM 模式 1）」
+  ⇒ "字段名 + 复位值"级的**实现推断**。**真板未验证 ✗**。
+- **实现**：`registers.c` 的 `zl_pwm_init_pin_ex()`（第 1453 行）先调老 `zl_pwm_init_pin()`
+  （校验/GPIO 复用/时钟/PSC/ATRLR/OCxM/CCxE/开跑 + TIM1 的 BDTR.MOE），再读-改-写 `CCER`
+  的 `CCxP` 位；占空比语义不变（percent 仍是高电平占比）。无文件作用域状态。
+- **`[pwm]` 事实同步**：`invert_hw = true`、`invert_driver = true`；complementary/dead_time 不写。
+- **本轮证据** = 宿主夹具逐寄存器断言（`crates/zl/tests/hal_ch32v003.rs` 的
+  `hal_ch32v003_fake.c`，`pwm_ex/` 段）+ 交叉编译/链接。

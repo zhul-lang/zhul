@@ -1,0 +1,32 @@
+[package]
+name = "zl-stc-usb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "STC8H 板载 USB-ISP（USB-HID）烧写后端（backend = \"usb-hid\" + protocol = \"stc-usb\"）：46 B9 帧 + 16 位大端校验和 + 0x00 INIT / 0x03 擦除 / 0x32 与 0x02 分块写 / 0xFF EXIT；协议逐字段照 stc8usb.py v0.2（MIT），macOS 只走 IOKit IOHID、不引第三方 crate"
+
+[dependencies]
+# 诊断码与措辞的唯一来源（`E9320` / `E9321` / `E9322`）。
+zl-diag.workspace = true
+# 芯片包事实（Flash 范围）：本后端只读它，不从别的型号套用。
+zl-pkg.workspace = true
+# 共享契约：报告 / 请求 / 错误种类（`E9303` 等）。
+zl-probe-core.workspace = true
+
+[dev-dependencies]
+# 单元测试直接断言报告里的 JSON 取值。
+zl-json.workspace = true
+
+[lints.rust]
+missing_docs = "deny"
+# **唯一**不继承 workspace 的那条：`unsafe_code = "forbid"`。
+# 为什么：macOS 的 IOKit IOHID 只有 C ABI，Rust 侧必须写 `unsafe extern "C"`；
+# `forbid` 不能局部放宽，所以本 crate 不整包继承，改为在每个 `unsafe` 块前写
+# `SAFETY` 注释（见 `src/iohid.rs`）。其余 workspace 纪律（missing_docs 等）照旧。
+#
+# 不设 `unsafe_code` 也不等于放任：本 crate 的全部 `unsafe` 都集中在 `src/iohid.rs`
+# 的 FFI 声明与调用点，协议层（`src/lib.rs`）与 HEX 解析（`src/hex.rs`）一行都没有。
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

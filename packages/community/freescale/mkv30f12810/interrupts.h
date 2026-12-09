@@ -1,0 +1,48 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改中断请改 SVD 后重新生成） */
+/* 来源：MKV30F12810（36 条中断） */
+#ifndef ZL_CHIP_INTERRUPTS_H
+#define ZL_CHIP_INTERRUPTS_H
+
+/* 外设中断号（IRQ0 起；向量表下标 = 16 + 中断号） */
+#define ZL_IRQ_ADC0 39
+#define ZL_IRQ_ADC1 73
+#define ZL_IRQ_CMP0 40
+#define ZL_IRQ_CMP1 41
+#define ZL_IRQ_DAC0 56
+#define ZL_IRQ_DMA0 0
+#define ZL_IRQ_DMA1 1
+#define ZL_IRQ_DMA2 2
+#define ZL_IRQ_DMA3 3
+#define ZL_IRQ_DMA_Error 16
+#define ZL_IRQ_FTF 18
+#define ZL_IRQ_FTM0 42
+#define ZL_IRQ_FTM1 43
+#define ZL_IRQ_FTM2 44
+#define ZL_IRQ_I2C0 24
+#define ZL_IRQ_LLWU 21
+#define ZL_IRQ_LPTMR0 58
+#define ZL_IRQ_LVD_LVW 20
+#define ZL_IRQ_MCM 17
+#define ZL_IRQ_PDB0 52
+#define ZL_IRQ_PIT0 48
+#define ZL_IRQ_PIT1 49
+#define ZL_IRQ_PIT2 50
+#define ZL_IRQ_PIT3 51
+#define ZL_IRQ_PORTA 59
+#define ZL_IRQ_PORTB 60
+#define ZL_IRQ_PORTC 61
+#define ZL_IRQ_PORTD 62
+#define ZL_IRQ_PORTE 63
+#define ZL_IRQ_Read_Collision 19
+#define ZL_IRQ_SPI0 26
+#define ZL_IRQ_UART0_ERR 32
+#define ZL_IRQ_UART0_RX_TX 31
+#define ZL_IRQ_UART1_ERR 34
+#define ZL_IRQ_UART1_RX_TX 33
+#define ZL_IRQ_WDOG_EWM 22
+
+/* 最大中断号与向量表规模（16 个内核异常 + 外设中断） */
+#define ZL_IRQ_MAX 73
+#define ZL_VECTOR_COUNT 90
+
+#endif /* ZL_CHIP_INTERRUPTS_H */

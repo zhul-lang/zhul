@@ -1,0 +1,151 @@
+包：zhul/sx1278（Semtech SX1278 / 安信可 Ra-01/Ra-02 的 LoRa 收发驱动；kind = driver）
+
+一、来源（四要素齐备；原件在 vendor/，一字未改）
+
+  来源 ①（芯片事实：寄存器/公式/状态机；**本包只引用，不重复实现**）
+    标题：SX1276/77/78/79 - 137 MHz to 1020 MHz Low Power Long Range Transceiver
+    修订：Rev. 4 - March 2015，132 页；Semtech Corporation
+    原件：**不在本包 vendor/**，在协议库 `packages/protocol/zhul/sx127x/vendor/`
+      `SX1276-7-8-9_DataSheet_Rev4.pdf`
+    SHA-256：6c24c19ee54309633d4a9057bb8663d1aacdb7f456bebcc6973728a07bd7854e
+    URL / 取回过程 / 许可证：见 `packages/protocol/zhul/sx127x/SOURCE` 的「一、来源」。
+    本包用到的芯片事实与页：
+      · SX1278 137..525 MHz —— p.1 器件表
+      · FXOSC = 32 MHz —— §7.1 Table 45，p.116
+      · SPI FSCK ≤ 10 MHz —— §2.5.6 Table 11，p.22
+      · 手动复位：NRESET 低 100 µs、释放后等 5 ms —— §7.2.2，p.116–117
+      · LoRa 位只能在 Sleep 改 —— p.36 / p.108
+      · TX 序列（FIFO 只能在 Standby 填、TxDone 自动回 Standby）—— p.38–39
+      · RXSINGLE 序列与符号数超时 4..1023 —— p.39–41
+      · 负载提取（RxNbBytes / FifoRxCurrentAddr / RegFifo）—— p.41
+      · CRC 错时数据仍在 FIFO —— p.35
+      · IRQ 写 1 清零 —— p.35 / p.111
+      · DIO0 映射 Table 18 —— p.46
+      · RSSI/SNR 公式 —— §5.5.5 p.87、p.111–112
+      · RegVersion 复位 0x12 —— p.105
+      · 寄存器地址/复位值总表 —— Table 41 p.90–92；LoRa 位域 §6.4 p.108–115
+
+  来源 ②（模块事实：频段、引脚、供电、模块名）
+    标题：Ra-01/Ra-02 LoRa Module User Manual
+    发布者：Shenzhen Anxinke Technology Co., Ltd.（安信可）
+    页数：7 页（PDF 页脚 "第 N 页" 的 N = 2..7 对应正文；本 SOURCE 用 PDF 物理页）
+    原件出处（本轮可达的经销商镜像，PDF 内容为安信可原手册）：
+      https://www.hestore.hu/prod_getfile.php?id=17168
+      实测：HTTP 200、`application/pdf`、1,750,569 字节、7 页；第 1 页是
+      "This Datasheet/Document is presented by the manufacturer."，第 2 页标题
+      "Ra-01/Ra-02 LoRa Module User Manual"。
+    本轮**取不到**的官方入口（如实记录）：
+      · https://docs.ai-thinker.com/ra-01 —— HTTP 200 但内容是 Cloudflare
+        "Just a moment..." 挑战页（30,300 字节 HTML），不是 PDF；
+      · https://fcc.report/FCC-ID/2ATPO-RA-01S/5055753.pdf —— HTTP 403；
+        另注：这份 FCC 文件是 **Ra-01S**（SX1268/ASR6501），**不是** Ra-01（SX1278），
+        不能拿来当本包的模块事实。
+    SHA-256：3bc75397f4840aecbf323046329bc0e12867e7443a2c58643ba642439f3a234d
+    体积：1750569 字节
+    入库原件：vendor/Ra-01_Ra-02_LoRa_Module_User_Manual.pdf
+    取回日期：2026-10-18
+    许可证：厂商公开模块手册（第 1 页 "presented by the manufacturer"；正文有版权声明
+      "Copyright © 2020 Shenzhen Anxinke Technology Co., Ltd"）。本仓库只引用数值、
+      引脚名与页码，不复制正文/图表；本包的 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、模块事实 → 出处（逐条标页）
+
+  · **射频芯片 = SX1278**：模块手册 p.2「1. Overview」："The radio frequency chip of
+    this series of modules SX1278 mainly uses LoRaTM remote modem…"。
+  · **频段 410~525 MHz**：p.3「1.1 模块特性」"Support frequency band 410MHz~525MHz"；
+    p.3 Table 1「Main parameters」的 Frequency range 行 **410~525MHz**。
+  · **工作频率 433 MHz**：p.7「5. Instructions for use」"The working frequency of
+    Anxinke LoRa series modules (Ra-01/Ra-02) is 433MHz." —— 这是**模块的标称工作点**，
+    不是"410..525 每一个频点都做过射频标定"；本包不把 433 MHz 之外的频点当成已标定。
+  · **+20 dBm / 105 mA / 3.3 V**：p.3「1.1」"maximum output is +20dBm, and the maximum
+    working current is 105mA"；p.3 Table 1 的 Maximum transmit power **20±1 dBi**、
+    Working voltage 2.7~3.6V（typical 3.3V）。
+  · **供电电流要 >250 mA**：p.7："the power supply current must be above 250mA"。
+  · **SPI 接口、256 字节包引擎**：p.3「1.1」"The module adopts SPI interface,
+    half-duplex communication, with CRC, up to 256-byte packet engine"。
+  · **引脚定义（Ra-01，p.4「2.2 Pin function definition」）**：
+      1 ANT、2 GND、3 3.3V、4 RESET、5 DIO0、6 DIO1、7 DIO2、8 DIO3、
+      9 GND、10 DIO4、11 DIO5、12 SCK、13 MISO、14 MOSI、15 NSS、16 GND。
+    Ra-02 的编号 1..16 与本表对应（p.4 的两列表：Ra-01 编号 / Ra-02 编号；Ra-02
+    的 GND 是 1、2 两脚，其余同）。**本包只认 SPI 四线 + NRESET + 可选 DIO0**，
+    其余 DIO 脚不碰。
+  · **模块手册没有给的**：晶振频率、SPI 时钟上限、寄存器表 —— 这三样都来自来源 ①
+    （p.116 / p.22 / p.108–115）。**没有**用 Ra-01S（SX1268）的 10 MHz 数字来顶
+    SX1278 的 SPI 上限（两者的芯片不同；SX1278 的 10 MHz 出处是数据手册 p.22）。
+
+三、F103 的 SPI 上限（**报数字**，以实现为准）
+
+  · 芯片侧上限：**10 MHz**（SX1278 数据手册 §2.5.6 Table 11，p.22：`FSCK max 10 MHz`）。
+  · F103 侧分频：SPI1 挂在 APB2（**72 MHz**），`SCLK = fPCLK / 2^(BR+1)`，BR ∈ 0..7
+    （RM0008 第 28 章 SPI_CR1 的 BR[5:3]；实现见芯片包
+    `packages/chip/st/stm32f103c8t6/drivers.h` 的 `zl_f1_spi_br`，
+    以及 `registers.c` 的 `zl_spi_init_pin`）。
+    BR 表：0 → 36 MHz、1 → 18 MHz、2 → 9 MHz、3 → 4.5 MHz、4 → 2.25 MHz、
+           5 → 1.125 MHz、6 → 562.5 kHz、7 → 281.25 kHz。
+    **请求 10 MHz 时 `zl_f1_spi_br` 返回 BR=2 ⇒ 实际 9 MHz**（BR=1 的 18 MHz 超手册）；
+    **请求 9 MHz 时同样 BR=2 ⇒ 9 MHz**。所以 9 MHz 是这块板能给出的、不超过 10 MHz
+    的最高 SCLK。
+  · 数字来源是**实跑**，不是手算：`cargo test -p zl --test driver_lora` 会把
+    `drivers.h` 编成宿主程序，断言
+      `zl_f1_spi_br(72 MHz, 10 MHz) == 2` 且 `72 MHz >> (2+1) == 9 MHz`；
+      `zl_f1_spi_br(72 MHz, 9 MHz) == 2`；
+      `zl_f1_spi_br(72 MHz, 18 MHz) == 1`。
+    示例声明 `hz = 9_000_000`，`--emit-c` 的 `zl_spi_hz[]` 里也是 `9000000u`。
+
+四、驱动对"事实/选择"的分界（**不把选择冒充事实**）
+
+  · **事实**（有出处）：复位 100 µs/5 ms、LoRa 位只能在 Sleep 改、FIFO 只能在
+    Standby 填、TxDone 后自动回 Standby、RXSINGLE 的硬件超时是 4..1023 符号、
+    IRQ 写 1 清零、CRC 错数据仍在 FIFO、RSSI/SNR 公式。
+  · **驱动选择**（手册没有给数字/没有规定，本包在注释里标明）：
+      1. `RegOpMode=0x80` 之后等 **1 ms**（模式切换的建立时间；手册没给这个数字）；
+      2. `RegModemConfig3=0x04` 打开 **AGC**（p.114 bit2 的 `AgcAutoOn`；手册只说
+         这个位的作用，没规定必须开）；
+      3. FIFO 的 TX/RX 基址都设 `0x00`（p.35 说这样整块 FIFO 在各自方向都能用；
+         手册默认是 Rx=0x00 / Tx=0x80；半双工驱动每次操作都重设指针，所以共用 0x00 安全）；
+      4. TX/RX 完成等待用**轮询次数上界**（`limit`），不是毫秒数 —— 空中时间由
+         SF/BW/CR/前导码/负载决定（p.31），本包不把公式变成未经标定的毫秒值；
+      5. `RegPaConfig` 的 `MaxPower=0b111`（Pmax=15 dBm）：PA_BOOST 的 `Pout` 公式
+         与 MaxPower 无关（p.109 的 `Pout=17-(15-OutputPower)`），取 0x7 是 Semtech
+         寄存器表的默认档（p.109 的 MaxPower 复位 0x04；本包用 0x07 以便
+         `OutputPower=1111` 时给到 17 dBm —— 这是**驱动的编码选择**，不是手册要求）。
+
+五、空中收发与"能通"的边界
+
+  · 本包只保证：**字节 → SPI 事务 → 寄存器状态机**这条链在宿主档逐字节对得上，
+    且真机档能链成 ELF、未定义符号 0 个、`llvm-size` 有数字。
+  · **不保证**：两块 Ra-01 在真实空中能互通。原因（都已点名）：
+      - 频率/带宽/SF/CR/同步字/前导码必须两端**完全一致**；
+      - 433 MHz 的天线、地平面、供电（>250 mA）与 PA_BOOST 的 +17/+20 dBm 会显著
+        影响距离与误包率；
+      - 晶振误差、RSSI 的 -164 常数、SF/BW 的灵敏度都没有实测；
+      - 本机没有逻辑分析仪/频谱仪，SPI 波形与空中波形都没有硅上数据。
+
+六、验证方式（不需要硬件）
+
+  · `zl test packages/driver/zhul/sx1278/src/lib.zl` —— **14 个 test 块**：
+    init 的 20 条事务/等待序列、+20 dBm 多一条 PaDac、版本错、七类非法配置
+    （0 事务 0 等待）、send 的 11 条事务、send 超时、负载 0/256、未 init、
+    recv 的 15 条事务与 3 字节读出、CRC 错、硬件 RxTimeout 与轮询用尽、
+    RSSI/SNR/packet_status、sleep/standby、reset 与 getter 默认值。
+  · `cargo test -p zl --test driver_lora` —— 包测试 + 示例 + 真机档 ELF +
+    `llvm-nm -u` 空 + `llvm-size` 数字 + F103 SPI 分频的宿主 C 断言。
+
+七、未验证（**全部点名**）
+
+  · **真芯片、真模块、真天线、真实空中收发一律未验证**。
+  · **真板 SPI 波形**（9 MHz 下的上升/下降沿、NSS 建立/保持时间）未测；手册的
+    tsetup/thold/tnsetup/tnhold（p.22）只有数字，没有示波器数据。
+  · **+20 dBm 档**没有实测（供电、PA 匹配、法规限制都没验）；示例用 17 dBm。
+  · **RSSI/SNR 的绝对精度**没有外部基准；-164/-157 需要单点校准（p.87 Note 2）。
+  · **DIO0 中断路径**没有实测：驱动轮询 IRQ，DIO0 只是按 Table 18 映射好，
+    没有接中断/示波器验证。
+  · **SF6 / 隐式头 / CAD / 跳频 / LoRaWAN** 未实现（本包只做 explicit header 的
+    SF7..12）；SF6 被具名拒绝，不静默夹到 7。
+  · **寄存器写序列的硅上顺序**没有用逻辑分析仪抓过；宿主档只证明"生成的事务
+    字节与顺序"。
+
+
+  · **169 MHz Band 3 的带宽限制已落地**：数据手册 p.28 Note 说 169 MHz 频段不支持
+    250/500 kHz；Band 3 的范围是 137-175 MHz（p.133 的 `Band 3 (LF) 137-175 MHz`）。
+    驱动用 `sx127x.bw_ok_at(freq, bw)` 判，返回具名 `ERR_BAD_BW`（不静默放行）。

@@ -1,0 +1,110 @@
+# ══════════════════════════════════════════════════════════════════════
+# zhul（zhul）—— Rust 工具链 + 规格/文档 + 文档站 + 编辑器插件
+#
+# 约定：**源码与规格入库，产物不入库**。下文标了「必须提交」的项
+# 是有意入库的生成物/锁文件，改规则时别误删。
+# ══════════════════════════════════════════════════════════════════════
+
+# ── Rust / Cargo ──
+# 不加锚点：examples/*/target、packages/**/target 也是同一个工具链的产物
+target/
+**/*.rs.bk
+*.pdb
+
+# 【必须提交】Cargo.lock
+#   本仓库产出 zl 可执行文件，锁定依赖版本才能复现构建。
+#
+# 【必须提交】以下两个文件由 spec/*.json 生成，但由 CI 门禁比对新鲜度：
+#   crates/zl-diag/src/codes/table.rs   （← spec/diagnostics.json）
+#   crates/zl-spec/src/stdlib.rs        （← spec/stdlib.json）
+#   生成命令见 tools/gen-diagnostics.py、tools/gen-stdlib.py（带 --check）。
+
+# ── 工具链产物（zl build / zl test / 仿真）──
+# 默认落在各项目的 target/（上面已忽略）；下面是 "-o 指到别处" 的兜底
+*.elf
+*.bin
+*.hex
+*.map
+*.o
+*.a
+*.d
+*.vcd
+*.fst
+*.trace.jsonl
+*.zlpkg
+*.vsix
+
+# 【必须提交】zl.toml（清单）与 zl.lock（锁文件）—— 与 Cargo 同理
+
+# 测试夹具例外：tests/ 下的固件、镜像与波形是**测试输入**，必须入库
+!tests/**/*.hex
+!tests/**/*.bin
+!tests/**/*.elf
+!tests/**/*.map
+!tests/**/*.trace.jsonl
+
+# ── 文档站（VitePress + bun）──
+/docs-site/node_modules/
+/docs-site/.bun-cache/
+/docs-site/.tmp/
+/docs-site/.vitepress/dist/
+/docs-site/.vitepress/cache/
+# 【必须提交】docs-site/bun.lock、.vitepress/config.mts、.vitepress/theme/、.vitepress/grammars/
+
+# ── 编辑器插件 ──
+/editors/vscode/node_modules/
+/editors/vscode/.bun-cache/
+/editors/vscode/.tmp/
+/editors/vscode/dist/
+/editors/jetbrains/.gradle/
+/editors/jetbrains/build/
+/editors/jetbrains/.kotlin/
+# 【必须提交】editors/vscode/bun.lock、editors/jetbrains/gradle/wrapper/
+# 若要随仓库分发打好的插件包，用 git add -f 显式入库 *.vsix
+
+# ── 前端通用 ──
+node_modules/
+.bun-cache/
+.tmp/
+.vite/
+*.tsbuildinfo
+
+# ── Python 工具（tools/*.py）──
+__pycache__/
+*.py[cod]
+
+# ── 论文草稿（不入库）──
+# 未投稿的正文、实验数据与投稿材料：避免双盲评审冲突与公开优先权风险。
+# 需要发布 preprint / camera-ready 时，用 `git add -f paper/<file>` 显式入库。
+paper/
+
+# ── 系统 / 编辑器 ──
+.DS_Store
+.idea/
+.vscode/
+
+# ── 工作区内的 host 侧工具（规则：只装到工作区内，不进构建依赖）──
+# 例：`python3 -m pip install --target .tooling/esptool esptool` 用来**校验**我们产出的
+# ESP 应用镜像（`esptool image_info`）与**逐字节对账**（`esptool elf2image`）。
+# 它不是构建依赖：`zl build` 一个字节都不需要它。
+.tooling/
+
+# 凭据（SSID / 密码 / token）**不许提交**：放这两种形式的本地文件，见 README「凭据」一节
+*.local.toml
+.env
+.env.*
+
+# 构建缓存（二级引导等，按 URL+SHA-256 拉取，不入库）
+.zl/
+
+# ── 包管理与发行验证临时产物 ──
+.npm-cache/
+dist/*-verify/
+
+# ── 上游大体积文档与语料（不入库，可通过 SOURCE.md / import-cmsis-svd.py 复现）──
+# packages/**/vendor/*.pdf 合计 ~135 MB（芯片手册与协议规范 PDF）
+packages/**/vendor/*.pdf
+packages/**/vendor/*.PDF
+# packages/community/**/vendor/*.svd 合计 ~4.2 GB（1483 份公开 CMSIS-SVD 语料）
+# 官方支持芯片 packages/chip/**/vendor/*.svd（~18 MB）仍保留入库
+packages/community/**/vendor/*.svd

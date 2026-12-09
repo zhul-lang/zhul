@@ -1,0 +1,45 @@
+// examples/hc-sr04-read —— elecfreaks/hc_sr04 的最小示例（HC-SR04，TRIG=PA1，ECHO=PA6）。
+//
+// 接线（HC-SR04 模块）：
+//   · VCC → 5V（模块要 5V 供电；Rapid p.1 表 Working Voltage DC 5V）
+//   · TRIG → PA1（Gpio.Output）
+//   · ECHO → PA6（Timer.Capture；PA6 有该能力）
+//   · GND → GND（两份手册都提醒先接 GND 再上 VCC）
+//   ⚠️ ECHO 是 5V 输出、F103 是 3.3V 逻辑：真板上**建议分压/电平转换**，
+//      本示例不处理电气（未验证）。
+//
+// 协议：触发高 10µs → ECHO 高电平宽度 µs ÷ 58 = cm，本驱动输出毫米整数。
+// 无回波时模块给 38ms 高电平 ⇒ `NO_ECHO`；量程 2–400cm ⇒ 超了是 `OUT_OF_RANGE`。
+// 手册建议测量周期 ≥60ms，所以 `every 100ms`。
+//
+// **未验证**：真器件 / 真板（本机没有 HC-SR04，也没有逻辑分析仪）。宿主档 7 个测试用
+// 假微秒时钟 + 假波形回放断言触发与回波宽度；真机档只证明能编进固件。
+import "st/stm32f103c8t6" as chip
+import "elecfreaks/hc_sr04" as sonar
+
+periph trig: Gpio.Output on chip.pa1
+periph echo: Timer.Capture on chip.pa6
+
+state S = {
+  // 驱动状态仓（u32[2]：超时配置 / 最近宽度；包静态 RAM 0）
+  st: sonar.St = 0
+  // 毫米整数（成功才写）
+  mm: sonar.Out = [0u16]
+  // 最近一次具名状态与三个计数
+  last: u8 = 0
+  ok: u16 = 0
+  no_echo: u16 = 0
+  out_of_range: u16 = 0
+}
+
+every 100ms {
+  let rc: u8 = sonar.read(trig, echo, inout state.st, inout state.mm)
+  state.last = rc
+  if rc == sonar.OK {
+    state.ok = state.ok +% 1u16
+  } else if rc == sonar.NO_ECHO {
+    state.no_echo = state.no_echo +% 1u16
+  } else if rc == sonar.OUT_OF_RANGE {
+    state.out_of_range = state.out_of_range +% 1u16
+  }
+}

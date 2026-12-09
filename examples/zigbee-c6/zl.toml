@@ -1,0 +1,43 @@
+# ESP32-C6 真机示例：**Zigbee 协调器（ZBOSS）自己建一个网络**
+#
+# 语言层声明 `Zigbee` 外设 ⇒ `zl build` 走芯片包 `espressif/esp32c6` 的 `vendor/idf/`
+# 那条链，并**只在这时**把三份 Zigbee 归档（`libesp_zb_api_zczr.a` / `libzboss_stack.zczr.a` /
+# `libzboss_port.a`）追加进链接 —— 出处 / commit / 每份 SHA-256 见该包
+# `vendor/idf/SOURCE.md` §2.3。
+#
+# **接管条件**：`vendor/idf/idf.toml` 的
+# `trigger = ["Wifi", "Net", "Bluetooth", "Ieee802154", "Zigbee"]`
+# —— 只有**程序声明了这五个族之一**的构建才走 IDF 那条链。不用射频/协议栈的 C6 示例
+# （`examples/blink-c6`）产物逐字节不变。
+#
+# 跑法（真板，CH343 在 /dev/cu.usbmodem5CCD0033801）：
+#   target/release/zl build --release --target zhul/rv32imac \
+#     --cc /opt/homebrew/opt/llvm/bin/clang examples/zigbee-c6/src/main.zl
+#   cd examples/zigbee-c6
+#   ../../target/release/zl flash ../../target/zl-build/rv32imac-release-src-main/app.espimage.bin \
+#     --probe ../../packages/probe/zhul/esp32c6-serial \
+#     --port /dev/cu.usbmodem5CCD0033801 --format text
+#   screen /dev/cu.usbmodem5CCD0033801 115200     # 退出：Ctrl-A K
+#
+# **当前真板状态（2026-10-21 实测）：跑到了 `role=coordinator`** ——
+# 串口原文 `[zb] role=coordinator pan=0x10dc channel=25 short=0x0000`（擦净 `zb_storage` 后新建；
+# 不擦时沿用同一个 PAN —— 更早一次新建是 0x7ead，见 README §4.1 的四次对照）（三个值都是从
+# `esp_zb_get_*()` 读回来的）。这一轮定位/修掉的四个真问题（eventfd fd 0 / 断言钩子 /
+# 链接脚本 KEEP / **分区表缺 `zb_fct`**）与串口证据见 README §4。
+# **没验的是**"第二个节点加入"与 ZCL 业务面（边界见 README §5）。
+
+[package]
+name        = "examples/zigbee-c6"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C6 真机：Zigbee 协调器自建网络（ZBOSS）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32c6", "riscv", "zigbee", "zboss", "coordinator"]
+
+[dependencies]
+# 芯片包：Zigbee HAL（`zigbee.c`）＋ `vendor/idf/` 的三份 Zigbee 预编译归档 ＋ 应用镜像格式
+"espressif/esp32c6" = { path = "../../packages/chip/espressif/esp32c6" }
+# 板级包：这台实验板实测到的两条事实（16 MiB Flash、CH343 控制台）
+"zhul/esp32c6_ch343_16mb" = { path = "../../packages/board/zhul/esp32c6_ch343_16mb" }

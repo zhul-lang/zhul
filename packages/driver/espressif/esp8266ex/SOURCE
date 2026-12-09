@@ -1,0 +1,63 @@
+包：espressif/esp8266ex（ESP8266EX WiFi 模块，UART + AT 指令）
+
+协议事实来源（**每一条命令与响应格式都逐条核对过原文，没有凭记忆写的命令**）：
+
+一、主来源（官方站点 docs.espressif.com，用 curl 取回后逐节核对）
+    文档：ESP-AT User Guide（ESP8266 版），release v2.3.0.0
+    URL ：https://docs.espressif.com/projects/esp-at/en/release-v2.3.0.0_esp8266/
+      § Basic AT Commands
+        · AT                → OK
+        · AT+RST            → OK（随后模块打印启动信息，其中有 ready）
+      § Wi-Fi AT Commands
+        · AT+CWMODE=<mode>[,<auto_connect>]        → OK（<mode> 1=Station / 2=SoftAP / 3=两者）
+        · AT+CWJAP=[<ssid>],[<pwd>][,<bssid>]…     → WIFI CONNECTED / WIFI GOT IP / OK
+                                                     失败：+CWJAP:<error code> 然后 ERROR
+                                                     （1 连接超时 / 2 密码错 / 3 找不到 AP / 4 连接失败）
+      § TCP/IP AT Commands
+        · AT+CIPMUX=<mode>                         → OK（0=单连接、1=多连接）
+        · AT+CIPSTART=<"type">,<"remote host">,<remote port>[,…]
+                                                   → CONNECT / OK
+        · AT+CIPSEND=<length>                      → OK 然后 ">"（提示符）
+                                                     数据发完 → SEND OK；失败 → ERROR / busy…
+        · AT+CIPCLOSE                              → OK
+        · AT+CIPDINFO=<mode>                       → OK（1 = +IPD 里带远端 IP/端口）
+        · AT+CIPRECVMODE=<mode>                    → OK（0=主动推送 +IPD、1=被动缓冲）
+                                                     被动模式的提示是：
+                                                       AT+CIPMUX=0 → +IPD,<len>
+                                                       AT+CIPMUX=1 → +IPD,<link ID>,<len>
+        · AT+CIPRECVDATA=<len>                     → +CIPRECVDATA:<actual_len>,<data> 然后 OK
+      § TCP/IP AT Examples（主动接收的数据帧形状）
+        · 单连接（AT+CIPMUX=0）：+IPD,<len>:<data>
+        · 多连接（AT+CIPMUX=1）：+IPD,<link ID>,<len>:<data>
+        · AT+CIPSEND=<n> 之后输入 <n> 字节，成功回 SEND OK；输入多于 <n> 字节时回 busy
+        依据 URL：…/AT_Command_Examples/TCP-IP_AT_Examples.html
+
+二、交叉核对（经典那份官方文档，用于核对 +IPD / CIPSEND 的**老固件**形状）
+    文档：4A-ESP8266 AT Instruction Set EN v0.30（Espressif Systems，2015-07-03，
+          文件名 4A-ESP8266__AT Instruction Set__EN_v0.30）
+    · +IPD：单连接 +IPD,<len>[,<remote IP>,<remote port>]:<data>
+            多连接 +IPD,<ID>,<len>[,<remote IP>,<remote port>]:<data>
+    · AT+CIPSEND=<length>：只回提示符 ">"（**没有** 先回 OK），发完回 SEND OK / ERROR
+    取回方式：espressif.com 的 PDF 入口现在是 SPA 页面（curl 拿到的是 HTML），
+              本轮用同一份官方 PDF 的镜像取回（uglyduck.vajn.icu/PDF/wireless/Espressif/ESP8266/），
+              并用纯 Python 解 FlateDecode 取出正文核对；**内容与上表逐条一致**。
+    因此驱动对 CIPSEND 的提示符判定**两种固件都认**：先来 OK 再来 ">"（v2.3.0.0）
+    与只来 ">"（v0.30）都能过 —— 见 src/lib.zl 的 at_send。
+
+三、硬件事实（引脚）
+    § AT Binary Lists：ESP8266 默认 UART —— TX=GPIO1、RX=GPIO3、CTS=GPIO15、RTS=GPIO13
+    （ESP-WROOM-02 那一栏）。模块侧的接线由板级包声明，本包只认一个 `Uart` 句柄。
+
+四、未验证与边界（如实标注，不假装）
+    1. **真机未验证**：没有 ESP8266 模块、没有 AP、没有示波器。全部断言都在宿主档用
+       脚本化回包（`FakeUart(rx = [...])`）跑；真机上的握手、波特率误差、掉电重启、
+       模块固件版本差异**未验证**。
+    2. 取模块的**上电启动打印**（ready 之前的乱码/版本行）需要调用方先 `drain` 或
+       按行丢弃；本包提供 `at_wait_ready`，但没有"给模块上电复位"的能力（那由板级硬件决定）。
+    3. 被动模式（AT+CIPRECVMODE=1）的 `AT+CIPRECVDATA` 响应是**行**形式的，
+       文档没有规定载荷里的 CR/LF 转义 —— 载荷含 CR/LF 时会截断（已写进 README 与
+       docs/15 的未验证项）。主动模式（默认）的 `+IPD,<len>:` 是**长度前缀**的，没有这个限制。
+    4. 本驱动的等待都是**有界轮询**（预算 + `now()` 期限），不是占挂钟的阻塞等待；
+       期限语义与周期任务的配合方式见 README「怎么用」。
+
+生成：无（本包全部手写；`zl pkg check` 校验结构，`zl test` / 示例里的脚本化断言校验行为）

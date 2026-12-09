@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是"这个包是什么"，那里是"这颗芯片是什么"。
+[package]
+name        = "espressif/esp8266"
+version     = "0.1.0"
+kind        = "chip"
+description = "ESP8266EX（Xtensa LX106 32 位，80/160 MHz，96 KiB DRAM + 32 KiB IRAM，外置 SPI Flash；ESP-12E 模块上的芯片）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "xtensa", "lx106", "esp8266", "chip"]
+target      = "zhul/xtensa-lx106"

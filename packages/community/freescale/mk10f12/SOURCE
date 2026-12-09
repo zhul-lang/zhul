@@ -1,0 +1,34 @@
+芯片：MK10F12（CPU cortex-m4，优先级位宽 4）
+来源：packages/community/freescale/mk10f12/vendor/MK10F12.svd
+许可证：SVD 文件内 <licenseText>：Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are me
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 上游来源（由 tools/import-cmsis-svd.py 生成，勿手改）
+
+- URL： https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/Freescale/MK10F12.svd
+- 仓库与引用： cmsis-svd/cmsis-svd-data @ c65f8551e57c770344d229dcaa0bf838fa29aff4（commit）
+- 上游路径： data/Freescale/MK10F12.svd
+- SHA-256： c45f4ee0c354c721085f86a2c0bcd5c54980ee214ad29e88be184baf847226c4
+- 许可证： SVD 文件内 <licenseText>：Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are me
+- 许可证出处： SVD 文件内 <licenseText>
+- 许可证原文开头： Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met: o Redis
+
+## 事实与出处
+
+- 寄存器映射 / 中断号：SVD 生成（`zl svd <本包 vendor/*.svd>`；`zl svd --check` 一致）。
+- target / cpu：SVD 的 `<cpu><name>` = CM4 ⇒ 指令集包 zhul/cortex-m4f。
+- has_thumb2 / has_hw_divide / has_fpu / has_bitband：指令集包 zhul/cortex-m4f（SVD <fpuPresent>=true）。
+- 设备名（SVD 的 `<device><name>`）：MK10F12。
+
+## 缺出处（一律不猜；逐条机器可读版见 spec/community-packages.json）
+
+- `cpu_hz` / `max_sysclk_hz`：SVD 不含主频。需要：数据手册 / 厂商产品页。
+- `[pin.*]` 引脚能力表：SVD 不含封装引脚。需要：数据手册的引脚定义与复用表。
+- `flash_*` / `ram_*`：本 SVD **没有 `<memory>` 块**（实测上游语料绝大多数如此）。需要：数据手册 / 厂商头文件里的映射地址与容量。
+- `drivers.h` / `registers.c`：未实现（SVD 不含驱动行为）。需要：数据手册的寄存器时序。
+- 上板验证：**未验证**（没有板子）。
+
+## 未核实
+
+- 许可证明细见上面的「许可证」与出处行；上游若标「未核实」，再分发前须人工核对。
+- 该 SVD 覆盖哪些具体型号（封装/容量）：上游 `Contents.txt` 有零件号清单，本包不声称支持某个封装。

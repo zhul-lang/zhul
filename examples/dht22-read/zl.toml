@@ -1,0 +1,13 @@
+[package]
+name        = "dht22-read"
+version     = "0.1.0"
+kind        = "app"
+description = "aosong/dht 最小示例：DHT22（AM2302）每 2s 读一次温湿度，具名状态与毫单位输出"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["dht22", "am2302", "temperature", "humidity", "example"]
+
+[dependencies]
+"aosong/dht" = { path = "../../packages/driver/aosong/dht" }
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }

@@ -1,0 +1,19 @@
+# 板卡包的包身份与板载事实（spec/packages.md §3）
+[package]
+name        = "zhul/bluepill"
+version     = "0.1.0"
+kind        = "board"
+description = "STM32F103C8T6 蓝色药丸开发板（8MHz 晶振，目标主频 72MHz）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stm32", "bluepill", "board"]
+target      = "thumbv7m-none-eabi"
+
+# 板子的时钟事实：板载 8MHz 晶振（HSE），目标主频 72MHz（HSE×9）
+[clock]
+hse_hz = 8_000_000
+sysclk_hz = 72_000_000
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../../chip/st/stm32f103c8t6" }

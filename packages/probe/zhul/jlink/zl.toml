@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/jlink"
+version     = "0.1.0"
+kind        = "probe"
+description = "J-Link 探针：用 JLinkExe 的命令文件把 app.bin 写进芯片（SWD）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["jlink", "swd", "flash", "probe"]

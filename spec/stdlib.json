@@ -1,0 +1,1988 @@
+{
+  "version": "0.3",
+  "note": "外设种类与内建函数签名。crates/zl-spec 由本文件生成（tools/gen-stdlib.py）。`methods` = 已实现（cgen 按 c 模板生成调用）；`pending` = spec/stdlib.md 已声明但尚未实现（HIR 会以 E2001 + 说明报出，实现随数组/总线能力落地）。",
+  "typeNames": [
+    "()",
+    "bool",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "f32",
+    "Duration",
+    "ctx",
+    "str",
+    "u8[]"
+  ],
+  "kinds": [
+    {
+      "family": "Gpio",
+      "paths": [
+        "Gpio",
+        "Gpio.Output",
+        "Gpio.Input",
+        "Gpio.InputPullUp",
+        "Gpio.InputPullDown",
+        "Gpio.OpenDrain",
+        "Gpio.Exti"
+      ],
+      "capabilities": [
+        "set",
+        "read"
+      ],
+      "config": [
+        {
+          "name": "active_low",
+          "type": "bool",
+          "default": false,
+          "doc": "低电平有效：板载 LED 这类「阴极接引脚」的接法，逻辑 true 写低电平"
+        },
+        {
+          "name": "open_drain",
+          "type": "bool",
+          "default": false,
+          "doc": "开漏输出（外部上拉）"
+        },
+        {
+          "name": "speed_mhz",
+          "type": "u32",
+          "doc": "输出速度（MHz）"
+        },
+        {
+          "name": "edge",
+          "type": "u32",
+          "doc": "边沿极性（**只对 `Gpio.Exti` 有意义**）：1 = 上升沿、2 = 下降沿、3 = 任意逻辑变化（**缺省 = 3**，兼容旧写法「不写 edge」）。0 是低电平触发（电平语义，与 `on … .edge` 的「每条边沿一次」不同）⇒ 不支持、编译期点名；其它值同样点名。AVR 后端落地为 `EICRA.ISC01:0`（1→11、2→10、3→01；数据手册 §12.2.1 p.54 / Table 12-2 p.54）；C 后端是 main 轮询 `zl_gpio_poll_edge`（只支持任意边沿），`edge = 1/2` 声明级 `E8002` 点名（不静默忽略）。"
+        }
+      ],
+      "methods": [
+        {
+          "name": "set",
+          "params": [
+            "bool"
+          ],
+          "ret": "()",
+          "c": "zl_gpio_set({handle}, {0})"
+        },
+        {
+          "name": "high",
+          "params": [],
+          "ret": "()",
+          "c": "zl_gpio_set({handle}, true)"
+        },
+        {
+          "name": "low",
+          "params": [],
+          "ret": "()",
+          "c": "zl_gpio_set({handle}, false)"
+        },
+        {
+          "name": "toggle",
+          "params": [],
+          "ret": "()",
+          "c": "zl_gpio_set({handle}, !zl_gpio_last_write({handle}))"
+        },
+        {
+          "name": "is_high",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_gpio_read({handle})"
+        },
+        {
+          "name": "is_low",
+          "params": [],
+          "ret": "bool",
+          "c": "(!zl_gpio_read({handle}))"
+        },
+        {
+          "name": "last_write",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_gpio_last_write({handle})"
+        }
+      ],
+      "pending": [
+        "edge_count",
+        "reset_count"
+      ],
+      "events": [
+        {
+          "name": "edge",
+          "poll": "zl_gpio_poll_edge({handle})"
+        }
+      ]
+    },
+    {
+      "family": "Pwm",
+      "paths": [
+        "Pwm"
+      ],
+      "capabilities": [
+        "set_duty"
+      ],
+      "config": [
+        {
+          "name": "hz",
+          "type": "u32",
+          "doc": "PWM 频率（Hz）。**PWMA 是单定时器四通道**（共用 PSCR/ARR/CR1）⇒ 同一程序里的多个 `Pwm` 句柄（各占一个通道）必须**同频同 align**，否则 E8002；8051 已支持 PWMA 通道 1~4 的正输出（每通道独立占空比，task-256），C/AVR/Xtensa 未实现 ⇒ 点名"
+        },
+        {
+          "name": "align",
+          "type": "u32",
+          "default": 1,
+          "doc": "对齐模式：**1 = 边沿对齐（缺省，产物与旧版逐字节相同）**、**2 = 中央对齐模式 1（CMS=01）**、**3 = 中央对齐模式 2（CMS=10）**、**4 = 中央对齐模式 3（CMS=11）**；其它值 ⇒ E8002。三种中央对齐模式计数过程相同（0→ARR→0）、频率/占空比口径同（一周期 = 上+下 = 2×(ARR+1)=200 个计数是推导、证据等级 B；若硬件按 2×ARR 计则 ≈1% 偏差，真板未验证 ✗；ARR=99 ⇒ 占空比 CCR/(ARR+1)），差异只在输出比较中断标志 CCxIF 置位方向：模式 1 只在向下计数、模式 2 只在向上、模式 3 上/下均置位（§22.7.4 印刷 p.811-812）。8051 已实现；C/AVR/Xtensa 未实现 ⇒ 点名（MIR 为 align=2/3/4 合成带模式号的内部 center 初始化语句，其它后端按未知方法 E8002，不留 undefined symbol）"
+        },
+        {
+          "name": "invert",
+          "type": "bool",
+          "default": false,
+          "doc": "输出反相"
+        },
+        {
+          "name": "complementary",
+          "type": "bool",
+          "default": false,
+          "doc": "互补输出（需两个引脚与死区）"
+        },
+        {
+          "name": "dead_time_ns",
+          "type": "u32",
+          "doc": "死区时间（ns）"
+        },
+        {
+          "name": "irq",
+          "type": "bool",
+          "default": false,
+          "doc": "**PWM 更新事件中断（8051 已实现，task-219b 收尾）**：`true` 时打开 PWMA 更新中断（`PWMA_IER` 的 **UIE=B0**；`PWMA_IER=FEC4H`/`PWMA_SR1=FEC5H` 在 XFR 空间 ⇒ `MOVX @DPTR` + `EAXFR=1`；向量 **00D3H**、次序 26、§12.3 印刷 p.373）。ISR 保护 ACC/PSW/DPL/DPH → **写 0 清 `UIF`**（`PWMx_SR1.B0` 由软件清 0，§22.7.9 印刷 p.817；**不是写 1 清**）→ 32 位隐藏计数 +1 → `RETI`。计数器通过 **`irq_count() -> u32`** 读取（只支持 `let n = pwm.irq_count()` / `state.n = pwm.irq_count()` 两个根位置）。**只配静态使能、不建模中断时序/嵌套/排队**（Exec8051 无派发）；PWMB 中断（00DBH）未做 ⇒ 点名；真板未验证 ✗"
+        },
+        {
+          "name": "cc_irq",
+          "type": "bool",
+          "default": false,
+          "doc": "**PWMA 比较中断（8051 已实现，task-257）**：`true` 时按该 `Pwm` 句柄所在通道（引脚决定的 PWMA 通道 1~4）打开 **CCxIE**（`PWMA_IER` = FEC4H 的 Bx，x=通道号；XFR ⇒ `MOVX` + `EAXFR=1`，§3.1.2 印刷 p.96），合成比较中断 ISR：向量 **00D3H**（与更新中断共用，§12.3 印刷 p.372-373）、**清本通道 `CCxIF`**（`PWMA_SR1` = FEC5H 的 Bx，**由软件写 0 清**：读-改-写 `A & ~(1<<channel)`，其余位写 1 不受影响）、32 位计数 +1。**与 `irq = true` 互斥**（两者共用向量 00D3H 与同一个 32 位计数 ⇒ 同时开 E8002）；**单实例**（同一程序只能一个句柄开 `cc_irq`）；只做单路 `Pwm`（`PwmPair`/`PwmCapture` ⇒ E8002）。`irq_count()`/`irq_count_reset()` 在 `cc_irq = true` 时读的就是这个比较中断计数（同一计数器）。**只配静态使能，不建模中断时序/嵌套/排队**（Exec8051 无中断派发）；其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        },
+        {
+          "name": "irq_priority",
+          "type": "u32",
+          "default": 0,
+          "doc": "**PWM 更新中断的静态优先级** 0..=3（0 最低/3 最高；缺省 0 ⇒ 不生成任何优先级位、旧产物逐字节不变）。**只在 `irq = true` 时有意义**（没有中断就没有优先级；否则 E8002 点名）。8051 写 `IP2/IP2H` 的 **PPWMA/PPWMAH（B2）**（`IP2=B5H`/`IP2H=B6H`；§12.4.3 中断优先级寄存器 印刷 p.386，4 级编码 `IP2H.B2:IP2.B2`=0..3）。只改 B2，与 UART2 的 PS2/PS2H（B0）、SPI 的 PSPI/PSPIH（B1）、PWMB 的 PPWMB（B3）**不互踩**。**只配置静态位，不建模嵌套抢占/排队时序**（Exec8051 无中断派发）；其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        }
+      ],
+      "methods": [
+        {
+          "name": "set",
+          "params": [
+            "u8"
+          ],
+          "ret": "()",
+          "c": "zl_pwm_set({handle}, (u8){0})",
+          "doc": "按**百分比**（0–100）设占空比：`high = round(percent·(TOP+1)/100)`；端点 0%/100% 用 GPIO 电平避开 OCR 特例。越界常量 ⇒ E4001；运行期 >100 ⇒ trap"
+        },
+        {
+          "name": "set_raw",
+          "params": [
+            "u16"
+          ],
+          "ret": "()",
+          "c": "zl_pwm_set_raw({handle}, {0})",
+          "doc": "**直接写比较寄存器值**（跳过百分比换算；用于逐周期细粒度调占空/校准）。`raw` = 该定时器的比较寄存器值，有效范围 `0..=TOP`（AVR Timer0/Timer2 恒 TOP=0xFF；Timer1 TOP=ICR1）。**常量越界 ⇒ E4001 点名有效范围；运行期越界 ⇒ trap（不夹取、不截断）**"
+        },
+        {
+          "name": "enable",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_enable({handle})",
+          "doc": "**恢复 PWM 输出门控**（把比较器重新接到引脚；不改变比较值）。若从未 `set`/`set_raw` ⇒ 以 0% 输出（比较值 = 复位值 0）"
+        },
+        {
+          "name": "disable",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_disable({handle})",
+          "doc": "**关断 PWM 输出**：输出与引脚断开（定时器仍在跑、比较值保留），引脚回到 **GPIO 输出物理低电平**（与 `invert` 无关）；`enable()` 恢复"
+        },
+        {
+          "name": "hz",
+          "params": [
+            "u32"
+          ],
+          "ret": "()",
+          "c": "zl_pwm_set_hz({handle}, {0})",
+          "doc": "**运行期改频**（尽量保持当前占空比）。8051：PWMA 边沿对齐、ARR 固定 99（100 级占空比），按 `f_pwm = SYSclk/((PSCR+1)*(ARR+1))` 重算 PSCR，写 PSCRH/PSCRL 影子寄存器（高字节先）+ `EGR.UG` 生效；要求 hz 能整除 `SYSclk/100`（否则常量 ⇒ E8002、运行期 ⇒ 停机 trap，**不四舍五入假装精确**），可达范围约 `[SYSclk/100/65536, SYSclk/100]`；中心对齐/死区/PWMB 未做。C/AVR/Xtensa：未实现 ⇒ E8002 点名（不猜）"
+        },
+        {
+          "name": "irq_count",
+          "params": [],
+          "ret": "u32",
+          "doc": "读取 PWM 更新中断的累计次数（u32，单调递增；由 ISR 维护的隐藏计数，**本方法不清零**；要「返回并清零」用 `irq_count_reset()`）。8051 已实现（需 `irq = true`，否则 E8002）；其它后端未实现 ⇒ 点名。真板未验证 ✗",
+          "c": "zl_pwm_irq_count({handle})"
+        },
+        {
+          "name": "irq_count_reset",
+          "params": [],
+          "ret": "u32",
+          "doc": "**取走计数**（task-235）：返回当前 32 位更新中断累计次数，并立刻把计数清 0（返回的是「上次取走以来」的次数）。8051 已实现（需 `irq = true`，否则 E8002）：`CLR EA` 关中断 → 读 4 字节到目标 → 4 字节清零 → `SETB EA`（读+清不是原子的，关 EA 防 ISR 插入丢计数）；只支持 `let n = …` / `state.n = …` 两个根位置；其它后端未实现 ⇒ 点名。**真板未验证 ✗**",
+          "c": "zl_pwm_irq_count_reset({handle})"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "pendingNotes": {},
+      "doc": ""
+    },
+    {
+      "family": "PwmPair",
+      "paths": [
+        "PwmPair"
+      ],
+      "pins": 2,
+      "capabilities": [
+        "set_duty"
+      ],
+      "config": [
+        {
+          "name": "hz",
+          "type": "u32",
+          "doc": "互补对的 PWM 频率（Hz）"
+        },
+        {
+          "name": "dead_time_ns",
+          "type": "u32",
+          "doc": "死区时间（ns；两条边都用同一值）"
+        },
+        {
+          "name": "carrier_hz",
+          "type": "u32",
+          "doc": "PWM carrier 载波时钟频率（Hz）。载波时钟 = PWM_clk×(PRESCALE+1)（PWM_clk=160 MHz ⇒ 可表示 160 MHz/(n+1)，n=1..=16）；必须能与请求值相差 ≤1%（否则后端 E8002 点名，不夹取）。写了它才启用 carrier，且 `carrier_duty`/`carrier_first_pulse` 必须同时写"
+        },
+        {
+          "name": "carrier_duty",
+          "type": "u32",
+          "doc": "载波占空比 = `carrier_duty`/8（TRM `PWM_CARRIERx_DUTY` 3 位字段）⇒ 取值 1..=7；0 的硬件行为 TRM 未定义 ⇒ 后端 E8002"
+        },
+        {
+          "name": "carrier_first_pulse",
+          "type": "u32",
+          "doc": "载波开启后的第一个脉冲宽度，单位 = 载波周期数（TRM `PWM_CARRIERx_OSHTWTH` 5 位字段）⇒ 0..=31；0 表示不产生首脉冲（TRM 未明确定义 0，真板未验证 ✗）"
+        },
+        {
+          "name": "fault_gpio",
+          "type": "u32",
+          "doc": "**真实故障源**：驱动本对 fault 输入的 GPIO 号（0..=21 或 26..=48，S3 的 IO_MUX 只有这些 pin）。写它时 `fault_polarity` 必须同时写；后端把它路由到 `pwm{module}_f{operator}_in`（TRM p.489：163/164/165、172/173/174）并打开 IO_MUX 输入（p.514）与 `MCPWM_FAULT_DETECT` 的 `F*_EN`（p.1400）"
+        },
+        {
+          "name": "fault_polarity",
+          "type": "u32",
+          "doc": "故障触发极性（映射 `MCPWM_FAULT_DETECT.F*_POLE`，p.1400）：**0 = 低电平有效（level low）**、**1 = 高电平有效（level high）**。低有效时后端把该脚开内部上拉、高有效时开内部下拉（p.514 的 `FUN_WPU/FUN_WPD`）"
+        },
+        {
+          "name": "fault_mode",
+          "type": "u32",
+          "doc": "故障响应模式：**0 = one-shot（OST，锁存；已实现）**、**1 = cycle-by-cycle（CBC，逐周期限流；已实现）**。CBC 下 A/B 在故障期间被强制为安全电平（低），在由 `fault_cbc_pulse` 指定的刷新点（TEZ/TEP）自动恢复，**不锁存**；OST 与 CBC 在**同一个故障事件上互斥**（TRM p.1359「Every fault event can be configured individually to provide CBC action, OST action, or none」）——本族用这一个开关二选一"
+        },
+        {
+          "name": "fault_cbc_pulse",
+          "type": "u32",
+          "doc": "CBC 恢复/刷新点（只在 `fault_mode = 1` 时生效；映射 `MCPWM_FHx_CBCPULSE` bits2:1，p.1382 Register 36.28：**0 = TEZ**（周期起点，默认）、**1 = TEP**（周期中点）、**2 = 两者都置**）。TRM p.1359：CBC 动作在 `D/UTEP` 或 `D/UTEZ` 事件被清除、恢复 PWM"
+        },
+        {
+          "name": "sync_group",
+          "type": "u32",
+          "doc": "**timer 同步组**：同一个非 0 `sync_group` 的所有 `PwmPair` 强制共用**同一个 PWM timer**（组内第一对是 master，其余是 slave；slave 由 master 的 TEZ 同步、按 `phase_ticks` 装载相位）。同组内 `hz` 必须相同（同一物理 timer 只有一份 `PERIOD/PRESCALE`，不同 ⇒ E8002 点名）；同组不能跨 MCPWM 模块（TRM p.1338 §36.3.2.4 的 sync 只在模块内链）"
+        },
+        {
+          "name": "phase_ticks",
+          "type": "u32",
+          "doc": "**相位偏移**（PT_clk tick，TRM `MCPWM_TIMERx_SYNC.PHASE` bits19:4，p.1366 Register 36.4）：只在 `sync_group` 的 slave 上生效；1 tick = PT_clk 周期 = PWM_clk/(PRESCALE+1) = (PRESCALE+1)×6.25 ns（p.1364/p.1338），换算：ns = phase_ticks × (PRESCALE+1) × 6.25、百分比 = phase_ticks/(PERIOD+1)；必须 < PERIOD（否则 E8002）。master 上写非 0 ⇒ E8002"
+        },
+        {
+          "name": "irq",
+          "type": "bool",
+          "default": false,
+          "doc": "**PWM（互补对）更新事件中断（8051 已实现，task-219b 收尾）**：`PwmPair` 在 8051 是 PWMA 通道 1 的 PWM1P/PWM1N 互补输出 ⇒ 更新中断也就是 **PWMA 的更新中断**（向量 **00D3H**、使能 `PWMA_IER(FEC4H).B0=UIE`、状态 `PWMA_SR1(FEC5H).B0=UIF` 写 0 清；§12.3 印刷 p.373、§22.7.9 印刷 p.817）。`true` 时 ISR 保护 ACC/PSW/DPL/DPH → 写 0 清 UIF → 32 位计数 +1 → RETI；计数用 **`irq_count() -> u32`** 读（只支持 `let`/`state` 赋值两个根位置）。**本批只做单实例**：同一程序的 `Pwm` 与 `PwmPair` 不能都开 `irq`（共用同一条 PWMA 向量/计数器）⇒ E8002；**要求 PWM 实际启动**（`set()`/`enable()` 至少之一）否则中断天然不会发生（如实说明、不假造）；不建模中断时序/嵌套/排队（Exec8051 无派发）；真板未验证 ✗"
+        },
+        {
+          "name": "irq_priority",
+          "type": "u32",
+          "default": 0,
+          "doc": "**PWM（互补对）更新中断的静态优先级** 0..=3（0 最低/3 最高；缺省 0 ⇒ 不生成位）。8051 写 `IP2/IP2H` 的 **PPWMA/PPWMAH（B2）**（`IP2=B5H`/`IP2H=B6H`，§12.4.3 印刷 p.386；证据 B：手册位表排版断行，位号与既有 `PS2=B0` 交叉确认）；只改 B2，与 UART2 PS2(B0)、SPI PSPI(B1)、PWMB PPWMB(B3) 不互踩；**只在 `irq = true` 时有意义**（否则 E8002）；只配静态位、不建模嵌套抢占；其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        }
+      ],
+      "methods": [
+        {
+          "name": "set",
+          "params": [
+            "u8"
+          ],
+          "ret": "()",
+          "c": "zl_pwm_pair_set({handle}, (u8){0})"
+        },
+        {
+          "name": "trip",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_pair_trip({handle})"
+        },
+        {
+          "name": "release",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_pair_release({handle})"
+        },
+        {
+          "name": "is_tripped",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_pwm_pair_is_tripped({handle})"
+        },
+        {
+          "name": "cbc_active",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_pwm_pair_cbc_active({handle})"
+        },
+        {
+          "name": "fault_event",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_pwm_pair_fault_event({handle})"
+        },
+        {
+          "name": "set_raw",
+          "params": [
+            "u32",
+            "u32"
+          ],
+          "ret": "()",
+          "c": "zl_pwm_pair_set_raw({handle}, {0}, {1})"
+        },
+        {
+          "name": "enable",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_pair_enable({handle})",
+          "doc": "**8051 已实现（task-258）**：恢复互补对输出门控——`PWMA_ENO` 的 `ENO1P|ENO1N`（B0/B1 ⇒ 0x03，§22.7.2 印刷 p.809；`PWMA_ENO=FEB1H`）**读-改-写**置位（ENO 是多通道共享字节）；不改变比较值。Xtensa 的 MCPWM 口径见 `spec/stdlib.md`；其它后端未实现 ⇒ 点名"
+        },
+        {
+          "name": "disable",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_pair_disable({handle})",
+          "doc": "**8051 已实现（task-258）**：关断互补对输出——`PWMA_ENO` 的 `ENO1P|ENO1N`（0x03）**读-改-写**清零（`A & 0xFC`），并把 **PWM1P/PWM1N 两脚拉物理低**（`CLR bit`，P1.0/P1.1 位地址 90H/91H）；与 `invert` 无关、比较值保留、定时器继续跑；`enable()` 恢复。Xtensa 的 MCPWM 口径见 `spec/stdlib.md`；其它后端未实现 ⇒ 点名"
+        },
+        {
+          "name": "irq_count",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_pwm_irq_count({handle})",
+          "doc": "读取 PWM（互补对）更新中断的累计次数（u32、单调递增、**本方法不清零**；要「返回并清零」用 `irq_count_reset()`）；8051 已实现（与 `Pwm.irq_count()` 共用 PWMA 计数器，要求 `irq = true`，否则 E8002）；其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        },
+        {
+          "name": "irq_count_reset",
+          "params": [],
+          "ret": "u32",
+          "doc": "**取走计数（返回并清零，task-237）**：返回当前累计次数并清零。8051 已实现（与 `Pwm.irq_count_reset()` 共用同一个 32 位计数 `__zl_pwm_irqs`、同一条 00D3H 向量 ⇒ 同一程序 `Pwm` 与 `PwmPair` 只能一个开 `irq`，否则 E8002 单实例）：`CLR EA` → 读 4 字节到目标 → 4 字节清零 → `SETB EA`（读+清不是原子的，关 EA 防 ISR 插入丢计数）；只支持 `let n = …` / `state.n = …` 两个根位置；其它后端未实现 ⇒ 点名。**真板未验证 ✗**",
+          "c": "zl_pwm_irq_count_reset({handle})"
+        }
+      ],
+      "pending": [
+        "hz"
+      ],
+      "pendingNotes": {
+        "hz": "运行期改频率（要重算 PERIOD/PRESCALE 并保证死区 < 周期；`Pwm` 族同样 pending，未做）"
+      },
+      "events": []
+    },
+    {
+      "family": "PwmCapture",
+      "paths": [
+        "PwmCapture"
+      ],
+      "pins": 1,
+      "capabilities": [
+        "capture"
+      ],
+      "config": [
+        {
+          "name": "edge",
+          "type": "u32",
+          "doc": "捕获边沿（映射 `MCPWM_CAPx_CFG.MODE` bits2:1，TRM p.1402：「bit0 set ⇒ 下降沿、bit1 set ⇒ 上升沿」）⇒ 1 = rising、2 = falling、3 = both"
+        },
+        {
+          "name": "prescale",
+          "type": "u32",
+          "doc": "捕获输入预分频（1..=256；寄存器字段 `CAPx_PRESCALE` = prescale−1，TRM p.1402：「Prescale value = PWM_CAPx_PRESCALE + 1」）"
+        },
+        {
+          "name": "timer",
+          "type": "u32",
+          "doc": "可选：让捕获定时器与 PWM timer 同步相位（0/1/2；映射 `CAP_TIMER_CFG.CAP_SYNCI_SEL` = timer+1、`CAP_SYNCI_EN=1`，TRM p.1401/p.1360）。不写 = 捕获定时器自由运行（APB_CLK 计数）（也是 `sync()` 的前置条件：`CAP_SYNC_SW` 只在 `CAP_SYNCI_EN=1` 时生效，TRM p.1401 Register 36.59）"
+        },
+        {
+          "name": "timer_phase",
+          "type": "u32",
+          "doc": "捕获定时器在同步事件上装载的相位值（32 位；映射 `MCPWM_CAP_TIMER_PHASE(0x00EC)`，TRM p.1401 Register 36.60 / p.1360 §36.3.4.2）。**只在写了 `timer`（CAP_SYNCI_EN=1）时有意义**——没有同步事件就没有装载时刻 ⇒ 后端 E8002"
+        },
+        {
+          "name": "invert",
+          "type": "bool",
+          "doc": "捕获输入反相（映射 `CAPx_IN_INVERT` bit11：`CAPx from GPIO matrix is inverted before prescale`，TRM p.1402-1403）。默认 false（不写 = 不反相）"
+        }
+      ],
+      "methods": [
+        {
+          "name": "read_ticks",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_pwm_capture_read_ticks({handle})"
+        },
+        {
+          "name": "status",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_pwm_capture_status({handle})"
+        },
+        {
+          "name": "trigger",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_capture_trigger({handle})"
+        },
+        {
+          "name": "sync",
+          "params": [],
+          "ret": "()",
+          "c": "zl_pwm_capture_sync({handle})"
+        }
+      ],
+      "pending": [
+        "read_and_clear"
+      ],
+      "pendingNotes": {
+        "read_and_clear": "时间戳寄存器是只读（TRM p.1403：MCPWM_CAPx_VALUE (RO)；CAP_STATUS 的 CAPx_EDGE 也只读），硬件没有「清时间戳」语义 ⇒ 不造 read_and_clear()；用 read_ticks() + status()（CAPx_EDGE 判边沿）轮询"
+      },
+      "events": []
+    },
+    {
+      "family": "Timer",
+      "paths": [
+        "Timer",
+        "Timer.Capture"
+      ],
+      "capabilities": [
+        "capture"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "capture_edge",
+          "params": [
+            "u32"
+          ],
+          "ret": "u32",
+          "c": "zl_timer_capture_edge({handle}, {0})"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "微秒时基与输入捕获。`us_now()` / `us_since()` 是**内建函数**（不需要句柄，见 spec/stdlib.md §1.3），这个种类只补硬件捕获那件事：`Timer.Capture` 绑一根**输入脚**（`on <引脚>`，脚上必须声明 `Timer.Capture` 能力），`capture_edge(timeout_us)` 阻塞等**任意电平变化**并返回它的**微秒时间戳**（与 `us_now()` 同一时基 ⇒ 两次捕获用 `us_since()` 相减就是脉宽，32 位回绕安全）。`timeout_us` 内没有边沿 ⇒ **点名停机**（不返回 0 糊过去）。DHT11/22 的应答帧与 HC-SR04 的 ECHO 高电平段都是这个形状。今天的实现是**软件轮询**（`zl_us_now()` + 读引脚），不占定时器输入捕获通道 —— 精度取决于轮询周期，真机未验证。"
+    },
+    {
+      "family": "AnalogIn",
+      "paths": [
+        "AnalogIn",
+        "Adc"
+      ],
+      "capabilities": [
+        "sample"
+      ],
+      "config": [
+        {
+          "name": "resolution_bits",
+          "type": "u32",
+          "doc": "分辨率（位）"
+        },
+        {
+          "name": "continuous",
+          "type": "bool",
+          "default": false,
+          "doc": "连续采样模式。**8051 已实现（软件续转）**：STC8H8K64U 的 `ADC_CONTR`/`ADCCFG` **没有连续/自由运行硬件位**（位表 印刷 p.678-680；`ADC_START` 完成自动清零、`ADC_FLAG` 软件清零、写 0 不停转换）⇒ 用手册 ISR 例的软件续转（清 FLAG → 读 RES/RESL → 再写 `ADC_START`，印刷 p.690-691）：初始化开电源+选通道并启动一次，之后每次 `read()` 等 FLAG/清 FLAG/读结果/**重写 `ADC_START` 续转**（一次只有一个转换在飞）；**无 stop()/后台采样**；`PWM` 实时触发 ADC（`ADC_EPWMT`）未做；连续模式下 `read_mv()` 未做 ⇒ E8002 点名；其它后端：C 已有驱动 continuous 语义、AVR/Xtensa 点名。"
+        },
+        {
+          "name": "trigger",
+          "type": "enum",
+          "values": [
+            "None",
+            "Pwm",
+            "PwmCen",
+            "PwmCompare",
+            "PwmOc1Ref",
+            "PwmOc2Ref",
+            "PwmOc3Ref",
+            "PwmOc4Ref"
+          ],
+          "default": "None",
+          "doc": "ADC 触发源：**`None` = 软件启动（缺省，旧产物逐字节不变）**；**`Pwm` = PWMA 更新事件为 TRGO（`PWMA_CR2.MMSA[2:0]=010`，PWM 周期重复触发）**；**`PwmCen` = CEN 使能信号为 TRGO（MMSA=001，原文\"其用于启动 ADC\"；官方例 §22.8.17 印刷 p.876-877）**；**`PwmCompare` = 比较脉冲触发（MMSA=011；CC1IF 在 CNT==CCR1 时置位，§22.7.9 印刷 p.817；需先 `Pwm.set()` 写 CCR1）**；**`PwmOc1Ref` = OC1REF 为 TRGO（MMSA=100）**；`PwmOc2Ref`/`PwmOc3Ref`/`PwmOc4Ref`（MMSA=101/110/111）需要以 PWM 通道 2/3/4 的 OCxREF 作 TRGO：**通道 2/3/4 的输出已实现（task-256），但 TRGO 源仍未做 ✗（E8002）**。所有 `Pwm` 系列变体都要求：`ADC_CONTR.B4=ADC_EPWMT`（§19.1.1 印刷 p.678）、单个 PWMA 单通道 `Pwm`、单 ADC；`read_mv`/`continuous` 与触发互斥。**MMSA 表与\"只有 PWMA 的 TRGO 能触发 ADC\"见 §22.7.5 印刷 p.812-814**；**比较/OCxREF 触发只有手册位表、无官方范例**（该事实在 SOURCE/报告点名）。8051 已实现；C/AVR/Xtensa 未实现 ⇒ 点名"
+        },
+        {
+          "name": "irq",
+          "type": "bool",
+          "default": false,
+          "doc": "**中断采样模式（8051 已实现，task-219b）**：`true` 时 8051 打开 ADC 完成中断（`IE.B5=EADC`、向量 002BH），ISR 在每次转换完成时读 12 位结果写入隐藏槽、清 `ADC_FLAG`（`ANL ADC_CONTR,#0DFH`，手册 §19 印刷 p.678/§12.4.1 p.383）并重写 `ADC_START` 自动续转；`read()` 仍阻塞到有值（从隐藏槽取，语义不变），`read_mv()` 未做 ⇒ E8002。与 `continuous`/`trigger` 互斥（两种采样驱动方式）。其它后端点名。**真板未验证 ✗**"
+        },
+        {
+          "name": "irq_priority",
+          "type": "u32",
+          "default": 0,
+          "doc": "ADC 完成中断的静态优先级 0..=3（0 最低/3 最高；缺省 0 ⇒ 不生成任何优先级位、旧产物逐字节不变）。**只在 `irq = true` 时有意义**（没有中断就没有优先级；否则 E8002 点名）。8051 写 `IP/IPH` 的 **PADC/PADCH（B5）**（§12.4 表 印刷 p.375；4 级编码 `IPH.B5:IP.B5`=0..3）。**只配置静态位，不建模嵌套抢占/排队时序**（Exec8051 无中断派发；真板未验证 ✗）。其它后端未实现 ⇒ 点名。"
+        }
+      ],
+      "methods": [
+        {
+          "name": "read",
+          "params": [],
+          "ret": "ctx",
+          "returnsAny": true,
+          "c": "zl_analog_read({handle})"
+        },
+        {
+          "name": "irq_count",
+          "params": [],
+          "ret": "u32",
+          "doc": "**只读中断计数（peek，task-237）**：返回当前累计的 ADC 完成中断次数，**不清零**（要「返回并清零」用 `irq_count_reset()`）。8051 已实现（需 `irq = true`，否则 E8002）：ADC ISR（002BH）每次转换完成把 32 位隐藏计数 +1（**lazy 插桩**——只有程序里用到 `irq_count()`/`irq_count_reset()` 才分配/维护计数，否则 ISR 字节逐字节不变）；读 4 字节**不是原子快照**（ISR 可能在字节之间插入 ⇒ 可能读到撕裂值；不会丢计数；要强一致用 `irq_count_reset()`，它关 EA）；只支持 `let n = …` / `state.n = …` 两个根位置；其它后端未实现 ⇒ 点名。**真板未验证 ✗**",
+          "c": "zl_adc_irq_count({handle})"
+        },
+        {
+          "name": "irq_count_reset",
+          "params": [],
+          "ret": "u32",
+          "doc": "**取走 ADC 完成中断计数**（task-235）：返回自上次取走以来的中断次数并清零。8051 已实现（需 `irq = true`，否则 E8002）：ADC ISR（向量 002BH）每次转换完成把 32 位隐藏计数 +1（**lazy 插桩**——只有程序里用到本方法才分配/维护计数，否则 ISR 字节逐字节不变），本方法 `CLR EA` → 读 4 字节 → 4 字节清零 → `SETB EA`；只支持 `let n = …` / `state.n = …` 两个根位置；其它后端未实现 ⇒ 点名。**真板未验证 ✗**",
+          "c": "zl_adc_irq_count_reset({handle})"
+        },
+        {
+          "name": "read_mv",
+          "params": [],
+          "ret": "u16",
+          "c": "zl_analog_read_mv({handle})",
+          "doc": "单次转换并换算成**毫伏**（`u16`，整数截断）。8051：用内部 1.19V BGV（ADC 通道 15）先反推 VCC 再换算（±1% 未校准、超出 u16 ⇒ 停机 trap，手册 §19 印刷 p.677/p.697）；**`Adc(irq = true)` 下已可用（task-260）**：初始化先做一次**轮询 BGV 校准**（存隐藏槽 `__zl_adc_bgv`），`read_mv()` 只用 ISR 存的 `__zl_adc_latest` 换算（`mV = raw×1190/bgv`）⇒ 运行期不切通道、不打断 ISR 续转；**`continuous = true` 下也已可用（task-261）**：同一份初始化校准（插在续转首次启动之前），`read_mv()` = 一次续转读数 + 同一换算；**`trigger = Pwm` 下也已可用（task-262）**：校准插在 `AdcInitEpwmt` 之前，`read_mv()` = 等一次 TRGO 触发的转换（不写 START）+ 同一换算；三者都**假定 VCC 运行期不变**（校准只做一次）；C 宿主：按**默认 3.3V/12 位**假值换算（`zl_rt.h` 注释写清不是真实 VCC）；C 真机/AVR/Xtensa：缺 VCC/BGV 校准事实 ⇒ `E8002` 点名（不猜）。"
+        }
+      ],
+      "pending": [],
+      "events": [
+        {
+          "name": "conversion",
+          "poll": "zl_analog_poll_conversion({handle})"
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "family": "Uart",
+      "paths": [
+        "Uart"
+      ],
+      "capabilities": [
+        "write",
+        "rx_ring"
+      ],
+      "config": [
+        {
+          "name": "baud",
+          "type": "u32",
+          "doc": "波特率（模式 1 的**可变波特率**；模式 0/2 是固定波特率、不能写 baud）"
+        },
+        {
+          "name": "mode",
+          "type": "u32",
+          "default": 1,
+          "doc": "UART 工作模式：**1 = 模式 1（8 位 UART、可变波特率，缺省；旧产物逐字节不变）**；**0 = 模式 0（同步移位寄存器：数据从 RxD 出入、TxD 输出同步移位脉冲，帧长 8 位、低位在先；**固定波特率 SYSclk/12**，`UART_M0x6=1` 时 SYSclk/2——本批固定 `UART_M0x6=0`）**；**2 = 模式 2（9 位 UART：1 起始 + 8 数据 + 1 可编程位 + 1 停止，共 11 位；**固定波特率 SYSclk/64**，SMOD=1 时 SYSclk/32——本批固定 SMOD=0）**；3（9 位 + 可变波特率）⇒ E8002 未做 ✗。模式 0/2 **不占用定时器**（固定波特率由系统时钟分频直接得到）⇒ **不能再写 `baud`**，也不能与 `baud_12t`/`baud_timer` 组合（MIR E8002 点名，不静默忽略）；**接收/发送中断可用**（task-255 起放开：ISR 与模式 1 同路径——只读写 `SBUF`、清 `RI`/`TI`，不依赖定时器；模式 0 的 `TI`/`RI` 在「第 8 位结束」置位，§16.3.1 印刷 p.551），`irq_priority` 只在真开了中断时才有意义。本批只做 **8051 UART1** 的模式 0/2（UART2/3/4 只有模式 0/1，未做 ✗）；其它后端未实现 ⇒ 点名。手册页：模式表 §16.3.1 印刷 p.551、模式 0 §16.3.5 p.552-553（UART_M0x6 位表 §16.2 p.550）、模式 2 §16.3.7 p.556、SCON 位表 §16.2 p.550、SMOD=PCON.7 §16.3.3 p.552；**⚠️ §16.8 没有模式 0/2 的官方例程**（16.8.2/16.8.3 标题里的「模式 0/2」指**定时器 1** 的模式）；真板未验证 ✗"
+        },
+        {
+          "name": "data_bits",
+          "type": "u32",
+          "doc": "数据位（7/8/9）"
+        },
+        {
+          "name": "parity",
+          "values": [
+            "None",
+            "Even",
+            "Odd"
+          ],
+          "doc": "校验位"
+        },
+        {
+          "name": "stop",
+          "values": [
+            "One",
+            "Two"
+          ],
+          "doc": "停止位"
+        },
+        {
+          "name": "flow",
+          "values": [
+            "None",
+            "RtsCts"
+          ],
+          "doc": "流控"
+        },
+        {
+          "name": "baud_timer",
+          "type": "u32",
+          "default": 2,
+          "doc": "波特率定时器：**2 = 共享 Timer2（缺省，旧程序产物逐字节不变）**；**3 = UART3 专用 Timer3**（`S3CON=50H`、`T3H/T3L`、`T4T3M` 的 T3R/T3x12）；**4 = UART4 专用 Timer4**（`S4CON=50H`、`T4H/T4L`、T4T3M 的 T4R/T4x12）。`3` 只允许 UART3 实例、`4` 只允许 UART4 实例（其它实例 ⇒ E8002）；非法值/同一实例两种方案 ⇒ E8002。8051 已实现；C/AVR/Xtensa 未实现 ⇒ 点名。公式（手册例 §16.8.6 p.587-590 / §16.8.8 p.595-598，1T）`baud = SYSclk/(4×(65536−reload))`；12T 模式未做"
+        },
+        {
+          "name": "baud_12t",
+          "type": "bool",
+          "default": false,
+          "doc": "**波特率定时器速度：false = 1T（缺省，12 倍速；旧产物逐字节不变）、true = 12T（传统 8051 速度）**。8051 支持 **UART1~4**：UART1 走 Timer1 模式 2 的 12T 行（清 `AUXR.T1x12`=B6；`TH1/TL1 = 256 − 2^SMOD×SYSclk/(12×32×波特率)`，SMOD=1；§16.3.6 印刷 p.555，22 MB 副本 PDF 页 577；重装值四舍五入、误差 >2% ⇒ E8002，与 1T 同口径）；**UART2/3/4** 走 Timer2/T3/T4 的 12T 行（Timer2 清 `AUXR.T2x12`=B2、专用 T3/T4 清 `T4T3M.T3x12/T4x12`=B1/B5；`重装值 = 65536 − SYSclk/(12×4×波特率)`，要求整除；§16.4.3 p.560 / §16.5.3 p.563 / §16.6.3 p.566；位表 §14.2 p.453 / §14.5.1 p.465）。**共享 Timer2 的 UART2/3/4 必须同波特率且同速（1T/12T 混用 ⇒ E8002）**。其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        },
+        {
+          "name": "rx_interrupt",
+          "type": "bool",
+          "default": false,
+          "doc": "UART1 接收中断：**false = 轮询（缺省，旧产物逐字节不变）**；**true = 生成真 ISR**（UART1 中断向量 `0023H`、`IE.ES`(B4)+`IE.EA`(B7) 使能；ISR 读 `SBUF` 进 32 B 环形缓冲、`ANL SCON,#0FEH` 清 RI、`RETI`；主循环 `read()` 从环取字节、不阻塞）。仅 UART1（UART2/3/4 中断未做 ✗）；与 `every`（Timer0）可共存（两中断都使能、各自清标志；优先级/嵌套未做 ✗）。页号：向量表 §12.3 印刷 p.372（UART1=0023H）、`IE=A8H` 的 ES=B4/EA=B7 §12.4.1 印刷 p.377、`SCON` 的 RI=B0/TI=B1 §16.2 p.550、RI 置位/软件清 §16.3.1 p.551 / §16.3.3 p.554、官方 UART1 中断例 §16.8.3 印刷 p.576-577。其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        },
+        {
+          "name": "tx_interrupt",
+          "type": "bool",
+          "default": false,
+          "doc": "UART 发送完成中断：**false = 轮询等 TI（缺省，旧产物逐字节不变）**；**true = 真 ISR 处理发送完成**（与接收**共用同一中断向量**：UART1 0023H / UART2 0043H / UART3 008BH / UART4 0093H，请求位 RI||TI，§12.3 印刷 p.372；TI=SxCON.B1，§16.2 p.550 / §16.4.1 p.559；TI 在停止位开始发送时硬件置 1、必须软件清 0，§16.3.1 p.551；官方发送中断例 §16.8.3 p.576-577（TI 分支）/§16.8.4 p.580-583 等）。发送路径改为**非阻塞 32 B 环形发送队列**：写入先入队，若发送空闲立即把首字节写 `SxBUF`；ISR 清 TI 后从队列取下一字节写 `SxBUF`，队列空则停（置空闲）。队列满时**丢弃新字节、无丢失计数 ✗**（`tx_dropped()` 被用到时计数）。**十进制打印（task-241）**：`console.write(<u8/u16/u32>)` 与轮询模式同一套重复减法算法，把每位 ASCII **入发送队列**（满 ⇒ 丢新字节；空闲 ⇒ 首字节立即启动）；`write(65u8)` 与轮询模式同口径 = 十进制 `65`（原始字节用 `write([65u8])`）。`rx_interrupt` 与 `tx_interrupt` 可同开（一个 ISR 同时处理 RI/TI，先 TI 后 RI）。仅 UART1~4（同 task-206 口径）；其它后端未实现 ⇒ 点名；优先级/嵌套、DMA 未做 ✗；真板未验证 ✗"
+        },
+        {
+          "name": "irq_priority",
+          "type": "u32",
+          "default": 0,
+          "doc": "中断静态优先级 0..=3（0 最低/3 最高；缺省 0 ⇒ 旧产物逐字节不变）。仅作用于该 UART 的接收/发送中断：UART1→IP/IPH 的 **PS/PSH（B4）**、UART2→IP2/IP2H 的 **PS2/PS2H（B0）**、UART3→IP3/IP3H 的 **PS3/PS3H（B0）**、UART4→IP3/IP3H 的 **PS4/PS4H（B1）**（§12.4 印刷 p.375；4 级编码 PXH:PX=0..3）。**只配置静态优先级位，不建模嵌套抢占/排队时序**（Exec8051 无中断派发；真板未验证 ✗）。其它后端未实现 ⇒ 点名；`every`/Timer0 优先级本批未做 ✗。"
+        }
+      ],
+      "methods": [
+        {
+          "name": "write",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_uart_write({handle}, {0}, {0:len})",
+          "accepts": [
+            "in u8[]",
+            "u8",
+            "u16",
+            "u32"
+          ],
+          "doc": "**实参类型集合**（`accepts`）：`str` / `u8[]` / `u8` / `u16` / `u32`。前两者按**原始字节**发送；整数按**十进制 ASCII 文本**发送（无前导零，`0` 发 `\"0\"`；u8/u16/u32 各自按其值域，例如 `console.write(0u8)` 发 1 个字节 `0x30`、`console.write(1000u16)` 发 4 个字节 `\"1000\"`）。无后缀整数字面量按 `accepts` 里第一个整数类型（`u8`）定型 —— 与「整数没有默认类型」的规则不冲突。"
+        },
+        {
+          "name": "write_line",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_uart_write_line({handle}, {0}, {0:len})",
+          "doc": "**实参类型集合**（`accepts`）：同 `write`（`str` / `u8[]` / u8/u16/u32 整数 → 十进制 ASCII）。行结束符规则**不变**：入队，尾部由运行时追加**行结束符 `\\r\\n`**（G1 已收口：以前两档运行时都只 write、不发 CRLF，按规范写的驱动在真机上发不出完整命令行）。",
+          "accepts": [
+            "in u8[]",
+            "u8",
+            "u16",
+            "u32"
+          ]
+        },
+        {
+          "name": "take_line",
+          "params": [
+            "inout u8[]"
+          ],
+          "ret": "u16 | Empty",
+          "returnsAny": true,
+          "c": "zl_uart_take_line({handle}, {0}, {0:len})"
+        },
+        {
+          "name": "take_frame",
+          "params": [
+            "inout u8[]"
+          ],
+          "ret": "u16 | Empty",
+          "returnsAny": true,
+          "c": "zl_uart_take_frame({handle}, {0}, {0:len})"
+        },
+        {
+          "name": "read",
+          "params": [],
+          "ret": "u8 | Empty",
+          "returnsAny": true,
+          "c": "zl_uart_read({handle})"
+        },
+        {
+          "name": "rx_len",
+          "params": [],
+          "ret": "u16",
+          "c": "zl_uart_rx_len({handle})"
+        },
+        {
+          "name": "rx_dropped",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_uart_rx_dropped({handle})",
+          "doc": "**接收方向被丢掉的字节数**（行缓冲/环满、行还没被取走又来字节、没有接收方）。饱和计数（65535 为止），**不静默丢**：应用用它判断“有没有静默丢字节”。不是错误码，读它不清零。**两种模式口径不同（task-239）**：轮询 + 行缓冲 ⇒ 报**行缓冲**丢弃（行满 32 先交付再丢字节，饱和）；`rx_interrupt = true` ⇒ 报**接收环覆盖最旧未读字节**的次数（`u16` 不饱和，65535 后回绕）。**中断模式再叠加行缓冲（`take_line`）时，行满丢弃不进本计数**（本计数仍是环覆盖次数）——如实说明 ✗，要精确区分请只用一种接收方式。"
+        },
+        {
+          "name": "tx_dropped",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_uart_tx_dropped({handle})",
+          "doc": "**发送方向没交出去的字节数**（没有装驱动、发送队列满）。饱和计数、读它不清零。真机档的 `write` 是入队/阻塞直写，队满才会丢；宿主档没有发送队列 ⇒ 恒 0（如实标注，不是“假装支持”）。"
+        },
+        {
+          "name": "flush",
+          "params": [
+            "Duration"
+          ],
+          "ret": "Ok | Timeout",
+          "returnsAny": true,
+          "c": "zl_uart_flush({handle})"
+        },
+        {
+          "name": "clear_errors",
+          "params": [],
+          "ret": "()",
+          "c": "zl_uart_clear_errors({handle})"
+        },
+        {
+          "name": "baud",
+          "params": [
+            "u32"
+          ],
+          "ret": "()",
+          "c": "zl_uart_set_baud({handle}, {0})",
+          "doc": "**运行期改波特率**（UART1，常量实参）：**8051 已实现**——按 `baud_12t` 选公式写 `TH1/TL1`（Timer1 模式 2，SMOD=1）：**1T** `256 − round(SYSclk/(16×f))`、**12T** `256 − round(SYSclk/(192×f))`（手册 §16.3.6 印刷 p.555 的 Timer1 模式 2 两行）。**task-259 修 bug**：修前 12T 程序里 `baud()` 误用 1T 公式（写小 12 倍重装值 ⇒ 实际 ≈ f/12，静默错），本批改按 12T 行；**1T 产物逐字节不变**。重装值不在 1..=255 或误差 >2% ⇒ `E8002`（不静默）；运行期非常量实参未做 ✗（要 u32 除法）；`rx_interrupt`/`tx_interrupt` 模式下仍 `E8002` ✗；其它后端未实现 ⇒ 点名；真板未验证 ✗"
+        }
+      ],
+      "pending": [
+        "rx_errors"
+      ],
+      "events": [
+        {
+          "name": "rx_line",
+          "poll": "zl_uart_poll_rx_line({handle})"
+        },
+        {
+          "name": "rx_full",
+          "poll": "zl_uart_poll_rx_full({handle})"
+        },
+        {
+          "name": "rx_error",
+          "poll": "zl_uart_poll_rx_error({handle})"
+        },
+        {
+          "name": "tx_empty",
+          "poll": "zl_uart_poll_tx_empty({handle})"
+        },
+        {
+          "name": "frame",
+          "poll": "zl_uart_poll_frame({handle})"
+        }
+      ]
+    },
+    {
+      "family": "I2c",
+      "paths": [
+        "I2c",
+        "I2c.Master"
+      ],
+      "capabilities": [
+        "write",
+        "write_read",
+        "read",
+        "probe"
+      ],
+      "config": [
+        {
+          "name": "speed",
+          "values": [
+            "Standard",
+            "Fast"
+          ],
+          "doc": "总线速率：Standard = 100 kHz、Fast = 400 kHz（I²C-bus Specification UM10204 的两个标准档）"
+        },
+        {
+          "name": "addr_bits",
+          "type": "u32",
+          "default": 7,
+          "doc": "从机地址位数：**7 = 标准 7 位（缺省，旧产物逐字节不变）**、**10 = 10 位地址**（主机侧手工两字节地址阶段：`START + 11110xx0 + 低 8 位`；读方向需**重复起始 SR** + `11110xx1`；地址实参用 u16；**STC8H 手册没有 10 位地址寄存器**，协议按 I²C 标准 NXP UM10204 §3.1.2；**多主机/仲裁/SCL 低超时检测本芯片硬件不支持**，见 stdlib.md）；其它值 ⇒ E8002。8051 已实现；C/AVR/Xtensa 未实现 ⇒ 点名"
+        }
+      ],
+      "methods": [
+        {
+          "name": "write",
+          "params": [
+            "u8",
+            "in u8[]"
+          ],
+          "ret": "Ok | Nack | Timeout | ArbitrationLost",
+          "returnsAny": true,
+          "c": "zl_i2c_write({handle}, {0}, {1}, {1:len})",
+          "doc": "写事务：`S <addr7>+W <data…> P`。7 位地址；`Ok` = 每字节都被应答，`Nack` = 器件没应答，`Timeout` / `ArbitrationLost` 都是**具名错误**（不静默） 地址可以是 `u8`（7 位，缺省）或 `u16`（仅 `addr_bits = 10` 时；`config` 见配置表）。",
+          "accepts": [
+            "u8",
+            "u16",
+            "in u8[]"
+          ]
+        },
+        {
+          "name": "write_read",
+          "params": [
+            "u8",
+            "in u8[]",
+            "inout u8[]"
+          ],
+          "ret": "Ok | Nack | Timeout | ArbitrationLost",
+          "returnsAny": true,
+          "c": "zl_i2c_write_read({handle}, {0}, {1}, {1:len}, {2}, {2:len})",
+          "doc": "「写寄存器地址 → **重复起始** → 读回」：`S <addr7>+W <w…> Sr <addr7>+R <r…> P`。器件寄存器读取（AT24C02 一类 EEPROM、传感器寄存器）就靠它 地址可以是 `u8`（7 位，缺省）或 `u16`（仅 `addr_bits = 10` 时；`config` 见配置表）。",
+          "accepts": [
+            "u8",
+            "u16",
+            "in u8[]",
+            "inout u8[]"
+          ]
+        },
+        {
+          "name": "read",
+          "params": [
+            "u8",
+            "inout u8[]"
+          ],
+          "ret": "Ok | Nack | Timeout | ArbitrationLost",
+          "returnsAny": true,
+          "c": "zl_i2c_read({handle}, {0}, {1}, {1:len})",
+          "doc": "读事务：`S <addr7>+R <data…> P` 地址可以是 `u8`（7 位，缺省）或 `u16`（仅 `addr_bits = 10` 时；`config` 见配置表）。",
+          "accepts": [
+            "u8",
+            "u16",
+            "inout u8[]"
+          ]
+        },
+        {
+          "name": "probe",
+          "params": [
+            "u8"
+          ],
+          "ret": "bool",
+          "c": "zl_i2c_probe({handle}, {0})",
+          "doc": "地址探测：发一个 `S <addr7>+W P`，有应答为真（不计入数据字节，但**计入事务数**） 地址可以是 `u8`（7 位，缺省）或 `u16`（仅 `addr_bits = 10` 时；`config` 见配置表）。",
+          "accepts": [
+            "u8",
+            "u16"
+          ]
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "I²C **主机**（语言层主干）。方法集以「能写器件驱动」为准。**实现状态**：语言层 + 宿主档假总线（`FakeI2c`）已实现；真机档的芯片包驱动**未实现**（用到即链接期点名缺符号，不静默）。"
+    },
+    {
+      "family": "Spi",
+      "paths": [
+        "Spi",
+        "Spi.Master"
+      ],
+      "capabilities": [
+        "transfer",
+        "write"
+      ],
+      "config": [
+        {
+          "name": "mode",
+          "type": "u32",
+          "doc": "SPI 模式 0..3（CPOL/CPHA 组合，Motorola 定义：0 = CPOL0/CPHA0、1 = CPOL0/CPHA1、2 = CPOL1/CPHA0、3 = CPOL1/CPHA1）"
+        },
+        {
+          "name": "hz",
+          "type": "u32",
+          "doc": "SCLK 频率（Hz）。**不是 PWM 频率**：`Pwm` 的 `hz` 与这个是两个不同的东西"
+        }
+      ],
+      "methods": [
+        {
+          "name": "transfer",
+          "params": [
+            "in u8[]",
+            "inout u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_spi_transfer({handle}, {0}, {0:len}, {1}, {1:len})",
+          "doc": "全双工：长度取**两个缓冲里较短的那个**；MOSI 逐字节取 `in` 缓冲，MISO 逐字节写进 `inout` 缓冲"
+        },
+        {
+          "name": "write",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_spi_write({handle}, {0}, {0:len})",
+          "doc": "只发不收（MOSI 逐字节；MISO 丢弃）"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "SPI **主机**（语言层主干）。**实现状态**：语言层 + 宿主档假总线（`FakeSpi`）已实现；真机档的芯片包驱动**未实现**（链接期点名缺符号）。`mode` 的取值域 0..3 由声明期配置参数校验；**运行期不检查**（宿主档不模拟时序）。"
+    },
+    {
+      "family": "Wifi",
+      "paths": [
+        "Wifi"
+      ],
+      "capabilities": [
+        "scan",
+        "join",
+        "ip",
+        "rssi",
+        "disconnect",
+        "ap_start",
+        "ap_stop",
+        "ap_ip",
+        "http_serve"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "scan",
+          "params": [
+            "inout u8[]",
+            "inout i16[]",
+            "inout u32[]",
+            "u32"
+          ],
+          "ret": "u32",
+          "c": "zl_wifi_scan({0}, {0:len}, {1}, {1:len}, {2}, {2:len}, {3})",
+          "doc": "阻塞扫描一次，**结果写进调用方的缓冲**：`out_ssids` 每 33 字节一格（32 字节 SSID + NUL，`limit` 之后的部分不动）、`out_rssis` 每格一个 dBm、`out_n[0]` = 本次写入的 AP 数（≤ `limit`；`out_n` 传 `u32[1]`）。返回**具名状态码**（0 = 成功，其余见 spec/stdlib.md §2.6）。SSID 是字节串而 ZL 没有字符串类型 ⇒ 串口上的 `ssid=\"…\" rssi=… ch=…` 由芯片 HAL 打（格式化只能在 C 侧做）。**真板未验证**。"
+        },
+        {
+          "name": "join",
+          "params": [
+            "in u8[]",
+            "in u8[]"
+          ],
+          "ret": "u32",
+          "c": "zl_wifi_join({0}, {0:len}, {1}, {1:len})",
+          "doc": "关联一个 AP 并等 DHCP 拿到地址。凭据来源按优先级：① **构建期注入**（`zl build` 读环境变量 `ZL_WIFI_SSID` / `ZL_WIFI_PASS`，编成 `-DZL_WIFI_SSID=\"…\"` / `-DZL_WIFI_PASS=\"…\"` 传给 C）；② 实参（`ssid` / `pass` 的字节；首个字节为 0 = 空）。**构建期注入存在时实参被忽略** —— 写进源码的凭据不该盖掉环境变量。两者都没有 ⇒ 返回 `ZL_WIFI_ERR_NO_CRED(1)` 并在串口点名「未注入凭据」，**绝不内置默认凭据**。返回具名状态码。"
+        },
+        {
+          "name": "ip",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_wifi_ip()",
+          "doc": "当前 STA 的 IPv4 地址，**主机字节序四字节打包**：`a.b.c.d` = `(a<<24)\\|(b<<16)\\|(c<<8)\\|d`；未拿到地址 ⇒ 0（0 不是合法主机地址，所以可以当「没有」）。"
+        },
+        {
+          "name": "rssi",
+          "params": [],
+          "ret": "i32",
+          "c": "zl_wifi_rssi()",
+          "doc": "已连接 AP 的 RSSI（dBm，负值）；未连接 ⇒ 0（**不编一个数**）。"
+        },
+        {
+          "name": "disconnect",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_wifi_disconnect()",
+          "doc": "断开当前关联。返回**具名状态码**（0 = 已断开）—— 这里没有用 `()`：错误一律具名、不静默。"
+        },
+        {
+          "name": "ap_start",
+          "params": [
+            "in u8[]",
+            "in u8[]"
+          ],
+          "ret": "u32",
+          "c": "zl_wifi_ap_start({0}, {0:len}, {1}, {1:len})",
+          "doc": "**开热点**（`WIFI_MODE_AP`，DHCP 服务器由 esp_netif 的默认 AP 配置提供 ⇒ 热点地址 `192.168.4.1`）。**幂等**：已经在跑就返回 0，不重启射频。凭据来源与 `join` 同一条：① **构建期注入**（`ZL_WIFI_SSID` / `ZL_WIFI_PASS`，注入优先）；② 实参（首个字节 0 = 空）。**密码为空 = 开放热点**（这是明确选择，不是降级失败）；1..7 字节的密码在 WPA2 下非法 ⇒ `ZL_WIFI_ERR_ARG`（**不**截断、**不**补零）。两处都没有 SSID ⇒ `ZL_WIFI_ERR_NO_CRED`。返回具名状态码（芯片包 `drivers.h`）。"
+        },
+        {
+          "name": "ap_stop",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_wifi_ap_stop()",
+          "doc": "关掉热点（0 = 已关）。没起来过 ⇒ `ZL_WIFI_ERR_NOT_INIT`。"
+        },
+        {
+          "name": "ap_ip",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_wifi_ap_ip()",
+          "doc": "热点自己的 IPv4，**四字节打包**（与 `ip()` 同一个口径；默认 `192.168.4.1` = `0xC0A80401`）；没起来 ⇒ 0。"
+        },
+        {
+          "name": "http_serve",
+          "params": [
+            "in u8[]",
+            "u32"
+          ],
+          "ret": "u32",
+          "c": "zl_wifi_http_serve({0}, {0:len}, {1})",
+          "doc": "**阻塞**服务一个 HTTP 客户端：`accept` → 读请求行 → 回一页 HTML → 关连接（`listen(1)`、`Connection: close`）。`page` 是完整 HTML 文档的字节（示例用 `const` 的 `str` 字面量）；页面里**第一个** `%count%`（7 字节）会被替换成第二个实参的十进制 —— 这是页面里唯一的动态内容（ZL 没有字符串类型，拼 HTML 只能在 C 侧做）。路径语义：`GET /` 与 `GET /led` 回页面（`/led` **先切 GPIO4** 再回页面）、`GET /favicon.ico` 回 204、其它回 404、非 GET 回 405。返回**具名状态码**（0 = 服务完一次；`ZL_WIFI_ERR_HTTP` = socket/bind/listen/accept/recv/send 失败；`ZL_WIFI_ERR_PEER` = 客户端在发请求前断开；`ZL_WIFI_ERR_NOT_INIT` = 热点还没起来）—— **不是** HTTP 状态码。"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "WiFi：**STA 的五个入口**（scan/join/ip/rssi/disconnect）+ **AP 热点与一条阻塞式 HTTP 应答**（ap_start/ap_stop/ap_ip/http_serve）。**实现状态**：语言层 + cgen 接线已接；实现落在芯片包的 `wifi.c` —— ESP32-C3 走 `espressif/esp32c3`（STA 五个入口，整条路真板未验证），ESP32-C6 走 `espressif/esp32c6`（AP 已在真板起来：串口打印 `AP started, IP=192.168.4.1` 并阻塞在 accept；手机连热点看网页由用户验收；STA 五个入口与 C3 同一套调用序列、未单独验证）。**没有 WiFi 驱动的芯片包**用到即**编译期 `#error` 点名**（cgen 按 `drivers.h` 有没有 `ZL_WIFI_*` 判），不留到链接期。错误一律**具名状态码**（0 = 成功；AP 相关的 8/9/10 见 `spec/stdlib.md` §2.6）。"
+    },
+    {
+      "family": "Bluetooth",
+      "paths": [
+        "Bluetooth"
+      ],
+      "capabilities": [
+        "ble_advertise",
+        "advertising",
+        "stop"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "ble_advertise",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "u32",
+          "c": "zl_bt_ble_advertise({0}, {0:len})",
+          "doc": "开一条 **BLE 可连接非定向广播**（`ADV_TYPE_IND`，三个信道全开、公共地址），广播数据里带 **Complete Local Name** = 实参的字节（名字上限 26 字节，见芯片包 `drivers.h` 的 `ZL_BT_NAME_MAX`：BLE 广播包 31 字节 − Flags AD 3 − 名字 AD 头 2）。**幂等**：已经在广播就返回 0，不重启射频。空名字 / 超长 ⇒ `ZL_BT_ERR_ARG`（**拒绝而不是截断** —— 截断会让「我设的名字」和「空口上的名字」悄悄不一样）。返回**具名状态码**（0 = 已开始广播）。**手机「蓝牙」列表里出现这个名字**是唯一能证明「真的在发射」的证据；串口那一行只证明「start_advertising 被接受」。"
+        },
+        {
+          "name": "advertising",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_bt_advertising()",
+          "doc": "广播是否开着：1 = 开（`start_advertising` 返回过 0），0 = 没开。**这是状态查询，不是发射证据** —— 空口上真的在发只有手机扫到才算。"
+        },
+        {
+          "name": "stop",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_bt_stop()",
+          "doc": "停广播。返回**具名状态码**（0 = 已停或本来就没开；`ZL_BT_ERR_NOT_INIT` = 控制器还没初始化过）。"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "蓝牙：**BLE 广播（advertising）**这一个面 —— `ble_advertise` / `advertising` / `stop`。**实现状态**：语言层 + cgen 接线已接；实现落在 ESP32-C6 芯片包的 `bt.c`，底座是同一 commit 的三份预编译归档 `libbt.a`（Bluedroid）+ `libble_app.a`（BLE 控制器）+ `libbtbb.a`（BT 基带），出处 / commit / 每份 SHA-256 见该包 `vendor/idf/SOURCE`。**为什么是 Bluedroid 不是 NimBLE**：取证结论（`libbt.a` 里有 `esp_bluedroid_init` / `esp_ble_gap_start_advertising`，**没有** `nimble_port_init` / `ble_gap_adv_start`；sdkconfig 也是 `CONFIG_BT_NIMBLE_ENABLED is not set`）。**真板已验证（2026-10-21）**：串口打印 `[bt] 控制器 + Bluedroid 已就绪（BLE only）` 与 `[bt] BLE advertising as ZL-C6-BLE`；**空口证据**用本机 macOS 的 CoreBluetooth（`CBCentralManager`）扫描取得 —— 板子跑着广播时扫到 `name=ZL-C6-BLE rssi=-52..-66`（`advName=ZL-C6-BLE`，即 Complete Local Name 正确）；把板子**按在复位里**（EN 拉低）再扫，**扫不到**；放开后**又扫到**。三次对照 ⇒ 发射是真的，不是串口自说自话。**没有实现**：GATT 服务/特征值、连接与配对、主动扫描。**没有 BT 驱动的芯片包**用到即**编译期 `#error` 点名**（cgen 按 `drivers.h` 有没有 `ZL_BT_OK` 判），不留到链接期。"
+    },
+    {
+      "family": "Ieee802154",
+      "paths": [
+        "Ieee802154"
+      ],
+      "capabilities": [
+        "tx_broadcast",
+        "channel"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "tx_broadcast",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "u32",
+          "c": "zl_ieee802154_tx_broadcast({0}, {0:len})",
+          "doc": "发一帧 **802.15.4 数据帧**：2006 版、PAN ID 压缩、短地址，目标 = `0xFFFF` **广播**，PAN `0x1234`、源短地址 `0x1234`、信道 15（与 vendor sdkconfig 里 OpenThread 的那组值一致）。实参是 **MAC 载荷**字节（上限 116 字节 = 125 − MHR 9）；**长度/MHR/序号由芯片 HAL 组**，**FCS 由硬件算**。返回**具名状态码**（0 = 已发出并等到 **TX 完成中断**；`ZL_IEEE802154_ERR_TIMEOUT` = 1 s 内中断没来 —— 如实报，不假装发成功）。组帧的逐字节表见芯片包 `ieee802154.c` 文件头。"
+        },
+        {
+          "name": "channel",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_ieee802154_channel()",
+          "doc": "当前 802.15.4 信道（11..26，默认 15）；射频还没开 ⇒ 0（不编一个数）。"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "IEEE 802.15.4：Zigbee 与 Thread 共同的**无线电底座**（PHY + MAC 最底层）。**实现状态**：语言层 + cgen 接线已接；实现落在 ESP32-C6 芯片包的 `ieee802154.c`，底座是同一 commit 的两份预编译归档 `libieee802154.a` + `libbtbb.a`（`esp_ieee802154_enable()` 要 `bt_bb_set_zb_tx_on_delay`，后者只在 `ld/libbtbb.a` 里）。**这不是协议栈**：网络形成/路由/CSL/安全都在上层（Zigbee / OpenThread），本层只保证「一帧能发出去、TX 完成中断会来」。**本机只有一块 C6** ⇒ 没有接收端，且同芯片**不支持** 802.15.4 自发自收（收发共用一条射频链，没有 loopback）⇒ 验证停在「发送成功」。**没有 802.15.4 驱动的芯片包**用到即**编译期 `#error` 点名**（cgen 按 `drivers.h` 有没有 `ZL_IEEE802154_OK` 判）。"
+    },
+    {
+      "family": "Zigbee",
+      "paths": [
+        "Zigbee"
+      ],
+      "capabilities": [
+        "start_coordinator",
+        "role",
+        "pan_id",
+        "channel"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "start_coordinator",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_zigbee_start_coordinator()",
+          "doc": "**起来当协调器（ZC）**：初始化 ZBOSS → 注册端点（Basic + Identify）→ 起栈 → 发 BDB 建网请求。**幂等**（已经在跑就返回 0，不重启射频）。**立刻返回**：协议栈的心跳在自己的 FreeRTOS 任务里跑，本调用只等「栈起来了」这个有界标志（3 s）。返回**具名状态码**（0 = `ZL_ZIGBEE_OK`；`ZL_ZIGBEE_ERR_INIT` / `ERR_START` / `ERR_TIMEOUT` 见芯片包 `drivers.h`）。**注意**：返回 0 只说明**栈起来了**；「网形成了没有」看 `role()` / `pan_id()`（BDB 的 network formation 是异步的）。"
+        },
+        {
+          "name": "role",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_zigbee_role()",
+          "doc": "当前 Zigbee 角色，**具名码**（芯片包 `drivers.h` 的 `ZL_ZIGBEE_ROLE_*`）：`0` = 没起栈、`1` = 协调器、`2` = 路由器、`3` = 终端设备、`4` = 其它/无。**0 不是协调器** —— 这样「没开始」与「已经从协调器起来」不会被同一个 0 混淆（ESP 自己的 `esp_zb_nwk_device_type_t` 里 0 就是 COORDINATOR，映射在芯片包里做）。"
+        },
+        {
+          "name": "pan_id",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_zigbee_pan_id()",
+          "doc": "形成网络后的 **PAN ID**（16 位）；还没形成 ⇒ 0（0 不是合法 PAN ID，所以能当「还没有网」）。值来自 `ESP_ZB_BDB_SIGNAL_FORMATION` 信号里对 `esp_zb_get_pan_id()` 的读取，**不是我们编的常数**。"
+        },
+        {
+          "name": "channel",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_zigbee_channel()",
+          "doc": "形成网络后的**信道**（11..26）；还没形成 ⇒ 0。建网时给了 11..26 全开的信道掩码（`ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK`）⇒ 这个值是 BDB 能量扫描挑出来的，不是写死的。"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "Zigbee：**协调器（ZC）自建网络**这一个面 —— `start_coordinator` / `role` / `pan_id` / `channel`。**实现状态**：语言层 + cgen 接线已接；实现落在 ESP32-C6 芯片包的 `zigbee.c`，底座是同一 commit 的三份预编译归档 `libesp_zb_api_zczr.a`（`esp_zb_*` API）+ `libzboss_stack.zczr.a`（ZBOSS 协议栈）+ `libzboss_port.a`（ESP 平台移植层），出处 / commit / 每份 SHA-256 见该包 `vendor/idf/SOURCE.md` §2.3。**这是协议栈，不是无线电底座**：802.15.4（`Ieee802154`）只管一帧发得出去，Zigbee 管网络形成/路由/安全，两者是两层、两个外设族、两个 cgen 开关。**真板状态（2026-10-21，已通过）**：串口打出 `[zb] role=coordinator pan=0x10dc channel=25 short=0x0000`（擦净 `zb_storage` 后真新建；不擦时沿用同一个 PAN —— 更早一次新建是 `0x7ead`，说明 NVRAM 里的网络参数确实被读回），三个值都是 `esp_zb_get_pan_id()` / `esp_zb_get_current_channel()` / `esp_zb_get_short_address()` **从协议栈读回来**的（`short=0x0000` 是规范里协调器的固定短地址）⇒ BDB network formation 完成，单板自成一网。路上修掉四个真问题：① ZBOSS 断言 `eventfd > 0`（我们的 VFS 表是空的）⇒ 先占住 fd 0；② `libnewlib.a` 的 `__assert_func` 走 `fprintf(stderr, …)` 而本构建没有 stderr 的 VFS ⇒ 自己实现断言钩子；③ rust-lld 的 `--gc-sections` 把只被 section symbol 引用的 `zb_storage` 只读段丢掉并把符号解析错 ⇒ 链接脚本 KEEP 住那一段；④ **分区表缺 `zb_fct`**：`zb_osif_nvram_init()` 做两次查找（`zb_storage` 与出厂配置区 `zb_fct`），两次失败**共用一个断言块** ⇒ 返回地址相同、上一轮误判成 `zb_storage`；芯片包 `chip.toml` 补了 `zb_fct`（data/0x81，0x1E0000/0x10000）之后 `esp_zb_init()` 直接返回。另外 `zigbee.c` 的 `esp_vfs_read/write` 按归档里的真实 ABI 改成了 `(int *errno_slot, int fd, …)` + `__errno()`（与 `thread.c` 同一个形态；3 实参版本会把 errno 写到地址 0x1）。原始串口与反汇编证据见 `examples/zigbee-c6/README.md` §4。**没有实现**：ZCL 业务面（只有 Basic + Identify 两个必选簇）、终端设备/路由器角色的入网、组网对端（本机只有一块 C6 ⇒ 没有第二个节点加入过）。**没有 Zigbee HAL 的芯片包**用到即**编译期 `#error` 点名**（cgen 按 `drivers.h` 有没有 `ZL_ZIGBEE_OK` 判），不留到链接期。"
+    },
+    {
+      "family": "Thread",
+      "paths": [
+        "Thread"
+      ],
+      "capabilities": [
+        "start",
+        "role",
+        "rloc",
+        "channel"
+      ],
+      "config": [],
+      "methods": [
+        {
+          "name": "start",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_thread_start()",
+          "doc": "**起一个 Thread 网络并当 leader**：NVS → eventfd 的 VFS → `esp_openthread_init`（片内 802.15.4 射频 + 不接主机）→ `esp_openthread_auto_start`（数据集由协议栈自己生成：随机 PAN ID / 信道 / master key）→ 起一个 FreeRTOS 任务跑 `esp_openthread_launch_mainloop`。**幂等**（已经在跑就返回 0）。**立刻返回**：`esp_openthread_launch_mainloop()` 是「进去不回来」的那个，本调用只等「栈已起」这个有界标志（5 s）。返回**具名状态码**（0 = `ZL_THREAD_OK`；`ZL_THREAD_ERR_INIT` / `ERR_START` / `ERR_TIMEOUT` 见芯片包 `drivers.h`）。**返回 0 只说明栈起来了**：选主是异步的，「是不是 leader」看 `role()`。"
+        },
+        {
+          "name": "role",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_thread_role()",
+          "doc": "当前 Thread 角色，**具名码**（芯片包 `drivers.h` 的 `ZL_THREAD_ROLE_*`）：`0` = 没起来、`1` = detached、`2` = child、`3` = router、`4` = **leader**。值来自 `otThreadGetDeviceRole()`（在 OpenThread 的 API 锁里读）。**0 不是 leader** —— 「没起来」与「起来并且当上 leader」不会被同一个 0 混起来。单节点（没有第二个节点）最终会自己当选 leader：那是 Thread 规范里「唯一的 FTD 自成一个分区」的行为，不需要对端。"
+        },
+        {
+          "name": "rloc",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_thread_rloc()",
+          "doc": "本机的 **RLOC16**（16 位，`otThreadGetRloc16()`）；栈没起 ⇒ 0。**注意**：0 也可能是一个合法的 RLOC16（leader 的 router id 可以是 0）⇒ 判断「入网没有」看 `role()`，不要把这个 0 当「没有」。"
+        },
+        {
+          "name": "channel",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_thread_channel()",
+          "doc": "当前 802.15.4 信道（11..26，`otLinkGetChannel()`）；栈没起 ⇒ 0（0 不是合法信道，可以当「没有」）。这个值是 `esp_openthread_auto_start(NULL)` 让协议栈生成的网络实际用的那个，不是写死的常数。"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "doc": "Thread（OpenThread）：**单节点自成一个 Thread 网络并当 leader** 这一个面 —— `start` / `role` / `rloc` / `channel`。**实现状态**：语言层 + cgen 接线已接；实现落在 ESP32-C6 芯片包的 `thread.c`，底座是 `libopenthread.a`（7342364 B，`8b97b414…`：OpenThread 协议栈本体 **＋ ESP port 层** —— `esp_openthread_init` / `esp_openthread_launch_mainloop` / `esp_openthread_platform_init` 与 91 个 `otPlat*` 都在里面，逐份 `llvm-nm` 核过）+ `libieee802154.a` + `libbtbb.a`（802.15.4 射频底座），出处 / commit / 每份 SHA-256 见该包 `vendor/idf/SOURCE.md` §2.3。**这是协议栈，不是无线电底座**：802.15.4（`Ieee802154`）只管一帧发得出去，Thread 管 MLE 选主/Routing/安全 —— 而且它与 `Zigbee` 是**两条并列的协议栈**（OpenThread vs ZBOSS），各有各的 cgen 开关。**ABI**：`esp_openthread_platform_config_t` 的布局用归档反查核过（`memcpy(…, 0xd0)` = 208 字节、偏移 `0x0`/`0x70`/`0xc8` 与本包头文件算出来的逐个相等，取证方法见 `vendor/idf/SOURCE.md` §2.3 ④）—— 那几个头来自 esp-idf v5.1.4 tag，与归档的 ref 差 674 提交，这一点**必须**逐条核而不是「看着像」。**真板状态（2026-10-21，通过）**：串口原文 `[ot] role=detached rloc=0xfffe channel=15` → `[ot] role=leader rloc=0x7000 channel=15`（连续 16 行稳定，2 s 一行）；路上修掉两个真实崩溃：① `esp_vfs_write/read/close` 在本构建的 `libvfs.a` 里是 newlib retarget 形态（第一个实参是 errno 槽指针）⇒ 3 实参调用把 errno 写到地址 0x1（Store fault）；② 本仓库的 printf 引擎不支持 `*` 精度，而 OpenThread 的日志前缀是「%.*s%s: 」⇒ 精度被当成字符串指针（Load fault @0xE）；两处都按归档/反查证据修好，细节见 `examples/thread-c6/README.md` §4.1/§4.2。**验证边界**：本机只有一块 C6 ⇒ 验的是「单节点自己当选 leader」（Thread 规范行为，不需要对端）；**没有验**的是组网互连（第二个节点加入、路由转发、SRP/DNS、与 Border Router 的边界），也没有 ZL 侧的 Thread CLI（`CONFIG_OPENTHREAD_CLI` 那套要 `linenoise` / `esp_console`，本包没有 vendor）。**没有 Thread HAL 的芯片包**用到即**编译期 `#error` 点名**（cgen 按 `drivers.h` 有没有 `ZL_THREAD_OK` 判），不留到链接期。"
+    },
+    {
+      "family": "Net",
+      "paths": [
+        "Net"
+      ],
+      "capabilities": [
+        "ping",
+        "tcp",
+        "dns"
+      ],
+      "config": [],
+      "methods": [],
+      "pending": [
+        "ping",
+        "tcp_connect",
+        "tcp_send",
+        "tcp_recv",
+        "tcp_close",
+        "dns_resolve"
+      ],
+      "pendingNotes": {
+        "ping": "本构建没有接 lwIP 的 ICMP 回环路径（raw socket 的许可与回调接线都没做）",
+        "tcp_connect": "lwIP 的 socket 层没有接线（`socket()` / `connect()` 与 netif 的绑定没做）",
+        "tcp_send": "lwIP 的 socket 层没有接线（`send()` 没做）",
+        "tcp_recv": "lwIP 的 socket 层没有接线（`recv()` 没做）",
+        "tcp_close": "lwIP 的 socket 层没有接线（`close()` 没做）",
+        "dns_resolve": "lwIP 的 DNS 客户端没有接线（`netconn_gethostbyname()` / 回调没做）"
+      },
+      "events": [],
+      "doc": "IPv4 网络（语言层**已声明、未实现**）。签名见 spec/stdlib.md §2.6：`ping(ip, timeout_ms) -> u32` / `tcp_connect(ip, port) -> u32` / `tcp_send(in buf) -> u32` / `tcp_recv(inout out) -> u32` / `tcp_close() -> u32` / `dns_resolve(in host, inout out_ip) -> u32`。**为什么全进 `pending`**：ESP32-C3 的 lwIP 在 `vendor/idf/` 里，但 socket/DNS 的接线这一轮没做 —— 与其编一个「看起来能用」的实现，不如用时报 `E2001` 并说明缺什么（`pendingNotes`，逐方法点名）。`ip` 参数一律是 `Wifi.ip()` 那种**主机字节序**的 u32。"
+    },
+    {
+      "family": "Dbg",
+      "paths": [
+        "Dbg"
+      ],
+      "capabilities": [],
+      "config": [],
+      "methods": [
+        {
+          "name": "println",
+          "params": [],
+          "ret": "()",
+          "variadic": "any",
+          "c": "zl_dbg_str({handle}, s); zl_dbg_u64({handle}, v); zl_dbg_end({handle})",
+          "doc": "多参数拼接，**无格式串**：实参可以是字符串字面量（原样打印）、bool（`true`/`false`）或任意宽度整数（按各自宽度转十进制）。一行以 `\\r\\n` 结束。实参的类型与宽度**在编译期定死**，运行期不解析任何格式串 ⇒ 无格式串漏洞。**发射由 cgen 专门完成**（`Stmt::Dbg` → 逐个实参调 `zl_dbg_str` / `zl_dbg_u64` / `zl_dbg_i64` / `zl_dbg_bool`，最后 `zl_dbg_end` 刷行）；模板只登记用到的运行时入口"
+        },
+        {
+          "name": "print_hex",
+          "params": [],
+          "ret": "()",
+          "variadic": "hex",
+          "c": "zl_dbg_hex({handle}, v, digits); zl_dbg_end({handle})",
+          "doc": "十六进制形式：实参必须**成对**（标签字符串 + 整数值，至少一对），按该整数类型的**宽度**定长输出（u8 → 2 位、u16 → 4 位、u32 → 8 位、u64 → 16 位，带 `0x` 前缀；带符号量按位模式打印）。行结束符同 `println`"
+        },
+        {
+          "name": "dropped",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_dbg_dropped({handle})",
+          "doc": "**被丢弃的输出计数**：写路径是**有界超时**（最多等有限轮），没有任何接收方时到点丢**整行**并计数，**绝不阻塞主循环**；行缓冲溢出（超过一行的上限）同样按整行丢弃 + 计数处理（不许静默截断）"
+        }
+      ],
+      "pending": [],
+      "events": [],
+      "note": "调试打印（R13，**已实现**）：**多参数拼接、无格式串**；**debug 档才有**（release 档在降级阶段整段剔除 ⇒ 零体积零开销）；**必须显式绑定串口**（`periph dbg: Dbg on <串口>`，不隐式猜）；**绝不阻塞**（有界超时 + 丢弃计数，见 `dbg_dropped`）。发射走 `zl_dbg_*`（`Stmt::Dbg`）；自研后端（`--backend zl`）没有运行时/串口 ⇒ 用它时**点名报错**（如实登记，不静默）"
+    },
+    {
+      "family": "Can",
+      "paths": [
+        "Can"
+      ],
+      "pins": 2,
+      "capabilities": [
+        "can_tx",
+        "can_rx"
+      ],
+      "config": [
+        {
+          "name": "bitrate",
+          "type": "u32",
+          "doc": "CAN 总线速率（bit/s），经典 CAN 常用 125k/250k/500k/1M。**声明事实**：本轮无 C 端驱动，宿主档只用 FakeCan；真机档声明即 E8002（见 spec/stdlib.md §2.3）"
+        }
+      ],
+      "methods": [
+        {
+          "name": "send",
+          "params": [
+            "u32",
+            "bool",
+            "bool",
+            "in u8[]"
+          ],
+          "ret": "Ok | MailboxFull | BusError",
+          "returnsAny": true,
+          "c": "zl_can_send({handle}, {0}, {1}, {2}, {3}, {3:len})",
+          "doc": "发一帧：`id`（11/29 位由 ext 选）、`ext`、`rtr`、数据字节。`Ok`=已进发送邮箱；`MailboxFull`=邮箱满（不阻塞）；`BusError`=总线错误/ACK 缺失（**具名错误，不静默重试**）。数组实参与 `Uart.write([..])` 同形"
+        },
+        {
+          "name": "recv_ready",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_can_recv_ready({handle})",
+          "doc": "接收 FIFO 里有没有**完整帧**（先 ready 再取，避免半帧/阻塞）"
+        },
+        {
+          "name": "recv_into",
+          "params": [
+            "inout u8[]"
+          ],
+          "ret": "u8",
+          "c": "zl_can_recv_into({handle}, {0}, {0:len})",
+          "doc": "取一帧的数据字节到缓冲，返回 **dlc**（0 = 没有帧；调用前应查 `recv_ready()`）。id/ext/rtr 用下面的读取器取"
+        },
+        {
+          "name": "rx_id",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_can_rx_id({handle})",
+          "doc": "最近取出的帧 id"
+        },
+        {
+          "name": "rx_dlc",
+          "params": [],
+          "ret": "u8",
+          "c": "zl_can_rx_dlc({handle})",
+          "doc": "最近取出的帧 dlc（0..=8）"
+        },
+        {
+          "name": "rx_flags",
+          "params": [],
+          "ret": "u8",
+          "c": "zl_can_rx_flags({handle})",
+          "doc": "最近取出的帧标志：bit0=ext、bit1=rtr"
+        },
+        {
+          "name": "recv",
+          "params": [],
+          "ret": "CanFrame | Empty",
+          "returnsAny": true,
+          "c": "zl_can_recv({handle})",
+          "doc": "取一帧：`Ok(CanFrame)`（FIFO 有帧）或 `Empty`（无帧，不阻塞）。`CanFrame` 是**内置记录**（`id/ext/rtr/len/data[8]`），由运行时构造、应用侧只读。**与 `recv_into/rx_*` 共用同一个接收 FIFO、混用会互相消费**（不会静默重复交付）"
+        },
+        {
+          "name": "last_error",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_can_last_error({handle})",
+          "doc": "**错误码快照**（新增 spec 定义，task-176）：返回**最近一次报错的位掩码**，0 = 无错；bit0 = 位错误（bit error）、bit1 = 格式错误（form error）、bit2 = ACK 错误（acknowledgement error）、bit3 = 总线关闭（bus-off）。位定义是**语言层稳定语义**，不是芯片寄存器位；宿主档由 FakeCan 注入（`inject_error(bits)` / `inject_busoff()`），与 `Can.error` 事件共用同一个快照（事件触发时 `last_error()` 可读到同一份）；**真机档**：C 端无芯片 CAN 驱动 ⇒ `Can` 声明级 `E8002` 点名（未做 ✗，真板未验证 ✗）"
+        }
+      ],
+      "pending": [
+        "set_filter",
+        "bitrate"
+      ],
+      "pendingNotes": {
+        "set_filter": "滤波器组要编译期分配（docs/05 §2.3），属芯片驱动任务",
+        "bitrate": "运行期改速率要重算 BTR/预分频；本轮 `bitrate` 只是声明事实（无 C 驱动）"
+      },
+      "events": [
+        {
+          "name": "frame",
+          "poll": "zl_can_poll_frame({handle})"
+        },
+        {
+          "name": "error",
+          "poll": "zl_can_poll_error({handle})"
+        }
+      ],
+      "doc": "经典 CAN 2.0A/B（方案 B 标量 API）：发送/接收/读取器都用标量或定长数组，**不引入 `Frame` 记录**（见 spec/stdlib.md §2.3）。宿主档用 `bind bus = FakeCan()`；**真机档 C 端无驱动 ⇒ 声明即 E8002 点名**。 事件（宿主档 FakeCan 可注入；真机档 Can 声明级 E8002）：`on bus.frame`（rx FIFO 有未处理帧，电平语义：处理器应消费，否则每 tick 重复触发）、`on bus.error`（发送遇 BusError 后**边沿**触发一次，轮询读到即清）。"
+    },
+    {
+      "family": "FakeCan",
+      "paths": [
+        "FakeCan"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "sent",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_can_sent({handle})",
+          "doc": "已发送帧数（含失败帧）"
+        },
+        {
+          "name": "sent_id",
+          "params": [
+            "u32"
+          ],
+          "ret": "u32",
+          "c": "zl_fake_can_sent_id({handle}, {0})",
+          "doc": "第 i 帧（0 起）的 id；越界**点名停机**"
+        },
+        {
+          "name": "sent_dlc",
+          "params": [
+            "u32"
+          ],
+          "ret": "u8",
+          "c": "zl_fake_can_sent_dlc({handle}, {0})",
+          "doc": "第 i 帧的 dlc"
+        },
+        {
+          "name": "sent_byte",
+          "params": [
+            "u32",
+            "u32"
+          ],
+          "ret": "u8",
+          "c": "zl_fake_can_sent_byte({handle}, {0}, {1})",
+          "doc": "第 i 帧的第 j 个数据字节；越界点名停机"
+        },
+        {
+          "name": "bus_errors",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_can_bus_errors({handle})",
+          "doc": "被注入的总线错误次数（`error_after` 触发）"
+        },
+        {
+          "name": "inject_error",
+          "params": [
+            "u32"
+          ],
+          "ret": "()",
+          "c": "zl_fake_can_set_error_bits({handle}, {0})",
+          "doc": "**注入错误码快照**（FakeCan，task-176）：把 `Can.last_error()` 的快照**替换**为 `bits & 0xF`（0 = 清掉、恢复无错；bit0 位错误 / bit1 格式错误 / bit2 ACK 错误 / bit3 bus-off）。宿主假模型专用；真机档无 FakeCan（`Can` 声明级 E8002）"
+        },
+        {
+          "name": "inject_busoff",
+          "params": [],
+          "ret": "()",
+          "c": "zl_fake_can_inject_busoff({handle})",
+          "doc": "**注入 bus-off**（FakeCan，task-176）：把错误码快照置为 bit3（`0x8`，其余位清零），模拟控制器进入总线关闭；再次 `inject_error(0u32)` 可清回无错。宿主假模型专用；真板未验证 ✗"
+        },
+        {
+          "name": "rx_script",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_can_feed({handle}, {0}, {0:len})",
+          "doc": "追加接收脚本（扁平帧编码：每帧 `id_b3 id_b2 id_b1 id_b0 flags dlc data[dlc]`）"
+        },
+        {
+          "name": "error_after",
+          "params": [
+            "u32"
+          ],
+          "ret": "()",
+          "c": "zl_fake_can_error_after({handle}, {0})",
+          "doc": "第 n 次发送后注入 BusError（0 = 立即；只影响发送返回，不静默丢失）"
+        }
+      ],
+      "doc": "测试替身：**假 CAN 总线**（bind 用，宿主档）。也链复用 `Can` 的方法；查询/注入见 methods。"
+    },
+    {
+      "family": "FakeGpio",
+      "paths": [
+        "FakeGpio"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "writes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_gpio_writes({handle})"
+        },
+        {
+          "name": "transitions",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_gpio_transitions({handle})"
+        },
+        {
+          "name": "last",
+          "params": [],
+          "ret": "bool",
+          "c": "zl_fake_gpio_last({handle})"
+        },
+        {
+          "name": "onewire",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_onewire({handle}, {0}, {0:len})"
+        },
+        {
+          "name": "onewire_presence",
+          "params": [
+            "u16",
+            "u16"
+          ],
+          "ret": "()",
+          "c": "zl_fake_onewire_presence({handle}, {0}, {1})"
+        },
+        {
+          "name": "onewire_wave",
+          "params": [
+            "in u16[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_onewire_wave({handle}, {0}, {0:len})"
+        }
+      ],
+      "doc": "测试替身：GPIO（bind 用，仅在 test 块、仅宿主档）。同时拥有被替换能力的方法（见 also 链）。`onewire([0u8, 1u8, …])` 把这条线变成**假 1-Wire 从机**：每次在时隙里读位就按脚本回放下一位（0/1），`onewire_presence(high_us, low_us)` 设定存在脉冲（复位后 `high_us` 拉低、持续 `low_us`；不设 = 总线上没器件）。`onewire_wave(durs_us)` 回放一条**完整电平波形**：从高电平开始逐段交替，`durs_us[i]` 是第 i 段的微秒数（每段 >0、≤160 段）；主机把线拉低 ≥1000µs 后释放 = 脚本从头开始（DHT11/22 一帧就是这样逐位给脉宽的：高 20、低 80、高 80、低 50、高 26/70…）。时间基是假微秒时钟（`busy_wait_us` 与 `fake_clock_advance_us`），所以位时序与**脉宽解码**都可以逐微秒断言。"
+    },
+    {
+      "family": "FakeAnalog",
+      "paths": [
+        "FakeAnalog"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "reads",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_analog_reads({handle})"
+        }
+      ],
+      "doc": "测试替身：模拟输入（bind 用）。按注入序列给读数，走完停在最后一个值。"
+    },
+    {
+      "family": "FakeUart",
+      "paths": [
+        "FakeUart"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "bytes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_uart_bytes({handle})"
+        },
+        {
+          "name": "frames",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_uart_frames({handle})"
+        },
+        {
+          "name": "lines",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_uart_lines({handle})"
+        },
+        {
+          "name": "flushes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_uart_flushes({handle})"
+        },
+        {
+          "name": "served",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_uart_served({handle})"
+        },
+        {
+          "name": "feed",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_uart_feed({handle}, {0}, {0:len})"
+        }
+      ],
+      "doc": "测试替身：串口（bind 用）。`FakeUart(rx = [79u8, 75u8])` 或 `rx = <字符串字面量 / str 常量>` 装一条脚本化接收流（宿主档按它喂 `read`/`take_line`/`rx_len`），`feed(...)` 之后再追加（模拟分片/晚到的字节），`served()` 报告已交付给程序的接收字节数；`bytes()`/`frames()`/`lines()`/`flushes()` 查发送与取行计数；同时拥有被替换能力的方法（见 also 链）。"
+    },
+    {
+      "family": "FakeI2c",
+      "paths": [
+        "FakeI2c"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "transactions",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_i2c_transactions({handle})"
+        },
+        {
+          "name": "bytes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_i2c_bytes({handle})"
+        },
+        {
+          "name": "served",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_i2c_served({handle})"
+        },
+        {
+          "name": "feed",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_i2c_feed({handle}, {0}, {0:len})"
+        },
+        {
+          "name": "nak",
+          "params": [
+            "u8"
+          ],
+          "ret": "()",
+          "c": "zl_fake_i2c_nak({handle}, {0})"
+        }
+      ],
+      "doc": "测试替身：**假 I²C 总线**（bind 用）。`FakeI2c(rx = [0x42u8])` 装一条脚本化**应答流**（读事务按它逐字节交付；取完 → 事务返 `Timeout`，不静默补 0）；`nak(addr)` 把某个 7 位地址标成**永不应答**（此后该地址的事务返 `Nack`）；`feed(...)` 追加应答流。每个事务都**逐字节记录并打印**（`zl: i2c[h] txn=N [S 0x50+W 0x10 0xA5 P] -> Ok`），因此「起始 / 地址+W / 数据 / 停止」可以在宿主档逐字节对账；查询 `transactions()`/`bytes()`（写出去的数据字节）/`served()`（交给程序的读字节）；同时拥有被替换能力的方法（见 also 链）。"
+    },
+    {
+      "family": "FakeSpi",
+      "paths": [
+        "FakeSpi"
+      ],
+      "capabilities": [],
+      "config": [],
+      "pending": [],
+      "events": [],
+      "methods": [
+        {
+          "name": "transactions",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_spi_transactions({handle})"
+        },
+        {
+          "name": "mosi_bytes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_spi_mosi_bytes({handle})"
+        },
+        {
+          "name": "miso_bytes",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_spi_miso_bytes({handle})"
+        },
+        {
+          "name": "short",
+          "params": [],
+          "ret": "u32",
+          "c": "zl_fake_spi_short({handle})"
+        },
+        {
+          "name": "feed",
+          "params": [
+            "in u8[]"
+          ],
+          "ret": "()",
+          "c": "zl_fake_spi_feed({handle}, {0}, {0:len})"
+        }
+      ],
+      "doc": "测试替身：**假 SPI 主机**（bind 用）。`FakeSpi(miso = [0x3Cu8])` 装一条脚本化 MISO 流（`transfer` 按它回放）；`feed(...)` 追加。MOSI 逐字节记录并打印（`zl: spi[h] txn=N [S mosi 0xA5 0x01 | miso 0x3C 0x00] -> Ok`）⇒「发了什么、收到什么」都能逐字节对账。MISO 脚本不够时剩余字节填 `0x00` 并计入 `short()`（**可断言、不静默**）；查询 `transactions()`/`mosi_bytes()`/`miso_bytes()`/`short()`；同时拥有被替换能力的方法（见 also 链）。"
+    }
+  ],
+  "builtins": [
+    {
+      "name": "barrier",
+      "params": [],
+      "ret": "()"
+    },
+    {
+      "name": "now",
+      "params": [],
+      "ret": "u32"
+    },
+    {
+      "name": "us_now",
+      "params": [],
+      "ret": "u32",
+      "note": "单调微秒计数（**已实现**，2026-10-18）：宿主档读**假微秒时钟**（与 `busy_wait_us` 同一个，`fake_clock_us()` 就是它的直读、`fake_clock_advance_us(n)` 能推进）⇒ 测试可确定性驱动；真机档由芯片包提供 `zl_chip_us_now()`（STM32F1 = 读 DWT 的 `CYCCNT` 换算成 µs，与 `zl_delay_us` 同一个计数器），没有该实现的芯片包在 **C 编译期 `#error` 点名**。回绕按 **32 位无符号**语义（72MHz 下 DWT 每 59.6 秒回绕一次），所以差值一律用 `us_since(t)`，不要自己相减（debug 档的 `-` 有溢出检查）。",
+      "implemented": true
+    },
+    {
+      "name": "us_since",
+      "params": [
+        "u32"
+      ],
+      "ret": "u32",
+      "note": "**回绕安全**的微秒差 = `us_now() - t`（按 32 位无符号回绕，`zl_rt.h` 的 `static inline`，两档同一份实现）⇒ 起点在 0 附近、终点已跨过 2^32 也算得对。",
+      "implemented": true
+    },
+    {
+      "name": "busy_wait_us",
+      "params": [
+        "u32"
+      ],
+      "ret": "()",
+      "note": "阻塞式微秒等待（**已实现**，2026-10-18）：宿主档**不真的 sleep** —— 写进可注入的假微秒时钟（累计值与**每次调用的序列**都能查，见 §1.2 的 `fake_*`）；真机档由芯片包提供 `zl_delay_us(u32)`（STM32F1 走 DWT 周期计数器），没有该实现的芯片包在 **C 编译期 `#error` 点名**。`n = 0` 立即返回；大于芯片分块上界的值由芯片实现分块（每块 ≤1ms，避免 `us × 周期/微秒` 溢出 u32）。",
+      "implemented": true
+    },
+    {
+      "name": "fake_clock_us",
+      "params": [],
+      "ret": "u32",
+      "category": "host-test",
+      "note": "假微秒时钟的**当前值**（宿主档、仅 `test` 块）：`busy_wait_us` 的累计 + `fake_clock_advance_us` 推进的量。真机档没有它（`test` 块不进固件）。",
+      "implemented": true
+    },
+    {
+      "name": "fake_waited_us",
+      "params": [],
+      "ret": "u32",
+      "category": "host-test",
+      "note": "**累计等待微秒数**（宿主档、仅 `test` 块）：所有 `busy_wait_us(n)` 之和（不含推进）。",
+      "implemented": true
+    },
+    {
+      "name": "fake_wait_us",
+      "params": [
+        "u32"
+      ],
+      "ret": "u32",
+      "category": "host-test",
+      "note": "第 `i` 次 `busy_wait_us` 的值（0 起；宿主档、仅 `test` 块）。越界 ⇒ **点名停机**（「假时钟只记录了 N 次等待」），不返回 0 糊过去。",
+      "implemented": true
+    },
+    {
+      "name": "fake_clock_advance_us",
+      "params": [
+        "u32"
+      ],
+      "ret": "()",
+      "category": "host-test",
+      "note": "把假微秒时钟**往前推** `n` 微秒（宿主档、仅 `test` 块）：模拟「时间流逝」而不发生等待（用来测超时窗口这类逻辑）。",
+      "implemented": true
+    },
+    {
+      "name": "fake_clock_reset",
+      "params": [],
+      "ret": "()",
+      "category": "host-test",
+      "note": "清零假微秒时钟（累计值、序列与当前值一起清）。每个 `test` 块开头调一次，断言就与执行顺序无关。",
+      "implemented": true
+    },
+    {
+      "name": "step",
+      "params": [
+        "Duration"
+      ],
+      "ret": "()"
+    },
+    {
+      "name": "min",
+      "params": [
+        "ctx",
+        "ctx"
+      ],
+      "ret": "ctx"
+    },
+    {
+      "name": "max",
+      "params": [
+        "ctx",
+        "ctx"
+      ],
+      "ret": "ctx"
+    },
+    {
+      "name": "clamp",
+      "params": [
+        "ctx",
+        "ctx",
+        "ctx"
+      ],
+      "ret": "ctx"
+    },
+    {
+      "name": "abs",
+      "params": [
+        "ctx"
+      ],
+      "ret": "ctx"
+    },
+    {
+      "name": "FakeGpio",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身（宿主档、仅 test 块）。已实现；作为外设种类仍必须被拒（E9208）。",
+      "implemented": true
+    },
+    {
+      "name": "FakeAnalog",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身（宿主档、仅 test 块）。已实现；作为外设种类仍必须被拒（E9208）。",
+      "implemented": true
+    },
+    {
+      "name": "FakeUart",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身（宿主档、仅 test 块）。`FakeUart(rx = [...]`（整数字节数组）或 `rx = <字符串字面量 / str 常量>`）装脚本化接收流（不起时间驱动的假数据；不写 rx 就一个字节都没有），`feed(...)` 追加、`served()` 报告已交付字节数。已实现；作为外设种类仍必须被拒（E9208）。",
+      "implemented": true
+    },
+    {
+      "name": "FakeI2c",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身（宿主档、仅 test 块）。`FakeI2c(rx = [...])` 装脚本化应答流、`nak(addr)` 把地址标成永不应答、`feed(...)` 追加；每个事务逐字节记录并打印。已实现；作为外设种类仍必须被拒（E9208）。",
+      "implemented": true
+    },
+    {
+      "name": "FakeSpi",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身（宿主档、仅 test 块）。`FakeSpi(miso = [...])` 装脚本化 MISO 流、`feed(...)` 追加；MOSI 逐字节记录并打印。已实现；作为外设种类仍必须被拒（E9208）。",
+      "implemented": true
+    },
+    {
+      "name": "FakeCan",
+      "params": [],
+      "ret": "ctx",
+      "category": "test-double",
+      "note": "测试替身：**假 CAN 总线**（bind 用，宿主档、仅 test 块）。`bind bus = FakeCan(rx = [...])` 装扁平帧编码的接收脚本；查询 `sent()`（帧数）/`sent_id(i)`/`sent_dlc(i)`/`sent_byte(i, j)`/`bus_errors()`；注入 `rx_script([...])`（追加脚本）、`error_after(n)`（第 n 次发送后注入 BusError）。每帧**逐字节记录并打印**（`zl: can[h] txn=N [id=0x123 ext=0 rtr=0 dlc=8 data 11 22 …] -> Ok|MailboxFull|BusError`）。已实现（2026-11-07）。",
+      "implemented": true
+    },
+    {
+      "name": "len",
+      "params": [
+        "str"
+      ],
+      "ret": "u32",
+      "note": "字符串的**字节长度**（不含 NUL；`str` 没有 NUL 终止符，长度是显式的）。编译期已知的 `str` 折叠成常量，运行期视图（`Buf.as_str()`）读视图自己的长度。已实现（2026-10-18）。",
+      "implemented": true
+    },
+    {
+      "name": "eq",
+      "params": [
+        "str",
+        "str"
+      ],
+      "ret": "bool",
+      "note": "按**字节**比较两个 `str`（长度不同直接为假）。已实现（2026-10-18）。",
+      "implemented": true
+    },
+    {
+      "name": "has_prefix",
+      "params": [
+        "str",
+        "str"
+      ],
+      "ret": "bool",
+      "note": "`s` 是否以 `prefix` 开头（按字节；`prefix` 比 `s` 长时为假）。AT 回包判断用它。已实现（2026-10-18）。",
+      "implemented": true
+    },
+    {
+      "name": "bytes",
+      "params": [
+        "str"
+      ],
+      "ret": "u8[]",
+      "note": "`str` 的**只读字节视图**（指针 + 长度；不复制、无 NUL）。这个视图只能传给收 `in u8[]` 的函数/方法（例如 `console.write(s)`）；要按下标读请用 `Buf`。已实现（2026-10-18）。",
+      "implemented": true
+    }
+  ],
+  "pinRoles": [
+    {
+      "path": "Gpio",
+      "input": false,
+      "pull": "none",
+      "doc": "无种类的 `Gpio`：按输出对待（与 `Gpio.Output` 相同）"
+    },
+    {
+      "path": "Gpio.Output",
+      "input": false,
+      "pull": "none"
+    },
+    {
+      "path": "Gpio.Input",
+      "input": true,
+      "pull": "none",
+      "doc": "输入、无上下拉（STM32 是浮空输入；ESP32-C3 关掉上下拉）"
+    },
+    {
+      "path": "Gpio.InputPullUp",
+      "input": true,
+      "pull": "up"
+    },
+    {
+      "path": "Gpio.InputPullDown",
+      "input": true,
+      "pull": "down",
+      "doc": "下拉输入（内部下拉电阻；按键接 VCC、按下为高的接法）"
+    },
+    {
+      "path": "Gpio.OpenDrain",
+      "input": true,
+      "pull": "none",
+      "doc": "**可读**的开漏输出：1-Wire/单总线要「写 1 = 释放、读回看从机是否拉低」，而 STM32 的 IDR 在开漏输出下同样反映引脚电平 ⇒ `input: true` 表示**装读钩子**（`is_high()/is_low()` 读 IDR，见 docs/15 S53）；启动时仍按 `zl_pin_od[]` 配成开漏输出（cgen 对开漏脚单独判，不走 `zl_gpio_init_input_pin`）。以前这里写 `false` ⇒ 只用 `Gpio.OpenDrain` 的程序（含 examples/dht22-read）在真机档第一次 `is_low()` 就 `zl_panic(\"gpio 读：没有装引脚下层驱动\")`"
+    },
+    {
+      "path": "Gpio.Exti",
+      "input": true,
+      "pull": "none",
+      "doc": "边沿中断输入：**按输入脚配置**（上下拉由板级接线决定，语言层今天只能表达 `Gpio.Exti`/`Gpio.InputPullUp`）"
+    },
+    {
+      "path": "Timer",
+      "input": false,
+      "pull": "none",
+      "doc": "**无引脚**（`periph t: Timer` 不写 `on`）：µs 时基本来就不需要引脚 —— 时间读数走内建 `us_now()`，这个句柄今天只是占位（`capture_edge` 要用 `Timer.Capture` 并绑脚）"
+    },
+    {
+      "path": "Timer.Capture",
+      "input": true,
+      "pull": "none",
+      "doc": "输入捕获脚：**按输入脚配置**（与 `Gpio.Input` 同一条底层动作，`zl_gpio_init_input_pin`）；上下拉保持 `none` —— DHT22 这类单总线的上拉是**外部电阻/模块**上的事，语言层今天没有表达 `Timer.Capture` 上下拉的配置项"
+    },
+    {
+      "path": "PwmPair",
+      "input": false,
+      "pull": "none",
+      "doc": "互补对的主输出（PWMxA）：**两根脚**（`on <A>` ＋ 体内 `pin_b = <B>`）；两根都按输出配置（GPIO 矩阵直连外设，不经过 IO MUX 直连）"
+    },
+    {
+      "path": "PwmCapture",
+      "input": true,
+      "pull": "none",
+      "doc": "MCPWM 硬件捕获输入（经 GPIO 矩阵 pwm0_cap0/1/2_in，p.489）"
+    }
+  ],
+  "pinRoleNote": "种类路径 → 引脚动作（**要不要读**？上下拉？）。`input: true` 的**主语义是「这个脚要能被读」**：cgen 据此装 GPIO 读钩子（`is_high()/is_low()` 读 IDR），并对**真正的输入种类**（`Gpio.Input*` / `Gpio.Exti` / `Timer.Capture`）把脚配成输入（`zl_gpio_init_input_pin`）。**唯一的例外是 `Gpio.OpenDrain`**：它 `input: true` 但启动仍按 `zl_pin_od[]` 配成开漏**输出**（开漏输出脚读 IDR 本来就是合法且 1-Wire 必需的；把它配成输入会把输出也一起弄丢，文档见该条 `doc`）。以前只按 `ZL_KIND_GPIO_OUT` 配输出脚、输入脚停在复位态（真机上 `is_low()` 恒真、按键永远『被按着』，见 docs/15 S28）。`Gpio.InputPullDown` 自 **2026-10-30** 起已在语言层：`Gpio` 族 `paths` 里有这个名字，`pinRoles` 里是 `{input: true, pull: \"down\"}`，芯片包可以按各自寄存器事实登记该能力（S3/C3/C6/F103/GD32/RP2040/RP2350/CH32V003 等 17 个包已标）。在此之前它确实『硬件支持但语言表达不出来』——那条旧边界已作废。工具校验：`pinRoles` 必须覆盖 `Gpio` 族的每一条 paths（tools/gen-stdlib.py 会点名报错）。`Timer` / `Timer.Capture` **也在这张表里**（不是 Gpio 族）：cgen 按 `Timer.Capture` 的 `input: true` 装读钩子并在启动时把脚配成输入 —— 少了它，捕获读到的是「上次写入值」而不是 IDR。`I2c` / `Spi` 的总线引脚**故意不在这张表里**：它们是复用功能 + 开漏/双向的脚（SCL/SDA 要在输出低与释放之间切换），不是「输入或输出」这种二选一，语言层今天也**没有**「引脚复用」的表达 —— 这两族引脚的配置归芯片包驱动（未实现即链接期点名缺符号，不按 GPIO 瞎配）。",
+  "pendingNote": "pending 里的方法名必须出现在 spec/stdlib.md 的对应小节（tools/check-docs.py 校验）。",
+  "paramSyntax": "参数写法：`u8` 传值；`in u8[]` 只读切片；`inout u8[]` 可写切片。C 模板里 `{i}` 是数据指针、`{i:len}` 是长度表达式。",
+  "pollNote": "事件处理在 **main 上下文** 轮询（docs/04 §8）：生成的 main 每次节拍调用 poll 模板，返回真则执行处理器。宿主档里 rx_line 按时间到达（每 250ms），其余事件在宿主上不产生。",
+  "retSyntax": "返回类型可以是 `T | 变体`（内建联合）：载荷部分成为 `Ok(T)`，变体部分按声明序成为无载荷变体；`Ok | Timeout` 表示两个无载荷变体。裸绑定模式 `n => …` 等价于 `Ok(n) => …`（见 spec/stdlib.md §5）。",
+  "records": [
+    {
+      "name": "CanFrame",
+      "doc": "CAN 帧（**内置记录**）：经典 CAN 2.0A/B 的一帧。由运行时构造（`Can.recv()`），应用侧只读、**不能字面量构造**；字段访问/`match` 解构/`f.data[i]` 下标都可用。",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "u32",
+          "doc": "标识符（11 位标准帧 / 29 位扩展帧，由 ext 选）"
+        },
+        {
+          "name": "ext",
+          "ty": "bool",
+          "doc": "扩展帧（29 位）"
+        },
+        {
+          "name": "rtr",
+          "ty": "bool",
+          "doc": "远程帧"
+        },
+        {
+          "name": "len",
+          "ty": "u8",
+          "doc": "数据长度 0..=8"
+        },
+        {
+          "name": "data",
+          "ty": "u8[8]",
+          "doc": "载荷（前 len 字节有效）"
+        }
+      ]
+    }
+  ]
+}

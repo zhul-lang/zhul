@@ -1,0 +1,14 @@
+# Arduino UNO：PB1（OC1A）上输出 1 kHz PWM，占空比在 every 20ms 里做 0→100→0 呼吸。
+[package]
+name        = "examples/pwm-uno"
+version     = "0.1.0"
+kind        = "app"
+description = "Arduino UNO PWM 呼吸灯（Timer1 Fast PWM / OC1A=PB1，1 kHz，运行期 set(percent)）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["arduino", "uno", "atmega328p", "avr", "pwm"]
+
+[dependencies]
+"arduino/uno" = { path = "../../packages/board/arduino/uno" }
+"microchip/atmega328p" = { path = "../../packages/chip/microchip/atmega328p" }

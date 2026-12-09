@@ -1,0 +1,17 @@
+[package]
+name = "zl-pkg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "manifest / lockfile / vendor、依赖图与版本求解、能力仲裁、资源预算门"
+
+[dependencies]
+zl-diag.workspace = true
+zl-json.workspace = true
+zl-syntax.workspace = true
+zl-text.workspace = true
+zl-hir.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,857 @@
+// zhul/gps —— GNSS 模块（**u-blox NEO-6M** 与 **中科微 ATGM336H**）的 NMEA 驱动。
+//
+// 为什么一个包管两家模块：它们说的**是同一套句子**。NMEA 0183 的地址字段是
+// "两位 talker + 三位句子标识符"（u-blox UBX-13003221 R27 p.138），句子格式由**句子标识符**
+// 决定，talker 只表示"谁在说"：GPS 用 `GP`、北斗用 `BD`（ATGM336H 实抓，手册 p.6/p.7）
+// 或 `GB`（u-blox 默认，p.139）、组合解算用 `GN`。因此**解析器只有一个** ——
+// 本包的 `feed` 不按 talker 分支，只按句子标识符分支（GGA/RMC/GSA/GSV），
+// 并把 talker 记在 `Fix.talker` 里给调用方看。北斗与 GPS 的字节混在一条串口流里也能解析
+// （`examples/gps-uart` 的混合流断言就是这件事）。
+//
+// 分工（与 `spec/packages.md` §1 的 driver 定义一致）：
+//   · 本包只做**协议侧**：逐字节状态机 + 语义结构体 + 时间判据；**不认识任何串口**，
+//     `feed` 收一个字节，串口读取由调用方（应用/板级）负责 —— 所以宿主档能完全断言；
+//   · 帧层与字段解码全部来自 `zhul/nmea`（同一份实现，不抄第二遍）；
+//   · **无堆、定长**：状态是 `St = u8[64]`（帧层前 16 字节 + 本包 48 字节），
+//     句子缓冲 `Line = u8[96]` 由调用方持有；**不用浮点**（定点口径见 `nmea` 的文件头）。
+//
+// 状态仓布局（`St` 的字节偏移；`0..16` 是 `zhul/nmea` 的帧层，本包从 16 起）：
+//   `+0` 纬度 1e-7 度（i32）      `+4` 经度 1e-7 度（i32）     `+8` 海拔 cm（i32）
+//   `+12` UTC 当日 0.01 秒（u32） `+16` 地速 1/100 节（u16）   `+18` 航向 1/100 度（u16）
+//   `+20` 年（u16）               `+22` 月（u8）               `+23` 日（u8）
+//   `+24` 星数（u8）              `+25` 质量（u8）             `+26` 标志位（u8）
+//   `+27` talker（u8）            `+28` 定位时刻 ms（u32）
+//   `+32` 已处理句子数（u16）      `+34` 坏句数（u16）          `+36` 忽略数（u16）
+//   `+38` 最近错误码（u8）        `+39` 最近句子种类（u8）
+//   `+40` GGA 计数（u16）         `+42` RMC 计数（u16）        `+44` GSV 计数（u16）
+//   `+46` GSA navMode（u8）       `+47` GSA 参与解算星数（u8）
+//   合计 48 字节 ⇒ `St = nmea.Buf = u8[64]`。
+//
+// ── "最近一次有效定位" 与 "超时未更新"（**具名**，绝不静默返回旧值）───────────
+//   · `last_fix(st, t_ms)`：**原始**的最近一次定位（含 `valid`、`stamp_ms`、`age_ms`）。
+//     它是"事实"，可能已经过期 —— 所以名字不叫 `position`。
+//   · `position(st, t_ms, timeout_ms)`：**安全**的那个。返回 `Position`：
+//       `POS_VALID`  ⇒ 带完整 `Fix`（`age_ms <= timeout_ms`）；
+//       `POS_NO_FIX` ⇒ 从来没定过位（或最近一句说没定位）；
+//       `POS_STALE`  ⇒ 定过位但已超时 —— **`fix` 被清零**，只给 `age_ms`。
+//     超时的时候**不把旧坐标递出去**：想显示"最后已知位置"的调用方必须显式读 `last_fix()`
+//     并自己看 `age_ms`（这是一个有意的、看得见的选择，而不是一个静默的旧值）。
+//
+// 器件事实（出处见同目录 SOURCE；原件在 vendor/）：
+//   · NEO-6M：u-blox 6 系列，出厂默认 **9600 8N1**、每秒一帧 NMEA（GGA/RMC/GSA/GSV…）
+//   · ATGM336H：中科微 BDS/GNSS 模块，**默认波特率 9600**（模块使用手册 p.5 原文
+//     "波特率默认是 9600"），实抓输出 `$GNGGA`/`$BDGSA`/`$BDGSV`/`$GNRMC`（p.6）
+//   ⇒ 本包不含波特率常量（那是板级/应用的事，示例里写 `Uart(baud = 9600)`）。
+
+import "zhul/nmea" as nmea
+
+/// 句子缓冲（= `nmea.Line`，96 字节）。应用声明它、喂给 `feed`。
+pub type Line = nmea.Line
+
+/// 驱动状态仓（= `nmea.Buf`，64 字节）。应用声明它、喂给 `feed`；
+/// 布局是本包的内部约定（见文件头），应用只通过函数访问。
+pub type St = nmea.Buf
+
+// ── 状态仓偏移（**内部约定**；全部从帧层的 16 字节之后开始）──────────────────
+
+const G_LAT: u8 = 16u8
+const G_LON: u8 = 20u8
+const G_ALT: u8 = 24u8
+const G_UTC: u8 = 28u8
+const G_SPD: u8 = 32u8
+const G_CRS: u8 = 34u8
+const G_YEAR: u8 = 36u8
+const G_MON: u8 = 38u8
+const G_DAY: u8 = 39u8
+const G_SATS: u8 = 40u8
+const G_QUAL: u8 = 41u8
+const G_FLAGS: u8 = 42u8
+const G_TLK: u8 = 43u8
+const G_STAMP: u8 = 44u8
+const G_MSGS: u8 = 48u8
+const G_BAD: u8 = 50u8
+const G_IGN: u8 = 52u8
+const G_ERR: u8 = 54u8
+const G_KIND: u8 = 55u8
+const G_GGA_N: u8 = 56u8
+const G_RMC_N: u8 = 58u8
+const G_GSV_N: u8 = 60u8
+const G_GSA_MODE: u8 = 62u8
+const G_GSA_SATS: u8 = 63u8
+
+// ── 标志位（`G_FLAGS` 的位）────────────────────────────────────────────────
+
+const FLAG_VALID: u8 = 0x01u8
+const FLAG_DATE: u8 = 0x02u8
+const FLAG_TIME: u8 = 0x04u8
+const FLAG_SPEED: u8 = 0x08u8
+const FLAG_COURSE: u8 = 0x10u8
+const FLAG_ALT: u8 = 0x20u8
+const FLAG_GGA: u8 = 0x40u8
+const FLAG_RMC: u8 = 0x80u8
+
+// ── 定位状态（`Position.status`）───────────────────────────────────────────
+
+/// 定位有效且**新鲜**（`age_ms <= timeout_ms`），`fix` 里是完整数据。
+pub const POS_VALID: u8 = 0u8
+/// 从来没有有效定位（或最近一句明确说无解），`fix` 是零值。
+pub const POS_NO_FIX: u8 = 1u8
+/// 定过位，但已经超过 `timeout_ms`，`fix` 是零值、只有 `age_ms` 有意义。
+pub const POS_STALE: u8 = 2u8
+
+// ── 语义结构体 ──────────────────────────────────────────────────────────────
+
+/// 一次定位的语义快照（字段含义与单位见 `nmea.Gga` / `nmea.Rmc` 的注释）。
+pub type Fix = {
+  /// 最近一句定位句子的有效标志（GGA `quality != 0` / RMC `status == 'A'`）。
+  valid: bool = false
+  /// talker（`nmea.TLK_GN`/`TLK_GP`/`TLK_BD`/`TLK_GB`/`TLK_OTHER`）。
+  talker: u8 = 0u8
+  /// GGA 的定位质量（0 无解 / 1 单点 / 2 差分 / 4 RTK 固定 / 5 RTK 浮动 / 6 推算）；
+  /// 只由 GGA 更新，RMC 不动它。
+  quality: u8 = 0u8
+  /// 参与解算的卫星数（GGA 的 numSV）。
+  sats: u8 = 0u8
+  /// 纬度（1e-7 度，南为负）。
+  lat_e7: i32 = 0i32
+  /// 经度（1e-7 度，西为负）。
+  lon_e7: i32 = 0i32
+  /// 海拔（cm，可负）。
+  alt_cm: i32 = 0i32
+  /// UTC 时刻（当日 0.01 秒）。
+  utc_cs: u32 = 0u32
+  /// 年（20xx；只有 RMC 带日期，没有 ⇒ 0）。
+  year: u16 = 0u16
+  /// 月（1–12；没有 ⇒ 0）。
+  month: u8 = 0u8
+  /// 日（1–31；没有 ⇒ 0）。
+  day: u8 = 0u8
+  /// 地速（1/100 节，只有 RMC 带）。
+  speed_kn_c: u16 = 0u16
+  /// 真航向（1/100 度，只有 RMC 带）。
+  course_cdeg: u16 = 0u16
+  /// 最近一次**有效**定位的时刻（`now()` 的毫秒，由调用方传入）。
+  stamp_ms: u32 = 0u32
+  /// 距 `stamp_ms` 过去了多久（按调用方给的 `t_ms` 算，**无符号回绕**）。
+  age_ms: u32 = 0u32
+  /// 最近一句定位来自 GGA。
+  from_gga: bool = false
+  /// 最近一句定位来自 RMC。
+  from_rmc: bool = false
+  /// 海拔字段有没有被 GGA 填过。
+  has_alt: bool = false
+  /// 日期字段有没有被 RMC 填过。
+  has_date: bool = false
+}
+
+/// `position()` 的结果：**状态 + 数据**。超时/无解时 `fix` 是零值（不是旧值）。
+pub type Position = {
+  /// `POS_VALID` / `POS_NO_FIX` / `POS_STALE`。
+  status: u8 = 0u8
+  /// 定位数据（只有 `status == POS_VALID` 时才有意义）。
+  fix: Fix
+  /// 距最近一次有效定位的毫秒数（`POS_VALID`/`POS_STALE` 时有意义）。
+  age_ms: u32 = 0u32
+}
+
+/// 零值 `Fix`（"没有数据"时用它，而不是拿旧值顶）。
+pub fn zero_fix() -> Fix {
+  Fix()
+}
+
+// ── 状态仓读写（全部走 `nmea` 的原语：字节 ↔ 整数只在一处）───────────────────
+
+fn flags(inout st: St) -> u8 {
+  nmea.get_u8(inout st, G_FLAGS)
+}
+
+fn set_flag(inout st: St, bit: u8) {
+  let f: u8 = nmea.get_u8(inout st, G_FLAGS)
+  nmea.set_u8(inout st, G_FLAGS, f or bit)
+}
+
+fn clear_flag(inout st: St, bit: u8) {
+  let f: u8 = nmea.get_u8(inout st, G_FLAGS)
+  nmea.set_u8(inout st, G_FLAGS, f and (0xFFu8 xor bit))
+}
+
+/// 清零整个状态仓（帧层 + 驱动层）。
+pub fn reset(inout st: St) {
+  nmea.reset(inout st)
+}
+
+// ── 喂字节 ──────────────────────────────────────────────────────────────────
+
+/// 记一次失败：`bad` 加一 + 具名错误码（**唯一**的失败出口）。
+fn reject(inout st: St, code: u8) {
+  nmea.bump_u16(inout st, G_BAD)
+  nmea.set_u8(inout st, G_ERR, code)
+}
+
+/// GGA ⇒ 定位。`quality == 0` ⇒ 明确置"无效"（不是保留上一次的 valid）。
+fn apply_gga(inout st: St, g: nmea.Gga, t_ms: u32) {
+  nmea.set_i32(inout st, G_LAT, g.lat_e7)
+  nmea.set_i32(inout st, G_LON, g.lon_e7)
+  nmea.set_i32(inout st, G_ALT, g.alt_cm)
+  nmea.set_u32(inout st, G_UTC, g.utc_cs)
+  nmea.set_u8(inout st, G_SATS, g.sats)
+  nmea.set_u8(inout st, G_QUAL, g.quality)
+  nmea.set_u8(inout st, G_TLK, g.talker)
+  set_flag(inout st, FLAG_TIME)
+  set_flag(inout st, FLAG_ALT)
+  set_flag(inout st, FLAG_GGA)
+  clear_flag(inout st, FLAG_RMC)
+  if g.fix_ok {
+    set_flag(inout st, FLAG_VALID)
+    nmea.set_u32(inout st, G_STAMP, t_ms)
+  } else {
+    clear_flag(inout st, FLAG_VALID)
+  }
+  nmea.bump_u16(inout st, G_MSGS)
+}
+
+/// RMC ⇒ 定位 + 日期/速度/航向。`valid == false` ⇒ 明确置"无效"。
+fn apply_rmc(inout st: St, r: nmea.Rmc, t_ms: u32) {
+  nmea.set_i32(inout st, G_LAT, r.lat_e7)
+  nmea.set_i32(inout st, G_LON, r.lon_e7)
+  nmea.set_u32(inout st, G_UTC, r.utc_cs)
+  nmea.set_u16(inout st, G_SPD, r.speed_kn_c)
+  nmea.set_u16(inout st, G_CRS, r.course_cdeg)
+  nmea.set_u16(inout st, G_YEAR, r.year)
+  nmea.set_u8(inout st, G_MON, r.month)
+  nmea.set_u8(inout st, G_DAY, r.day)
+  nmea.set_u8(inout st, G_TLK, r.talker)
+  set_flag(inout st, FLAG_TIME)
+  set_flag(inout st, FLAG_SPEED)
+  set_flag(inout st, FLAG_COURSE)
+  set_flag(inout st, FLAG_RMC)
+  clear_flag(inout st, FLAG_GGA)
+  if r.year != 0u16 {
+    set_flag(inout st, FLAG_DATE)
+  }
+  if r.valid {
+    set_flag(inout st, FLAG_VALID)
+    nmea.set_u32(inout st, G_STAMP, t_ms)
+  } else {
+    clear_flag(inout st, FLAG_VALID)
+  }
+  nmea.bump_u16(inout st, G_MSGS)
+}
+
+/// 喂**一个字节**（`t_ms` = `now()`，只在收到**有效**定位时被记进 `stamp_ms`）。
+///
+/// 一次调用最多处理**一帧**：
+/// · 帧层（`nmea`）校验通过 ⇒ 按句子标识符分派：GGA/RMC 更新定位，GSA 更新导航模式与
+///   参与解算星数，GSV 只计数；**未知句子只加 `ignored`，不算错、不影响后面的句子**；
+/// · 解码失败（缺字段/字段类型错/经纬度非法…）⇒ `bad` 加一、`error()` 里是那个具名错误码
+///   （旧定位**不被清掉**，但也不会被当成新的 —— `stamp_ms` 不动）；
+/// · 帧层失败（坏校验和/超长/截断/坏十六进制/重同步）⇒ 同样 `bad` 加一 + 具名错误码。
+///
+/// 每一帧处理完都 `nmea.ack()`，所以逐字节轮询不会重复计数。
+pub fn feed(inout line: Line, inout st: St, b: u8, t_ms: u32) {
+  nmea.feed(inout line, inout st, b)
+  let s: u8 = nmea.status(inout st)
+  if s == nmea.ST_SENTENCE {
+    nmea.ack(inout st)
+    let n: u16 = nmea.body_len(inout st)
+    let k: u8 = nmea.sentence_kind(in line, n)
+    nmea.set_u8(inout st, G_KIND, k)
+    if k == nmea.SK_GGA {
+      nmea.bump_u16(inout st, G_GGA_N)
+      let g: nmea.Gga = nmea.decode_gga(in line, n)
+      if g.status == nmea.ERR_NONE {
+        apply_gga(inout st, g, t_ms)
+      } else {
+        reject(inout st, g.status)
+      }
+    } else if k == nmea.SK_RMC {
+      nmea.bump_u16(inout st, G_RMC_N)
+      let r: nmea.Rmc = nmea.decode_rmc(in line, n)
+      if r.status == nmea.ERR_NONE {
+        apply_rmc(inout st, r, t_ms)
+      } else {
+        reject(inout st, r.status)
+      }
+    } else if k == nmea.SK_GSA {
+      let a: nmea.Gsa = nmea.decode_gsa(in line, n)
+      if a.status == nmea.ERR_NONE {
+        nmea.set_u8(inout st, G_GSA_MODE, a.nav_mode)
+        nmea.set_u8(inout st, G_GSA_SATS, a.sats_used)
+        nmea.bump_u16(inout st, G_MSGS)
+      } else {
+        reject(inout st, a.status)
+      }
+    } else if k == nmea.SK_GSV {
+      nmea.bump_u16(inout st, G_GSV_N)
+      let v: nmea.Gsv = nmea.decode_gsv(in line, n)
+      if v.status == nmea.ERR_NONE {
+        nmea.bump_u16(inout st, G_MSGS)
+      } else {
+        reject(inout st, v.status)
+      }
+    } else {
+      // 未知句子：**忽略**（NMEA 允许厂商自定义句子，把"看不懂"当错误会让混合流天天报错）
+      nmea.bump_u16(inout st, G_IGN)
+    }
+  } else if s == nmea.ST_ERROR {
+    nmea.ack(inout st)
+    let e: u8 = nmea.error(inout st)
+    reject(inout st, e)
+  }
+}
+
+/// 喂一段字节（`n <= 96`）。分片**不改变结果**：内部逐字节走同一个 `feed`。
+pub fn feed_bytes(inout line: Line, inout st: St, in chunk: u8[96], n: u16, t_ms: u32) {
+  let i: u16 = 0u16
+  while i < n {
+    feed(inout line, inout st, chunk[i], t_ms)
+    i = i +% 1u16
+  }
+}
+
+// ── 读 ──────────────────────────────────────────────────────────────────────
+
+/// **原始**的最近一次定位（可能已经过期 —— 名字里没有 `position` 就是这个意思）。
+pub fn last_fix(inout st: St, t_ms: u32) -> Fix {
+  let f: u8 = nmea.get_u8(inout st, G_FLAGS)
+  let valid: bool = (f and FLAG_VALID) != 0u8
+  let stamp: u32 = nmea.get_u32(inout st, G_STAMP)
+  let age: u32 = t_ms -% stamp
+  Fix(
+    valid = valid,
+    talker = nmea.get_u8(inout st, G_TLK),
+    quality = nmea.get_u8(inout st, G_QUAL),
+    sats = nmea.get_u8(inout st, G_SATS),
+    lat_e7 = nmea.get_i32(inout st, G_LAT),
+    lon_e7 = nmea.get_i32(inout st, G_LON),
+    alt_cm = nmea.get_i32(inout st, G_ALT),
+    utc_cs = nmea.get_u32(inout st, G_UTC),
+    year = nmea.get_u16(inout st, G_YEAR),
+    month = nmea.get_u8(inout st, G_MON),
+    day = nmea.get_u8(inout st, G_DAY),
+    speed_kn_c = nmea.get_u16(inout st, G_SPD),
+    course_cdeg = nmea.get_u16(inout st, G_CRS),
+    stamp_ms = stamp,
+    age_ms = age,
+    from_gga = (f and FLAG_GGA) != 0u8,
+    from_rmc = (f and FLAG_RMC) != 0u8,
+    has_alt = (f and FLAG_ALT) != 0u8,
+    has_date = (f and FLAG_DATE) != 0u8,
+  )
+}
+
+/// **安全**的定位：状态 + 数据。超时（`POS_STALE`）或无解（`POS_NO_FIX`）时
+/// `fix` 是**零值**、只有 `age_ms` 有意义 —— 绝不把旧坐标当新坐标递出去。
+pub fn position(inout st: St, t_ms: u32, timeout_ms: u32) -> Position {
+  let f: u8 = nmea.get_u8(inout st, G_FLAGS)
+  if (f and FLAG_VALID) == 0u8 {
+    Position(status = POS_NO_FIX, fix = Fix(), age_ms = 0u32)
+  } else {
+    let stamp: u32 = nmea.get_u32(inout st, G_STAMP)
+    let age: u32 = t_ms -% stamp
+    if age > timeout_ms {
+      Position(status = POS_STALE, fix = Fix(), age_ms = age)
+    } else {
+      Position(status = POS_VALID, fix = last_fix(inout st, t_ms), age_ms = age)
+    }
+  }
+}
+
+/// 超时判据（单独的谓词，方便 `if gps.stale(...)`）：有定位且 `age_ms > timeout_ms`。
+pub fn stale(inout st: St, t_ms: u32, timeout_ms: u32) -> bool {
+  let f: u8 = nmea.get_u8(inout st, G_FLAGS)
+  if (f and FLAG_VALID) == 0u8 {
+    false
+  } else {
+    let age: u32 = t_ms -% nmea.get_u32(inout st, G_STAMP)
+    age > timeout_ms
+  }
+}
+
+/// 有没有有效定位（不看新鲜度 —— 新鲜度用 `stale()` / `position()`）。
+pub fn has_fix(inout st: St) -> bool {
+  (nmea.get_u8(inout st, G_FLAGS) and FLAG_VALID) != 0u8
+}
+
+/// 距最近一次有效定位多少毫秒（没有定位 ⇒ 0）。
+pub fn age_ms(inout st: St, t_ms: u32) -> u32 {
+  if has_fix(inout st) {
+    t_ms -% nmea.get_u32(inout st, G_STAMP)
+  } else {
+    0u32
+  }
+}
+
+/// 最近一次失败/忽略的具名错误码（`nmea.ERR_NONE` = 没错；`nmea.ERR_*` 是帧层/解码层）。
+pub fn error(inout st: St) -> u8 {
+  nmea.get_u8(inout st, G_ERR)
+}
+
+/// 最近处理过的句子种类（`nmea.SK_*`，`SK_UNKNOWN` = 被忽略的那种）。
+pub fn kind(inout st: St) -> u8 {
+  nmea.get_u8(inout st, G_KIND)
+}
+
+/// 已成功处理（解码通过）的句子数。
+pub fn msgs(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_MSGS)
+}
+
+/// 坏句数（帧层失败 + 解码失败；**不含**被忽略的未知句子）。
+pub fn bad(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_BAD)
+}
+
+/// 被忽略的未知句子数（"忽略"是语义，不是错误）。
+pub fn ignored(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_IGN)
+}
+
+/// GGA 的计数（收到且尝试解码的）。
+pub fn gga_count(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_GGA_N)
+}
+
+/// RMC 的计数。
+pub fn rmc_count(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_RMC_N)
+}
+
+/// GSV 的计数。
+pub fn gsv_count(inout st: St) -> u16 {
+  nmea.get_u16(inout st, G_GSV_N)
+}
+
+/// GSA 的 `navMode`（1 无解 / 2 二维 / 3 三维；没收到过 ⇒ 0）。
+pub fn gsa_nav_mode(inout st: St) -> u8 {
+  nmea.get_u8(inout st, G_GSA_MODE)
+}
+
+/// GSA 里参与解算的卫星数（**最后一条** GSA 的；多星座时每个星座各一条，见 `nmea.Gsa`）。
+pub fn gsa_sats(inout st: St) -> u8 {
+  nmea.get_u8(inout st, G_GSA_SATS)
+}
+
+/// 帧层的好帧数（= `nmea.frames`，含未知句子）。
+pub fn frames(inout st: St) -> u16 {
+  nmea.frames(inout st)
+}
+
+/// 帧层的坏帧数（= `nmea.errors`）。
+pub fn frame_errors(inout st: St) -> u16 {
+  nmea.errors(inout st)
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 测试专用：样本常量 + 夹具
+//
+// 包内不能声明 `state`（`E2004`），本地数组必须用**字面量**初始化（`let f: u8[16] = 0`
+// 会生成编不过的 C）—— 所以夹具自己声明 `line`/`st`，测试只对返回值下断言。
+// ════════════════════════════════════════════════════════════════════════════
+
+// 原文样本（校验和来自手册/实抓，一字未改）
+const S_GGA_ATGM: u8[96] = [36u8, 71u8, 78u8, 71u8, 71u8, 65u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 53u8, 44u8, 51u8, 46u8, 49u8, 44u8, 56u8, 57u8, 46u8, 55u8, 44u8, 77u8, 44u8, 48u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 42u8, 52u8, 56u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GGA_ATGM: u16 = 71u16
+const S_RMC_ATGM: u8[96] = [36u8, 71u8, 78u8, 82u8, 77u8, 67u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 65u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 48u8, 46u8, 53u8, 51u8, 44u8, 50u8, 57u8, 50u8, 46u8, 52u8, 52u8, 44u8, 49u8, 52u8, 49u8, 50u8, 49u8, 54u8, 44u8, 44u8, 44u8, 65u8, 42u8, 55u8, 53u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_RMC_ATGM: u16 = 72u16
+const S_GSA_BD_ATGM: u8[96] = [36u8, 66u8, 68u8, 71u8, 83u8, 65u8, 44u8, 65u8, 44u8, 51u8, 44u8, 48u8, 54u8, 44u8, 48u8, 55u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 54u8, 46u8, 51u8, 44u8, 51u8, 46u8, 49u8, 44u8, 53u8, 46u8, 52u8, 42u8, 50u8, 52u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GSA_BD_ATGM: u16 = 43u16
+const S_GSV_BD_ATGM: u8[96] = [36u8, 66u8, 68u8, 71u8, 83u8, 86u8, 44u8, 49u8, 44u8, 49u8, 44u8, 48u8, 50u8, 44u8, 48u8, 54u8, 44u8, 54u8, 56u8, 44u8, 48u8, 53u8, 53u8, 44u8, 50u8, 55u8, 44u8, 48u8, 55u8, 44u8, 56u8, 50u8, 44u8, 50u8, 49u8, 49u8, 44u8, 51u8, 49u8, 42u8, 54u8, 65u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GSV_BD_ATGM: u16 = 44u16
+const S_TXT_ATGM: u8[96] = [36u8, 71u8, 80u8, 84u8, 88u8, 84u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 65u8, 78u8, 84u8, 69u8, 78u8, 78u8, 65u8, 32u8, 79u8, 75u8, 42u8, 51u8, 53u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_TXT_ATGM: u16 = 31u16
+const S_GGA_BADCS: u8[96] = [36u8, 71u8, 80u8, 71u8, 71u8, 65u8, 44u8, 48u8, 57u8, 50u8, 55u8, 50u8, 53u8, 46u8, 48u8, 48u8, 44u8, 52u8, 55u8, 49u8, 55u8, 46u8, 49u8, 49u8, 51u8, 57u8, 57u8, 44u8, 78u8, 44u8, 48u8, 48u8, 56u8, 51u8, 51u8, 46u8, 57u8, 49u8, 53u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 56u8, 44u8, 49u8, 46u8, 48u8, 49u8, 44u8, 52u8, 57u8, 57u8, 46u8, 54u8, 44u8, 77u8, 44u8, 52u8, 56u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 42u8, 53u8, 67u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GGA_BADCS: u16 = 75u16
+const S_GGA_UBLOX: u8[96] = [36u8, 71u8, 80u8, 71u8, 71u8, 65u8, 44u8, 48u8, 57u8, 50u8, 55u8, 50u8, 53u8, 46u8, 48u8, 48u8, 44u8, 52u8, 55u8, 49u8, 55u8, 46u8, 49u8, 49u8, 51u8, 57u8, 57u8, 44u8, 78u8, 44u8, 48u8, 48u8, 56u8, 51u8, 51u8, 46u8, 57u8, 49u8, 53u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 56u8, 44u8, 49u8, 46u8, 48u8, 49u8, 44u8, 52u8, 57u8, 57u8, 46u8, 54u8, 44u8, 77u8, 44u8, 52u8, 56u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 42u8, 53u8, 66u8, 13u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GGA_UBLOX: u16 = 75u16
+
+// 正文样本（校验和现算；北斗 talker 的 RMC 就是"与 GPS 同构"的那条）
+const B_BD_RMC: u8[96] = [66u8, 68u8, 82u8, 77u8, 67u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 65u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 48u8, 46u8, 53u8, 51u8, 44u8, 50u8, 57u8, 50u8, 46u8, 52u8, 52u8, 44u8, 49u8, 52u8, 49u8, 50u8, 49u8, 54u8, 44u8, 44u8, 44u8, 65u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_BD_RMC: u16 = 66u16
+const B_GB_GGA: u8[96] = [71u8, 66u8, 71u8, 71u8, 65u8, 44u8, 48u8, 57u8, 50u8, 55u8, 50u8, 53u8, 46u8, 48u8, 48u8, 44u8, 52u8, 55u8, 49u8, 55u8, 46u8, 49u8, 49u8, 51u8, 57u8, 57u8, 44u8, 78u8, 44u8, 48u8, 48u8, 56u8, 51u8, 51u8, 46u8, 57u8, 49u8, 53u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 56u8, 44u8, 49u8, 46u8, 48u8, 49u8, 44u8, 52u8, 57u8, 57u8, 46u8, 54u8, 44u8, 77u8, 44u8, 52u8, 56u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_GB_GGA: u16 = 69u16
+const B_NOFIX_GGA: u8[96] = [71u8, 78u8, 71u8, 71u8, 65u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 44u8, 44u8, 44u8, 44u8, 48u8, 44u8, 48u8, 53u8, 44u8, 51u8, 46u8, 49u8, 44u8, 56u8, 57u8, 46u8, 55u8, 44u8, 77u8, 44u8, 48u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_NOFIX_GGA: u16 = 69u16
+const B_SHORT_GGA: u8[96] = [71u8, 80u8, 71u8, 71u8, 65u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 53u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+const N_SHORT_GGA: u16 = 47u16
+
+/// 夹一条原文句子进"刚清零"的驱动状态，返回 `(新 st 里的东西都在下面几个取值器里)`。
+/// 因为不能返回数组，夹具把结果直接读成测试关心的几个标量。
+fn t_run(in s: u8[96], n: u16, t_ms: u32) -> Fix {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, t_ms)
+  last_fix(inout st, t_ms)
+}
+
+/// 喂两条原文（第二句在第一句之后，`t2_ms` 作为两条的时间戳）。
+fn t_run2(in a: u8[96], na: u16, in b: u8[96], nb: u16, t_ms: u32) -> Fix {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in a, na, t_ms)
+  feed_bytes(inout line, inout st, in b, nb, t_ms)
+  last_fix(inout st, t_ms)
+}
+
+/// 十六进制数字 → ASCII。
+fn hx(v: u8) -> u8 {
+  if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+/// 先喂一条**原文**、再喂一条**正文**（校验和现算）——混合流用例就靠它。
+fn t_run_mixed(in a: u8[96], na: u16, in b: u8[96], nb: u16, t_ms: u32) -> Fix {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in a, na, t_ms)
+  let c: u8 = nmea.checksum(in b, nb)
+  feed(inout line, inout st, 36u8, t_ms)
+  let i: u16 = 0u16
+  while i < nb {
+    feed(inout line, inout st, b[i], t_ms)
+    i = i +% 1u16
+  }
+  feed(inout line, inout st, 42u8, t_ms)
+  feed(inout line, inout st, hx(c >> 4), t_ms)
+  feed(inout line, inout st, hx(c and 0x0Fu8), t_ms)
+  feed(inout line, inout st, 13u8, t_ms)
+  feed(inout line, inout st, 10u8, t_ms)
+  last_fix(inout st, t_ms)
+}
+
+/// 喂一条**正文**（校验和现算）后取定位。
+fn t_run_body(in b: u8[96], n: u16, t_ms: u32) -> Fix {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  // 直接把正文喂成句子：$ + 正文 + *hh + CRLF
+  let c: u8 = nmea.checksum(in b, n)
+  feed(inout line, inout st, 36u8, t_ms)
+  let i: u16 = 0u16
+  while i < n {
+    feed(inout line, inout st, b[i], t_ms)
+    i = i +% 1u16
+  }
+  feed(inout line, inout st, 42u8, t_ms)
+  feed(inout line, inout st, hx(c >> 4), t_ms)
+  feed(inout line, inout st, hx(c and 0x0Fu8), t_ms)
+  feed(inout line, inout st, 13u8, t_ms)
+  feed(inout line, inout st, 10u8, t_ms)
+  last_fix(inout st, t_ms)
+}
+
+/// 喂一条原文后取"状态 + 数据"（`timeout_ms` 由用例给）。
+fn t_pos(in s: u8[96], n: u16, t_ms: u32, timeout_ms: u32) -> Position {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, t_ms)
+  position(inout st, t_ms, timeout_ms)
+}
+
+/// 喂一条原文，隔 `later_ms` 毫秒再取 `position`（用来断言超时）。
+fn t_pos_later(in s: u8[96], n: u16, later_ms: u32, timeout_ms: u32) -> Position {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, 1000u32)
+  position(inout st, 1000u32 +% later_ms, timeout_ms)
+}
+
+/// 喂一条**正文**（校验和现算）后取 `position`。
+fn t_pos_body(in b: u8[96], n: u16, t_ms: u32, timeout_ms: u32) -> Position {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  let c: u8 = nmea.checksum(in b, n)
+  feed(inout line, inout st, 36u8, t_ms)
+  let i: u16 = 0u16
+  while i < n {
+    feed(inout line, inout st, b[i], t_ms)
+    i = i +% 1u16
+  }
+  feed(inout line, inout st, 42u8, t_ms)
+  feed(inout line, inout st, hx(c >> 4), t_ms)
+  feed(inout line, inout st, hx(c and 0x0Fu8), t_ms)
+  feed(inout line, inout st, 13u8, t_ms)
+  feed(inout line, inout st, 10u8, t_ms)
+  position(inout st, t_ms, timeout_ms)
+}
+
+/// 喂一条原文，返回**忽略计数**（未知句子的语义）。
+fn t_ignored(in s: u8[96], n: u16) -> u16 {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, 0u32)
+  ignored(inout st)
+}
+
+/// 喂一条原文，返回坏句数与错误码（打包进 `Fix` 的邻居不方便，所以用一个小记录）。
+type Diag = {
+  /// 坏句数。
+  bad: u16 = 0u16
+  /// 最近错误码。
+  err: u8 = 0u8
+  /// 忽略数。
+  ign: u16 = 0u16
+  /// 已处理句子数。
+  msgs: u16 = 0u16
+  /// 有好帧吗（`frames`）—— 用 `frames` 的真假代替数值，测试只关心有没有。
+  framed: bool = false
+}
+
+fn t_diag(in s: u8[96], n: u16) -> Diag {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, 0u32)
+  Diag(
+    bad = bad(inout st),
+    err = error(inout st),
+    ign = ignored(inout st),
+    msgs = msgs(inout st),
+    framed = frames(inout st) > 0u16,
+  )
+}
+
+/// 喂一条原文后取 GSA 的两个数。
+type GsaView = {
+  /// navMode。
+  mode: u8 = 0u8
+  /// 参与解算星数。
+  sats: u8 = 0u8
+}
+
+fn t_gsa_view(in s: u8[96], n: u16) -> GsaView {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in s, n, 0u32)
+  GsaView(mode = gsa_nav_mode(inout st), sats = gsa_sats(inout st))
+}
+
+/// 1 字节 / `chunk` 字节分片喂同一条句子，比较两次的定位与计数（分片不改变结果）。
+type Split = {
+  /// 整段喂入的纬度。
+  lat_whole: i32 = 0i32
+  /// 分片喂入的纬度。
+  lat_chunked: i32 = 0i32
+  /// 整段喂入的经度。
+  lon_whole: i32 = 0i32
+  /// 分片喂入的经度。
+  lon_chunked: i32 = 0i32
+  /// 整段喂入的已处理句子数。
+  msgs_whole: u16 = 0u16
+  /// 分片喂入的已处理句子数。
+  msgs_chunked: u16 = 0u16
+  /// 整段喂入的坏句数。
+  bad_whole: u16 = 0u16
+  /// 分片喂入的坏句数。
+  bad_chunked: u16 = 0u16
+}
+
+fn t_split(in s: u8[96], n: u16, chunk: u16) -> Split {
+  let w_line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let w_st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout w_st)
+  feed_bytes(inout w_line, inout w_st, in s, n, 500u32)
+  let wf: Fix = last_fix(inout w_st, 500u32)
+  let c_line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let c_st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout c_st)
+  let step: u16 = if chunk == 0u16 { 1u16 } else { chunk }
+  let i: u16 = 0u16
+  while i < n {
+    let j: u16 = i
+    let k: u16 = 0u16
+    while j < n and k < step {
+      feed(inout c_line, inout c_st, s[j], 500u32)
+      j = j +% 1u16
+      k = k +% 1u16
+    }
+    i = j
+  }
+  let cf: Fix = last_fix(inout c_st, 500u32)
+  Split(
+    lat_whole = wf.lat_e7,
+    lat_chunked = cf.lat_e7,
+    lon_whole = wf.lon_e7,
+    lon_chunked = cf.lon_e7,
+    msgs_whole = msgs(inout w_st),
+    msgs_chunked = msgs(inout c_st),
+    bad_whole = bad(inout w_st),
+    bad_chunked = bad(inout c_st),
+  )
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 本包自带的 test 块（宿主档真跑：`zl test packages/driver/zhul/gps/src/lib.zl`）
+// ════════════════════════════════════════════════════════════════════════════
+
+test "GGA ⇒ 语义 Fix：有效/纬度/经度/海拔/星数/质量/UTC 逐字段" {
+  let f: Fix = t_run(in S_GGA_ATGM, N_GGA_ATGM, 1000u32)
+  assert f.valid
+  assert f.talker == nmea.TLK_GN
+  assert f.quality == 1u8
+  assert f.sats == 5u8
+  assert f.lat_e7 == 226_157_550i32      // 22.6157550
+  assert f.lon_e7 == 1_141_413_167i32    // 114.1413167
+  assert f.alt_cm == 8_970i32            // 89.7 m
+  assert f.utc_cs == 3_173_200u32        // 08:48:52.00
+  assert f.stamp_ms == 1000u32
+  assert f.age_ms == 0u32
+  assert f.from_gga
+  assert not f.from_rmc
+  assert f.has_alt
+  assert not f.has_date
+}
+
+test "RMC（$GNRMC 实抓）⇒ 日期/时间/速度/航向 + 同一条定位" {
+  let f: Fix = t_run(in S_RMC_ATGM, N_RMC_ATGM, 2000u32)
+  assert f.valid
+  assert f.talker == nmea.TLK_GN
+  assert f.lat_e7 == 226_157_550i32
+  assert f.lon_e7 == 1_141_413_167i32
+  assert f.utc_cs == 3_173_200u32
+  assert f.year == 2016u16
+  assert f.month == 12u8
+  assert f.day == 14u8
+  assert f.speed_kn_c == 53u16
+  assert f.course_cdeg == 29_244u16
+  assert f.has_date
+  assert f.from_rmc
+  assert not f.from_gga
+  assert f.stamp_ms == 2000u32
+}
+
+test "北斗 talker：$BDGSA 记 navMode/星数；$BDGSV 只计数（不污染定位）" {
+  let g: GsaView = t_gsa_view(in S_GSA_BD_ATGM, N_GSA_BD_ATGM)
+  assert g.mode == 3u8
+  assert g.sats == 2u8
+  let d: Diag = t_diag(in S_GSV_BD_ATGM, N_GSV_BD_ATGM)
+  assert d.framed
+  assert d.bad == 0u16
+  assert d.msgs == 1u16
+  assert d.ign == 0u16
+}
+
+test "GPS 与北斗混合流（交替句子）⇒ 同一条解析器都认，且都更新到同一个 Fix" {
+  // 先 GGA（GPS talker），再 RMC（北斗 talker）：后者覆盖定位，两者都不报错
+  let f: Fix = t_run_mixed(in S_GGA_UBLOX, N_GGA_UBLOX, in B_BD_RMC, N_BD_RMC, 3000u32)
+  assert f.valid
+  assert f.talker == nmea.TLK_BD          // 最近一句是北斗
+  assert f.lat_e7 == 226_157_550i32       // 北斗那条的坐标
+  assert f.year == 2016u16
+  assert f.stamp_ms == 3000u32
+}
+
+test "北斗 $GB talker（u-blox 默认）与 $GP 同构：字段逐项相同" {
+  let f: Fix = t_run_body(in B_GB_GGA, N_GB_GGA, 100u32)
+  assert f.valid
+  assert f.talker == nmea.TLK_GB
+  assert f.lat_e7 == 472_852_332i32
+  assert f.lon_e7 == 85_652_650i32
+  assert f.sats == 8u8
+  assert f.alt_cm == 49_960i32
+}
+
+test "无效解（quality = 0）⇒ valid = false，且 position 返回 POS_NO_FIX（不给旧值）" {
+  let f: Fix = t_run_body(in B_NOFIX_GGA, N_NOFIX_GGA, 100u32)
+  assert not f.valid
+  let p: Position = t_pos_body(B_NOFIX_GGA, N_NOFIX_GGA, 100u32, 5000u32)
+  assert p.status == POS_NO_FIX
+  assert p.age_ms == 0u32
+  assert not p.fix.valid
+  assert p.fix.lat_e7 == 0i32
+}
+
+test "position：有效 ⇒ POS_VALID 带数据；超时 ⇒ POS_STALE 且 fix 被清零" {
+  let p: Position = t_pos(in S_GGA_ATGM, N_GGA_ATGM, 1000u32, 2000u32)
+  assert p.status == POS_VALID
+  assert p.age_ms == 0u32
+  assert p.fix.valid
+  assert p.fix.lat_e7 == 226_157_550i32
+  // 3 秒后（timeout 2 秒）⇒ 过期
+  let q: Position = t_pos_later(in S_GGA_ATGM, N_GGA_ATGM, 3000u32, 2000u32)
+  assert q.status == POS_STALE
+  assert q.age_ms == 3000u32
+  assert not q.fix.valid
+  assert q.fix.lat_e7 == 0i32        // ← 旧坐标**不递出去**
+}
+
+test "stale / has_fix / age_ms 三个谓词与 position 一致" {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  assert not has_fix(inout st)
+  assert not stale(inout st, 0u32, 1000u32)
+  assert age_ms(inout st, 0u32) == 0u32
+  feed_bytes(inout line, inout st, in S_GGA_ATGM, N_GGA_ATGM, 10_000u32)
+  assert has_fix(inout st)
+  assert not stale(inout st, 10_500u32, 1000u32)
+  assert age_ms(inout st, 10_500u32) == 500u32
+  assert stale(inout st, 11_001u32, 1000u32)
+}
+
+test "坏校验和 ⇒ 具名错误码（来自 nmea），不产生定位、不计入 msgs" {
+  let d: Diag = t_diag(in S_GGA_BADCS, N_GGA_BADCS)
+  assert not d.framed
+  assert d.bad == 1u16
+  assert d.err == nmea.ERR_BAD_CHECKSUM
+  assert d.msgs == 0u16
+}
+
+test "未知句子 ⇒ 只加 ignored（不是错），且不影响后面的有效句子" {
+  let d: Diag = t_diag(in S_TXT_ATGM, N_TXT_ATGM)
+  assert d.framed
+  assert d.bad == 0u16
+  assert d.ign == 1u16
+  assert d.msgs == 0u16
+  let f: Fix = t_run2(in S_TXT_ATGM, N_TXT_ATGM, in S_GGA_ATGM, N_GGA_ATGM, 700u32)
+  assert f.valid
+  assert f.lat_e7 == 226_157_550i32
+}
+
+test "缺字段 ⇒ 具名 ERR_NO_FIELD，且**不覆盖**上一次有效定位" {
+  let line: Line = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let st: St = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  reset(inout st)
+  feed_bytes(inout line, inout st, in S_GGA_ATGM, N_GGA_ATGM, 1000u32)
+  // 再喂一条缺字段的 GGA（正文现算校验和）：坏解码不该动定位
+  let c: u8 = nmea.checksum(in B_SHORT_GGA, N_SHORT_GGA)
+  feed(inout line, inout st, 36u8, 2000u32)
+  let i: u16 = 0u16
+  while i < N_SHORT_GGA {
+    feed(inout line, inout st, B_SHORT_GGA[i], 2000u32)
+    i = i +% 1u16
+  }
+  feed(inout line, inout st, 42u8, 2000u32)
+  feed(inout line, inout st, hx(c >> 4), 2000u32)
+  feed(inout line, inout st, hx(c and 0x0Fu8), 2000u32)
+  feed(inout line, inout st, 13u8, 2000u32)
+  feed(inout line, inout st, 10u8, 2000u32)
+  assert error(inout st) == nmea.ERR_NO_FIELD
+  assert bad(inout st) == 1u16
+  let f: Fix = last_fix(inout st, 2000u32)
+  assert f.valid
+  assert f.lat_e7 == 226_157_550i32      // 老定位还在（但 stamp 没被刷新）
+  assert f.stamp_ms == 1000u32
+}
+
+test "分片：1/3/7/整段喂入，定位与计数逐一相同（分片只改节奏）" {
+  let a: Split = t_split(in S_GGA_ATGM, N_GGA_ATGM, 1u16)
+  assert a.lat_whole == a.lat_chunked
+  assert a.lon_whole == a.lon_chunked
+  assert a.msgs_whole == a.msgs_chunked
+  assert a.bad_whole == a.bad_chunked
+  assert a.msgs_whole == 1u16
+  let b: Split = t_split(in S_GGA_ATGM, N_GGA_ATGM, 3u16)
+  assert b.lat_whole == b.lat_chunked
+  assert b.msgs_whole == b.msgs_chunked
+  let c: Split = t_split(in S_GGA_ATGM, N_GGA_ATGM, 7u16)
+  assert c.lat_whole == c.lat_chunked
+  assert c.msgs_whole == c.msgs_chunked
+}

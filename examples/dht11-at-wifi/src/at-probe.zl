@@ -1,0 +1,72 @@
+// ════════════════════════════════════════════════════════════════════════════
+// examples/dht11-at-wifi/src/at-probe.zl —— **AT 只读探活**的最小固件（第 ② 步）
+//
+// 这块板子**没有第二个串口**（USART2 的 PA2/PA3 不在芯片包引脚表里 ⇒ 没有本地
+// 调试输出），而 USART1 的 TX 又直接进了 ESP-01S 的 RXD ⇒ 回环也做不到。
+// 所以"ESP 到底回没回话"必须走一条**能证明的路径**：
+//
+//   ① 每 1000 ms 往 USART1 发一句 `AT\r\n`（只有 4 字节，不解析、不下结论）；
+//   ② 每 1 ms 把 USART1 收到的**原始字节**按顺序冻结进 `state.rx`（最多 128 字节，
+//      超出的只计入 `state.total`，不覆盖已冻结的前 128 字节）；
+//   ③ 用 ST-Link/SWD 把 `zl_state` 那段 RAM **读回来**（`zl probe read`）⇒
+//      读到的就是 ESP 真实发出的字节；一个字节都没有 = 模块没回话。
+//
+// 这条路径不依赖 ESP 是否活着，也不依赖任何串口工具（`zl probe read` 只读内存）。
+// 判据：`total > 0` 且 `rx[0..n]` 里能看到 `4F 4B`（"OK"）⇒ AT 通了；
+//       全 0 ⇒ 模块没回话（检查波特率/交叉 TX-RX/供电/共地）。
+//
+// 烧写/读回的命令见同目录 README §2。
+// ════════════════════════════════════════════════════════════════════════════
+import "zhul/bluepill" as board
+
+// ESP-01S：TXD→PA10（USART1_RX）、RXD→PA9（USART1_TX）。
+// 板级包的 `usart1` 绑的是 PA9；芯片驱动按这张表把 RX 配成 PA10
+// （`packages/chip/st/stm32f103c8t6/registers.c` 的 `uart_of()`）。
+periph console: Uart(baud = 115_200) on board.usart1
+
+state S = {
+  // 收到的原始字节（前 128 个，冻结不覆盖）
+  rx: u8[128] = 0
+  // 已冻结进 rx 的字节数（0..128）
+  n: u16 = 0
+  // 累计收到的字节数（会一直长；用它与 n 的差判断"后面还有没有"）
+  total: u32 = 0
+  // 发过多少句 AT
+  sent: u32 = 0
+  // 1ms 心跳：用来区分"固件没跑"与"跑了但模块不回话"
+  tick: u32 = 0
+}
+
+// 收：把一字节冻结进 `rx`（封顶 128；超出的只计入 `total`）。
+// 有界：调用方每拍最多吃 16 个，所以任务里不会有无界循环（E9207）。
+fn store(b: u8) {
+  if state.n < 128u16 {
+    state.rx[state.n] = b
+    state.n = state.n +% 1u16
+  }
+  state.total = state.total +% 1u32
+}
+
+// 收：每 1ms 把 RX 里现有的字节全吃出来（有界：每拍最多 16 个）
+every 1ms {
+  state.tick = state.tick +% 1u32
+  for i in 0u16..16 {
+    let got: bool = false
+    match console.read() {
+      b => {
+        store(b)
+        got = true
+      }
+      Empty => {}
+    }
+    if got == false {
+      break
+    }
+  }
+}
+
+// 发：每 1000ms 一句 `AT\r\n`（ESP 的 AT 固件要求 CRLF 结尾）
+every 1000ms {
+  console.write("AT\r\n") // "AT\r\n"
+  state.sent = state.sent +% 1u32
+}

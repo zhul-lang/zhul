@@ -1,0 +1,18 @@
+# BME280 的 RP2040（Pico 1）最小示例：I²C0 走 GPIO1/GPIO0（SCL/SDA）。
+#
+# 引脚按**数据手册 §1.4.3 Table 2** 挑：RP 的 I2C 是 **SDA 在偶数脚、SCL 在奇数脚**，
+# 语言层只写一个脚（这里写 SCL = GPIO1），SDA 由芯片包按功能表推导成 GPIO0（同一个 I2C0）。
+[package]
+name        = "bme280-rp"
+version     = "0.1.0"
+kind        = "app"
+description = "RP2040 上的 BME280 最小示例：I²C0 SCL=GPIO1 / SDA=GPIO0（FUNCSEL=3）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+target      = "zhul/cortex-m0plus"
+
+[dependencies]
+"raspberrypi/rp2040" = { path = "../../packages/chip/raspberrypi/rp2040" }
+"bosch/bme280"       = { path = "../../packages/driver/bosch/bme280" }

@@ -1,0 +1,16 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是「这个包是什么」，那里是「这颗芯片是什么」。
+#
+# **一型号一包**：同内核不同型号也各自成包 —— Flash/RAM/时钟/引脚/中断向量逐型号不同，
+# 合并成一个包就只能按「最宽松」的那颗写，等于对别的型号静默用错事实。
+# 先例：st/stm32f103c8t6 与 st/stm32f103cbt6 是两个包。
+[package]
+name        = "st/stm32f401ccu6"
+version     = "0.1.0"
+kind        = "chip"
+description = "STM32F401CCU6（Cortex-M4F，256K Flash / 64K RAM，UFQFPN48，最高 84MHz）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stm32", "cortex-m4", "chip"]
+target      = "zhul/cortex-m4f"

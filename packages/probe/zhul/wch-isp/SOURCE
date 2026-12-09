@@ -1,0 +1,149 @@
+# 事实来源
+
+本包的事实分三类，每一类都点名到"文件 + 行/章节"：
+
+1. **协议事实**（帧格式、命令码、校验和、密钥规则）：`ch32-rs/wchisp` 的**原文入库**
+   （下面 §1），`ref = nightly`（commit `553327e…`）；
+2. **每型号硬件事实**（`device_type` / `chip_id` / 进下载模式的引脚 / 串口引脚）：
+   **不写在本包里**，写在芯片包 `wch/ch592f` 的 `[boot.wch-isp]`（同一份 wchisp 的
+   `devices/0x22-CH59x.yaml` 加 WCH 官方评估板说明书）；`zl` 拿不到就点名 `E9320` +
+   `missing = boot.wch-isp`；
+3. **进下载模式的操作步骤**：WCH 官方《CH592EVT Evaluation Board Manual》§4（下面 §2）。
+
+实现：`crates/zl-wch-isp/src/lib.rs`（**每个常量上方都标了文件与行**）。
+包与实现的分工与另两条串口线（`zhul/stm32-an3155`、`zhul/esp32c3-serial`）**完全一样**。
+
+## 1 上游原文（入库副本，逐字节；URL + ref + SHA-256）
+
+- **ref**：`ch32-rs/wchisp` 的 `nightly` / `main` ⇒ commit
+  **`553327eeeea9fdc30414f1e5c74d1ff14b228a26`**（2026-09-28，`https://api.github.com/repos/ch32-rs/wchisp/commits?per_page=1` 的 `sha`）
+- **取法**：`https://raw.githubusercontent.com/ch32-rs/wchisp/553327eeeea9fdc30414f1e5c74d1ff14b228a26/<上游路径>`
+- **许可证**：**GPL-2.0**（仓库根 `LICENSE`，GNU GPL v2 原文，**未改动**）—— 只作**事实核对**
+  入库（当我们实现的依据，不进任何二进制、不做构建依赖；`zl` 一个字节都不需要它）。
+- **入库的副本是逐字节的原文**（因此实现注释里引用的行号可直接在上面复核）：
+
+| 入库路径 | 上游路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| `vendor/wchisp-protocol.rs` | `src/protocol.rs` | 10195 | `f6cea5ccd47d38c8521a7a8aa7178c8ddb2486217d73d91decf5cefd19b6a008` |
+| `vendor/wchisp-constants.rs` | `src/constants.rs` | 1330 | `37ae102065fdb135f08d4b8801cc90109671653bfed554e4c53e7ff177a7f259` |
+| `vendor/wchisp-device.rs` | `src/device.rs` | 9574 | `705717df2b97bf8f172b0f3b131fdc2ba2046f5c724a6aefe673e3b87c27b970` |
+| `vendor/wchisp-flashing.rs` | `src/flashing.rs` | 20042 | `40a354ebbe7207fd4473517dd85799fb0f366f9db1bc602107fd30c03f2eb854` |
+| `vendor/wchisp-transport-mod.rs` | `src/transport/mod.rs` | 1254 | `e4916e3914c38f94dc2412252d6259a14e85b14edc8704edbf7c1833251ac0b4` |
+| `vendor/wchisp-transport-serial.rs` | `src/transport/serial.rs` | 5602 | `3171b6a84e57d5418e7c27f5514a93914a5b281923cb7f8fc25b03fe5846991a` |
+| `vendor/wchisp-transport-usb.rs` | `src/transport/usb.rs` | 13782 | `ab7dd9216b2d2d8e21e105fa75cf46fbc4ca79d8beaa72d96b7eb864b79d4111` |
+| `vendor/wchisp-devices-0x22-CH59x.yaml` | `devices/0x22-CH59x.yaml` | 2274 | `cb629c3b2e5e57f473be0bd4539cfb273a41a6b012c9590cd58ba27e5d1822ca` |
+| `vendor/wchisp-LICENSE` | `LICENSE` | 18092 | `8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643` |
+
+### 1.1 交叉核对（**第二份独立实现**，同一组帧）
+
+`wchisp` 是 Rust 的一份逆向实现。为了让"帧格式"不只系于一份代码，本包另外入库了两份
+**独立实现**，并对同一组字段逐条核对（协议是"两份独立实现 + 一份厂商文档"三重一致的）：
+
+- **`COKPOWEHEU/wch-isp`**（C，commit `5355fbde5e6e73598f2a8f2f20a017b1d3a09f50`）：
+  `vendor/cokpoweehu-wch-isp-main.c`（39864 B，SHA-256 `4174a5da3f082b88657f9b6577c76c7df8a189d6d4a2e3314f5b227f610412fe`）、
+  `vendor/cokpoweehu-wch-isp-wch_if_uart.c`（12901 B，SHA-256 `e5712dcd5e5fac142146fe9bb5bd4fa43f7f3894e2372a3fe9d139849d4a759f`）；
+  许可证 GPL-2.0（其 `LICENSE` 与 wchisp 那份**逐字节相同**，SHA-256 同上）。
+- **`eddy/ch55x` 的 `CH55xtool/usb.c`**（C，commit `5186c6a3e0ced52e32f293c4f765ce9f5d2c5ed6`）：
+  `vendor/ch55xtool-usb.c`（6287 B，SHA-256 `f49e9f8d4048c98e7749959534a676921d7c4dd9f32edcfce6173b03e021d91d`）；
+  许可证 GPL-2.0（文件头声明）。
+
+| 事实 | 三处是否一致 |
+| --- | --- |
+| 请求帧 `57 AB` ＋ cmd ＋ len ＋ data ＋ sum | wchisp `transport/serial.rs:110-120` ✓ ／ COKPOWEHEU `wch_if_uart.c:67-83` ✓（`buf[0]=0x57; buf[1]=0xAB;`）／CH55xtool（USB 传输，帧前缀由 USB 端点承担） |
+| 应答帧 `55 AA` ＋ cmd ＋ `00` ＋ len ＋ data ＋ sum | wchisp `transport/serial.rs:122-162` ✓ ／ COKPOWEHEU `wch_if_uart.c:90-116` ✓（注释逐字节写出这 7 个字段） |
+| 校验和 = 从 cmd 起逐字节相加（不含 `57 AB`/`55 AA`） | wchisp `:115`、`:157` ✓ ／ COKPOWEHEU `:80-81`、`:121-122` ✓ |
+| `IDENTIFY` 载荷 = `00 00 "MCU ISP & WCH.CN"`（len = `0x12`） | wchisp `protocol.rs:147-158` ✓ ／ COKPOWEHEU `main.c:101-105` ✓ ／ CH55xtool `usb.c:33` ✓（`"\xA1\x12\x00\x52\x11MCU ISP & WCH.CN"`） |
+| `IDENTIFY` 应答 `data[0]` = `chip_id`、`data[1]` = `device_type` | wchisp `flashing.rs:26-34` ✓ ／ COKPOWEHEU `main.c:105-107` ✓ |
+| `READ_CONFIG`：请求 2 字节掩码；应答 `data[0..2]` = 回显掩码，配置字从 `data[2]` 起 | wchisp `protocol.rs:205-208` ＋ `flashing.rs:48-63` ✓ ／ COKPOWEHEU `main.c:111-137` ✓（`retmask`、`&buf[2]`）／ CH55xtool `usb.c:34` ✓（`{0xa7, 0x02, 0x00, 0x1f, 0x00}`） |
+| `ERASE`：4 字节扇区数 u32 LE；应答 2 字节状态必须为 0 | wchisp `protocol.rs:171-175` ✓ ／ COKPOWEHEU `main.c:174-188` ✓ |
+| `PROGRAM`/`VERIFY`：len = 5+n，data = 地址 u32 ＋ padding(1) ＋ 数据（XOR 密钥） | wchisp `protocol.rs:176-204` ＋ `flashing.rs:423-454` ✓ ／ COKPOWEHEU `main.c:191-215` ✓ ／ CH55xtool `usb.c:157-165` ✓（`cmd[1] = (n + 5)`、`cmd[7] = 56`） |
+| XOR 密钥：`s = ΣUID` ⇒ `key=[s;8]`、`key[7] += chip_id` | wchisp `flashing.rs:535-544` ✓ ／ COKPOWEHEU `main.c:146-166` ✓ ／ CH55xtool `usb.c:157-161` ✓（`i % 8 == 7` 时 `^ (chk_sum + chipid)`） |
+| `ISP_END`：len = 1，reason `1` = 复位并跑用户程序 | wchisp `protocol.rs:159` ＋ `flashing.rs:197-204` ✓ ／ CH55xtool `usb.c:40-41` ✓ |
+| `DATA_READ`：len = 6，地址 u32 ＋ 长度 u16；一次 ≤ `0x3A` | wchisp `protocol.rs:217-225` ＋ `flashing.rs:381-421` ✓（只有 wchisp 实现它） |
+
+### 1.2 逐条事实 → 出处（行号指上面那两份入库副本）
+
+| 事实 | 值 | 出处（入库文件:行） |
+| --- | --- | --- |
+| 命令码 | `A1/A2/A3/A4/A5/A6/A7/A8/A9/AA/AB/C5` | `wchisp-constants.rs:25-38` |
+| 请求前缀 / 应答前缀 | `57 AB` / `55 AA` | `wchisp-transport-serial.rs:113`、`:130` |
+| 校验和覆盖范围 | `cmd` ＋ `len` ＋ data（**不含**前缀） | `wchisp-transport-serial.rs:115`、`:157`；`cokpoweehu-wch-isp-wch_if_uart.c:80-81` |
+| `IDENTIFY` 的 `len` | `0x12`（`device_id`＋`device_type`＋16 字节魔数） | `wchisp-protocol.rs:153-156` |
+| 配置掩码 | `0x07` RDPR/USER/DATA/WPR、`0x08` BTVER、`0x10` UID、`0x1F` 全部 | `wchisp-constants.rs:16-22` |
+| 配置数据里 BTVER 的偏移 | `12`（`payload[14..18]` 减去 2 字节掩码回显） | `wchisp-flashing.rs:51` |
+| 配置数据里 UID 的偏移 | `16`（`payload[18..]` 减去 2 字节掩码回显） | `wchisp-flashing.rs:63` |
+| 密钥种子 | **30 字节全零**（`vec![0; 0x1e]`） | `wchisp-flashing.rs:213` |
+| 密钥校验和 | 8 字节密钥逐字节相加 | `wchisp-flashing.rs:210`、`:216` |
+| 扇区长度 | `1024` | `wchisp-constants.rs:4` |
+| 最小擦除扇区数 | `8`（`device_type != 0x10`） | `wchisp-device.rs:223-229` |
+| UID 长度 | `8`（`device_type != 0x11`） | `wchisp-device.rs:232-238` |
+| 写块大小 | `56` 字节（8 的倍数） | `wchisp-flashing.rs:218` |
+| 末块对齐 | COKPOWEHEU 补齐到 8 字节、补齐字节解码为 `0x00` | `cokpoweehu-wch-isp-main.c:203-207` |
+| 收尾空写 | 写完必须再发一次空数据 `PROGRAM` | `wchisp-flashing.rs:227-228` |
+| `VERIFY` 的判据 | 应答 `data[0] == 0x00` | `wchisp-flashing.rs:452` |
+| `DATA_READ` 单次上限 | `0x3A` 字节 | `wchisp-flashing.rs:382` |
+| 命令超时 | `1000 ms` | `wchisp-transport-mod.rs:14` |
+| 擦除超时 | `5000 ms` | `wchisp-flashing.rs:468` |
+| 单块写入超时 | `300 ms` | `wchisp-flashing.rs:429` |
+| 串口默认波特率 | `115200`（`set_baudrate` 必须先按 115200 打开） | `wchisp-transport-serial.rs:11`、`:24`、`:65-73` |
+| `SET_BAUD` 不支持时的标记 | `0xFE` | `wchisp-transport-serial.rs:97` |
+| 应答命令码必须回显 | `req[0] == resp[0]` | `wchisp-transport-mod.rs:33` |
+| 内置 USB 的 VID/PID | `0x4348` 或 `0x1A86` ＋ `0x55E0` | `wchisp-transport-usb.rs:42-43` |
+| 每型号：CH59x 家族 | `mcu_type 0x12` ⇒ `device_type 0x22`、支持 USB 与串口 | `wchisp-devices-0x22-CH59x.yaml`（`mcu_type:`／`device_type:`／`support_usb`／`support_serial`）；`wchisp-device.rs:218-221`（`device_type = mcu_type + 0x10`） |
+| 每型号：CH592 | `chip_id 0x92`（十进制 146）、CodeFlash `458752`、DataFlash `32768` | `wchisp-devices-0x22-CH59x.yaml`（`variants:` 的 `CH592`） |
+| 每型号：CH591 | `chip_id 0x91`、CodeFlash `196608`（**与 CH592 不同** ⇒ 不能套用） | 同上（`variants:` 的 `CH591`） |
+| 每型号：CH32V00x 家族 | `mcu_type 0x11` ⇒ `device_type 0x21`、`support_usb: false` / `support_serial: true` | `devices/0x21-CH32V00x.yaml`（commit `553327ee…`，3826 B，SHA-256 `1009b9ca374bfc06925de721b846b5b3696e46d6693d0afb0efc05fb3b3fbd99`；**不在本包 vendor/ 里**，按 URL+ref 重取核对）；`wchisp-device.rs:218-221`（`device_type = mcu_type + 0x10`） |
+| 每型号：CH32V003F4P6 | `chip_id 0x30`、CodeFlash `16384` | 同上（`variants:` 的 `CH32V003F4P6`；同族 F4U6/A4M6/J4M6 = `0x31/0x32/0x33`，**一律不套用**） |
+| 每型号：CH32V003 的进法 | **没有下载引脚**；进 BOOT = 用户区 `FLASH_STATR.MODE=1` + 软复位，或冷上电按 `USER.START_MODE` | `README.md`「CH32V00x Notes」（commit `553327ee…`，182 行，SHA-256 `7dbb098a0f6b005c32112a280f238175c7b4e60d376494908a2ce70947ba933b`）+ WCH《CH32V00x Evaluation Board Reference》V1.3 §3.3 p.7 + CH32V003 RM V1.6 §16.3.4 p.173／§16.5 p.180（出处逐条在芯片包 `wch/ch32v003/SOURCE`「ISP 下载模式」一节） |
+| 每型号：CH32V003 的串口 | USART1 `PD5(TX)` / `PD6(RX)` | 官方《CH32V00x Evaluation Board Reference》V1.3 §3.3 p.7「only support serial port download (PD5, PD6)」（`openwch/ch32v003@4e1b7437`，2757209 B，SHA-256 `c565840f62a98b79c34726c2a02b2a88b2202983faef184713fbbc5876606d6d`） |
+
+## 2 官方文档（进下载模式的操作步骤）
+
+> **这一节只适用 CH59x。** CH32V003 **没有**「引脚接地进 BootLoader」这条路（WCH 与 wchisp 的原文都在芯片包 `wch/ch32v003/SOURCE`「ISP 下载模式」一节）：`zl` 的提示现在**逐字**取芯片包的`[boot.wch-isp] activation`，所以同一段代码对 CH592 说 PB22、对 CH32V003 说 `FLASH_STATR.MODE`。
+
+- **来源**：WCH 官方仓库 `openwch/ch592` 的 `EVT/PUB/CH592EVT Evaluation Board Manual.pdf`，
+  ref = commit **`a46e0086f1ffb5e5502703970bff94888e67f4cb`**
+  （`https://api.github.com/repos/openwch/ch592/commits?per_page=1` 的 `sha`），
+  入库副本 `vendor/CH592EVT_Evaluation_Board_Manual.pdf`（1092859 B，
+  SHA-256 `c8ea324b0e156b6604c38a43c9a7c554cd9bf88c94bfb5d6d28fe09eb71b7062`）。
+- **许可证**：WCH 官方发布文档（`openwch/ch592` 仓库为 Apache-2.0；该 PDF 为厂商资料，
+  只作**事实核对**入库，不做构建依赖、不进任何二进制）。
+- **§4 "ISP (take CH592 as example)" 的原文事实**（逐条）：
+  - "Default pin to download boot: **PB22**;" —— 进 BootLoader 的默认引脚是 PB22；
+  - "Download via USB: USB interface;" / "Download via serial port: **Serial port 1 (PA8/PA9)**.
+    **Button-free downloading is supported**." —— 两条下载路径与串口引脚；
+  - **串口下载步骤**：Step 1 打开 WCHISPTool 选型号/下载方式/串口 → "Step 2: Connect the MCU's
+    **PB22 pin to GND** (MCU is **not powered on** in this process)." → "Step 3: **Supply power** to
+    the download board." → Step 4 点 Download；"Button-free download method: Step 1 -> Step 4 -> Step 5."
+  - **USB 下载步骤**：Step 2 同样是 "Connect the MCU's **PB22 pin to GND** (do not power on the MCU
+    during this process)" → "Step 3: Connect the download board to the computer via USB cable,
+    and power the download board." → Step 4 工具检测到 "USB device" → Step 5 下载。
+  ⇒ **本后端给用户的提示就是这一段**（`[boot.wch-isp] activation` 与 `reason = download-mode`
+  的 note 逐字来自它）：**PB22 接地（评估板 = 按住 DOWNLOAD 键）→ 上电/复位 → 松开**；
+  这与"先上电再按"的顺序**不同**，所以必须写清（否则用户按不进去）。
+
+## 3 与另两条串口线共用、不重复论证的部分
+
+- **命令面 / 报告 / 退出码**：`spec/probes.md` §1–§3、§5、§7、§8（后端无关）；
+- **`present` 的判定**：`spec/probes.md` §6.3（`--port` 打得开才算在）；
+- **`--port` 是唯一指定串口的方式**：缺了是用法错 `E9309`；打不开是 `E9321`。
+
+## 4 未核实 / 未验证（宁可标出来，不编造）
+
+- **真板未验证**：本机没有 CH592F 板子（`zl probe list --format json` 的 `result.serialPorts`
+  里没有 WCH 的串口设备）⇒「PB22 接地进 BootLoader」「串口握手」「真烧一个镜像」全部
+  **未在真机上跑过**。协议层用**假串口**逐字节断言（`cargo test -p zl-wch-isp`），
+  CLI 层离线路径有断言（`cargo test -p zl --test ch592f_serial`）。
+- **CodeFlash 读不回来**：协议里**没有**读 CodeFlash 的命令（唯一的读命令 `DATA_READ` 读的是
+  DataFlash）⇒ `verify` 是**芯片内部比对**（报告 `verifyMethod = "wch-isp-chip-verify"`、
+  `readbackChecked = false`），**不是**"读回逐字节对账"。
+- **末块 8 字节对齐**：三个独立实现**一致地暗示**（56 字节分块 / 显式补齐到 8 / 固定 56），
+  但**厂商文档没有这句话** ⇒ 标为推断，补了几个字节在报告 `padded` 里可见。
+- **`SET_BAUD`（`0xC5`）**：帧构造与应答判据已实现并有逐字节断言，但"改波特率后**重开串口**"
+  这条路径**真机未验证** ⇒ 本轮 CLI 不用它（`--baud` 非 115200 时点名 `E9320` +
+  `missing = "set-baud-reopen"`，**不静默假装切成功**）。
+- **内置 USB 下载未做**：那条路是 WCH 自有 vendor USB 设备（VID `0x4348`/`0x1A86` ＋ PID `0x55E0`），
+  要引 libusb 一类的新依赖（本仓库硬规矩：离线即可构建、不加依赖）⇒ 本后端**只做串口**，
+  问到 USB 就点名 `E9320`（`missing = "usb-isp"`）。
+- **`padding` 字节的语义**：三个实现分别用随机数 / 固定 56 / 固定 0，且注释都说"引导程序忽略它"
+  ⇒ 本实现固定写 `0x00` 并**不**声称它是校验和（协议里已有独立的 XOR 密钥校验和）。

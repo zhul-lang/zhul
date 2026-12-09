@@ -1,0 +1,13 @@
+# zhul/gps 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/gps"
+version     = "0.1.0"
+kind        = "driver"
+description = "GNSS 模块（u-blox NEO-6M / 中科微 ATGM336H）的 NMEA 驱动：逐字节 feed、语义 Fix、最近有效定位与超时判据"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gps", "gnss", "beidou", "nmea", "atgm336h"]
+
+[dependencies]
+"zhul/nmea" = { path = "../../../protocol/zhul/nmea" }

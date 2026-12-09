@@ -1,0 +1,13 @@
+{
+  "name": "ebnf",
+  "scopeName": "source.ebnf",
+  "fileTypes": ["ebnf"],
+  "patterns": [
+    { "name": "comment.line.ebnf", "match": "\\(\\*.*?\\*\\)" },
+    { "name": "string.quoted.double.ebnf", "begin": "\"", "end": "\"" },
+    { "name": "constant.other.ebnf", "match": "\\b[0-9]+\\b" },
+    { "name": "entity.name.type.ebnf", "match": "^\\s*[A-Za-z][A-Za-z0-9_-]*(?=\\s*=)" },
+    { "name": "keyword.operator.ebnf", "match": "(::=|\\||\\*|\\+\\?|\\?|\\[|\\]|\\(|\\)|\\{|\\})" },
+    { "name": "support.class.ebnf", "match": "\\b[A-Z][A-Za-z0-9_-]*\\b" }
+  ]
+}

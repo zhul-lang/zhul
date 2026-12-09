@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/stlink"
+version     = "0.1.0"
+kind        = "probe"
+description = "ST-Link 探针：用 st-flash 把 app.bin 写进芯片（SWD）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stlink", "swd", "flash", "probe"]

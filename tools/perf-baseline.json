@@ -1,0 +1,46 @@
+{
+  "workloads": {
+    "blink": {
+      "flash_bytes": 6152,
+      "flash_bytes_release": 3628,
+      "host_seconds": 0.011783666999999998,
+      "host_seconds_release": 0.005821833000000609,
+      "compile_seconds": 1.1578008749999995,
+      "compile_seconds_warm": 0.8321531249999996
+    },
+    "street-light": {
+      "flash_bytes": 6580,
+      "flash_bytes_release": 3652,
+      "host_seconds": 0.019685041999998987,
+      "host_seconds_release": 0.0069075000000005105,
+      "compile_seconds": 1.159262124999998,
+      "compile_seconds_warm": 0.8743368750000009
+    },
+    "running-light": {
+      "flash_bytes": 3220,
+      "flash_bytes_release": 1784,
+      "host_seconds": 0.011246165999999391,
+      "host_seconds_release": 0.005552333000004239,
+      "compile_seconds": 1.1579013339999946,
+      "compile_seconds_warm": 0.9425642920000001
+    },
+    "record-point": {
+      "flash_bytes": 876,
+      "flash_bytes_release": 668,
+      "host_seconds": 0.01539158299999599,
+      "host_seconds_release": 0.00528291599999875,
+      "compile_seconds": 1.1401775830000034,
+      "compile_seconds_warm": 0.8240358749999999
+    }
+  },
+  "native": {
+    "native-backend": {
+      "steps": 47,
+      "cycles": 88
+    },
+    "bench-kernel": {
+      "steps": 6061,
+      "cycles": 8613
+    }
+  }
+}

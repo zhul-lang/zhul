@@ -1,0 +1,10 @@
+[package]
+name        = "stc/stc8h8k64u"
+version     = "0.1.0"
+kind        = "chip"
+description = "STC STC8H8K64U（8051/1T，64 KB Flash，DATA 128 B / IDATA 128 B / XDATA 8192 B，USB 型）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stc", "stc8h", "8051", "mcs51"]
+target      = "stc/mcs51"

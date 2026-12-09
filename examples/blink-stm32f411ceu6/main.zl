@@ -1,0 +1,20 @@
+// st/stm32f411ceu6 的最小真机档示例：把一颗普通 GPIO 引脚按输出用起来（周期任务 + 引脚链路）。
+//
+// 跑法（Arm）：zl build --target zhul/cortex-m4f examples/blink-stm32f411ceu6/main.zl
+// 跑法（RISC-V，本机需要带 riscv32 后端的 clang）：
+//   zl build --target zhul/cortex-m4f --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-stm32f411ceu6/main.zl
+//
+// 注意：**这颗引脚不是"板载 LED"** —— 板载 LED 是板级包的事实，不是芯片包的事实。
+// 这里只是把 PA5 当输出引脚用，验证「[pin.*] 能力 → 引脚描述符 → GPIO 驱动」这条链真的编进去了。
+import "st/stm32f411ceu6" as chip
+
+periph led: Gpio.Output on chip.pa5
+
+state Beat = {
+  n: u32 = 1
+}
+
+every 100ms {
+  state.n = state.n +% 1
+  led.set(state.n % 2u32 == 0u32)
+}

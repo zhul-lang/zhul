@@ -1,0 +1,21 @@
+// 事件处理器：UART 收到一整行时触发（main 上下文轮询，docs/04 §8）。
+// 跑法： zl build --run examples/uart-event/main.zy
+import "zhul/bluepill" as board
+
+periph console: Uart(baud = 115_200) on board.usart1
+periph led: Gpio.Output on board.led1
+
+state Ev = {
+  lines: u16 = 0
+  toggles: u8 = 0
+}
+
+on console.rx_line(max = 80) {
+  state.lines = state.lines +% 1
+  state.toggles = state.toggles +% 1
+  led.toggle()
+}
+
+every 500ms {
+  led.set(false)
+}

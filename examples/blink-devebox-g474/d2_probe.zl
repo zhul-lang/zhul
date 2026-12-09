@@ -1,0 +1,46 @@
+// 找 D2（兼顾"高电平点亮"和"低电平点亮"两种极性）
+// 每根脚占 2 秒：先【拉低 1 秒】再【拉高 1 秒】⇒ 低电平点亮的 LED 会在"拉低"那段亮，反之在"拉高"那段亮。
+// 顺序：第 1 秒=PC0 低电平 … 第 2 秒=PC0 高电平，然后 PC1，依此类推（8 根，16 秒一轮）。
+import "st/stm32g474ret6" as chip
+
+periph led: Gpio.Output on chip.pc13   // D1 参照（常亮）
+periph o0: Gpio.Output on chip.pc0
+periph o1: Gpio.Output on chip.pc1
+periph o2: Gpio.Output on chip.pc2
+periph o3: Gpio.Output on chip.pc3
+periph o4: Gpio.Output on chip.pc4
+periph o5: Gpio.Output on chip.pc5
+periph o6: Gpio.Output on chip.pc6
+periph o7: Gpio.Output on chip.pc7
+
+state Beat = { n: u32 = 0 }
+
+every 1000ms {
+  led.set(true)
+  o0.set(false)
+  o1.set(false)
+  o2.set(false)
+  o3.set(false)
+  o4.set(false)
+  o5.set(false)
+  o6.set(false)
+  o7.set(false)
+  let k: u32 = state.n % 16u32
+  if k == 0u32  { o0.set(false) }
+  if k == 1u32  { o0.set(true) }
+  if k == 2u32  { o1.set(false) }
+  if k == 3u32  { o1.set(true) }
+  if k == 4u32  { o2.set(false) }
+  if k == 5u32  { o2.set(true) }
+  if k == 6u32  { o3.set(false) }
+  if k == 7u32  { o3.set(true) }
+  if k == 8u32  { o4.set(false) }
+  if k == 9u32  { o4.set(true) }
+  if k == 10u32 { o5.set(false) }
+  if k == 11u32 { o5.set(true) }
+  if k == 12u32 { o6.set(false) }
+  if k == 13u32 { o6.set(true) }
+  if k == 14u32 { o7.set(false) }
+  if k == 15u32 { o7.set(true) }
+  state.n = state.n +% 1
+}

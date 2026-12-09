@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/esp32c3-serial"
+version     = "0.1.0"
+kind        = "probe"
+description = "ESP32-C3 串口烧写探针：走芯片自带 ROM 下载协议（SLIP 帧 + SYNC/FLASH_*），内置 USB Serial/JTAG 免驱，不需要任何 host 工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32c3", "serial", "esp-rom", "probe"]

@@ -1,0 +1,13 @@
+# ESP32-S3 I²C 主机（I2C0）：往一个 EEPROM 类从机写一个字节，并打印一行确认。
+[package]
+name        = "examples/i2c-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 I²C 主机（I2C0，GPIO 矩阵 89/90）向 0x50 从机写 1 字节并从 UART 打印"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "i2c", "i2c0", "codegen"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

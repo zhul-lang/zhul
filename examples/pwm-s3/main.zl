@@ -1,0 +1,38 @@
+// **ESP32-S3（Xtensa LX7）的 PWM 输出样本**：1 kHz、占空比 10% → 20% → … → 90% → 100%
+// （从 `state.level` 运行期表达式调 `pwm.set(...)`，验证运行期百分比路径）。
+//
+// 用到的能力与出处（`crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `PwmFacts` 里逐条带页号）：
+//
+//   1. **LEDC 通道 0**（基址 `0x6001_9000`，TRM p.408；第 35 章 p.1310 起）：`fn main` 入口初始化
+//      SYSCON 开 LEDC 时钟/复位脉冲（`SYSTEM_LEDC_CLK_EN/RST` = PERIP_CLK_EN0/_RST_EN0 **bit12，
+//      时钟门复位值 0**，TRM p.831/p.833）→ `LEDC_CONF`（CLK_EN｜APB_CLK_SEL=1）→ `LEDC_TIMER0_CONF`
+//      （小数分频 `A+B/256`，p.1312；`fPWM = f_clk/(CLK_DIV·2^DUTY_RES)`，p.1313）→ 通道 0。
+//   2. **占空比**：`duty = round(percent·2^DUTY_RES/100)`（四舍五入），写 `LEDC_CH0_DUTY`（bits18:0，
+//      p.1321）并置 `PARA_UP_CH0`（**新值在下次计数器溢出生效**，p.1313/p.1315）。
+//   3. **引脚经 GPIO 矩阵**（LEDC 的 IO MUX 直连 = no）：`ledc_ls_sig_out0` = 信号 **73**
+//      （TRM p.485–486 Table 6.11-1），`GPIO_FUNC11_OUT_SEL_CFG` 的 `OUT_SEL=73`＋`OEN_SEL=0`（p.508），
+//      IO_MUX `MCU_SEL=1`（p.477/p.514）；引脚 **GPIO11**（Datasheet p.16）。
+//
+// **未验证 ✗**：本机没有 S3 板、没有示波器 ⇒ 波形一次都没量过；**APB=80 MHz 是假设**（本后端不配时钟树，
+// 频率由 `fPWM = f_clk/(CLK_DIV·2^DUTY_RES)` 推出，实际频率取决于二级引导配的 APB 时钟）。
+// **未做 ✗**：`invert`/`complementary`/`dead_time_ns`（MIR 里还没有字段）、多通道、渐变/中断/dither。
+import "espressif/esp32s3" as chip
+
+// PWM 通道 0 的输出脚固定是 **GPIO11**（芯片包 `[pin.gpio11]` 的 caps 含 `Pwm`）；
+// 频率 1 kHz 在 LEDC 可表示范围（约 4.77 Hz .. 40 MHz）内。
+periph pwm: Pwm(hz = 1_000) on chip.gpio11
+
+state S = {
+  level: u8 = 10
+}
+
+fn main() {
+  // 编译期常量 50% ⇒ 下译期直接算成 DUTY，不占运行期软乘/软除。
+  pwm.set(50u8)
+  // 运行期表达式 ⇒ 后端先做 `percent ≤ 100` 检查（越界 ⇒ a2=5 + ILL），再用软乘/软除助手算 DUTY。
+  while state.level < 90u8 {
+    state.level = state.level + 10u8
+    pwm.set(state.level)
+  }
+  pwm.set(100u8)
+}

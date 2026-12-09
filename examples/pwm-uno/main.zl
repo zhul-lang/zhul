@@ -1,0 +1,53 @@
+// **Arduino UNO PWM 呼吸灯**：Timer1 Fast PWM（WGM13:0 = 14，TOP = ICR1）在 **PB1（OC1A）**
+// 上输出 1 kHz，占空比每 20 ms ±5%，在 0→100→0 之间来回。
+//
+// 用到的能力与出处（`crates/zl-cgen-avr/src/lib.rs` 的模块头与芯片包 `SOURCE §10` 里逐条带页号）：
+//
+//   1. `Pwm(hz = 1_000) on chip.pb1`：**PB1 = OC1A**（数据手册 **p.3 Figure 1-1**）；Timer1 是 16 位、
+//      两个独立输出比较单元；Fast PWM 模式 **WGM13:0 = 14（TOP = ICR1）**（**Table 15-5 p.109**）。
+//      初始化：`TCCR1B=0` 停表 → `TCCR1A=0x02`（WGM11，COM 先断）→ `ICR1=TOP`（16 位寄存器**高字节先**，
+//      §15.3 p.91-93）→ `DDRB.PB1=1`/`PORTB.PB1=0` → `TCCR1B=0x18|CS`（WGM13:12 + 预分频，Table 15-6 p.110）；
+//      `fOCnxPWM = F_CPU/(N·(1+TOP))`（**§15.9.3 p.102**）；1 kHz/16 MHz ⇒ TOP=15999、N=1。
+//   2. `lamp.set(state.level)`（**运行期** percent）：后端算 `high = round(p·(TOP+1)/100)`、`OCR1A = high − 1`
+//      （非反相：BOTTOM 置位、比较匹配清零，**§15.9.3 p.101**）；p=0/p=100 用 **COM 位断开 + GPIO 电平**表达
+//      （`OCR=0` 撞拍、`OCR=TOP` 是手册特例，**Table 15-3 注 1 p.108**）⇒ 端点确定。
+//   3. `every 20ms { … }`：**Timer0** 溢出中断（与 Timer1 PWM 是两个定时器，互不冲突；Timer0 的 PWM 脚
+//      PD6/PD5 会被后端点名"Timer0 已给 every/仅 8 位"）。
+//   4. `state.level: u8` / `state.up: bool`：SRAM 状态。
+//
+// **未验证 ✗**：本机没有 UNO 板/示波器 ⇒ **波形一次都没量过**；证据是 `zl-avr-sim` 的**寄存器级真跑**
+// （25% ⇒ `TCCR1A=0x82`、`TCCR1B=0x19`、`ICR1=15999`、`OCR1A=3999`；运行期 40% ⇒ OCR=6399；端点/越界）
+// 与构建产物（**sim 未建模 Timer1 计数/OC 输出 ⇒ 没有"25% ⇒ 高电平 25% 周期"的时序真跑**）。
+import "arduino/uno" as board
+import "microchip/atmega328p" as chip
+
+// UNO 的 Timer1 通道 A = PB1（OC1A，p.3）；1 kHz 由板级 16 MHz 算（TOP=15999，N=1）。
+periph lamp: Pwm(hz = 1_000) on chip.pb1
+
+state S = {
+  level: u8 = 0
+  up:    bool = true
+}
+
+every 20ms {
+  if state.up {
+    state.level = state.level + 5u8
+    if state.level >= 100u8 {
+      state.level = 100u8
+      state.up = false
+    }
+  } else {
+    if state.level <= 5u8 {
+      state.level = 0u8
+      state.up = true
+    } else {
+      state.level = state.level - 5u8
+    }
+  }
+  lamp.set(state.level)
+}
+
+fn main() {
+  // 上电先给 0%（COM 断开 + PB1 低电平）。
+  lamp.set(0u8)
+}

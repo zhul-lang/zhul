@@ -1,0 +1,57 @@
+# 板级包：GD32F103C8T6 通用核心板 / 最小系统板（spec/packages.md §3、§4.4、§7.6）
+#
+# 本包只写**有来源的板级事实**（逐条见 SOURCE）；缺来源的一条都不写：
+#   [clock]  **8 MHz 晶振（HXTAL）→ PREDV0=/2 → PLL ×27 → SYSCLK = 108 MHz**
+#            （GD 官方 `system_clock_108m_hxtal()` 的配置：GD32F10x User Manual
+#            §5.3.2 p.90-91 的 PREDV0=/2 与 PLLMF；厂商 `system_gd32f10x.c`）。
+#            HXTAL 4~16MHz：GD32F103xx Datasheet Table 2-1/引脚表。
+#            但"这块板子上真的焊了 8 MHz 晶振"**尚未验证**（没有原理图、没有实物）。
+#   LED      **一个都没写**：这块板没有可考的板厂型号/原理图，LED 接在哪根脚上
+#            没有来源 ⇒ 宁可空着，也不写"应该是 PC13"。
+#
+# **108 MHz 现在写得出来了**：以前 `[clock]` 只收整数倍频，而 `108 / 8 = 13.5` ⇒
+# 构建期 `E9104`，只能退回 8 MHz 直连（`docs/15` §S64 的缺口）。本批给 `zl-pkg` 的
+# `BoardClock` 加了 **`pll_input_div`（PREDV0）**：`(HSE / 2) × 27 = 108 MHz` 里的
+# 27 是整数，芯片包的 `zl_gd32_pll_cfg()` 本来就能算（它按 HSE→SYSCLK 反推 PREDV0
+# 与 PLLMF），缺的只是清单表达能力。取值见 `[clock]` 的 `pll_input_div = 2`。
+#
+# 非 1 的 `pll_input_div` / 分数倍频**只对"自己接管时钟"的芯片包放行**（`registers.c`
+# 里定义 `zl_clock_init`，本芯片包就是）；别的芯片包写了会在构建期被 `E9104` 点名，
+# 因为运行时那份 `zl_clock_init` 只认整数 `ZL_CLOCK_PLL_MUL`、不认识 PREDV0。
+[package]
+name        = "gigadevice/gd32f103c8t6_core"
+version     = "0.1.0"
+kind        = "board"
+description = "GD32F103C8T6 通用核心板（8 MHz 晶振 → PREDV0=/2 ×27 = 108 MHz；LED 未声明）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gigadevice", "gd32f103", "cortex-m3", "core", "board"]
+target      = "zhul/cortex-m3"
+
+# 板子的时钟事实（来源与原文见 SOURCE）：
+#   • `hse_hz = 8_000_000`：GD32F103 的 HXTAL 支路是 4~16 MHz（Datasheet 引脚表 p.42
+#     的 OSCIN/OSCOUT 与 §2.6.4；厂商固件库 `system_gd32f10x.c` 的 108MHz 档按 8 MHz
+#     算 `CK_HXTAL/2*27`，GD32F103C 系列的官方评估板也是 8 MHz）；
+#   • `sysclk_hz = 108_000_000`：芯片上限（`chip.toml` 的 `max_sysclk_hz`，出处是厂商
+#     Keil pack 的 `<processor Dclock="108000000"/>`）与 GD 官方 108MHz 档一致；
+#   • `pll_input_div = 2`：**PREDV0=/2**（UM §5.3.2 p.90-91），PLL 输入 = 4 MHz，
+#     再 ×27 = 108 MHz（PLLMF 的 5 位编码 `zl_gd32_pllmf_bits()` 已按 5 位算出 27）。
+#
+# 这几个值不是装饰：芯片包的 `zl_clock_init()` 按它们生成时钟序列（`zl build` 注入
+# `-DZL_CLOCK_HSE_HZ/-DZL_CLOCK_SYSCLK_HZ`），SysTick 的 1ms 重装值 = SYSCLK/1000。
+# 芯片包声明了 `ZL_CHIP_REQUIRES_BOARD_CLOCK` ⇒ 没有 `[clock]` 的工程构建期就报 E9104。
+#
+# **未验证（如实标注）**：①`hse_hz` 是"这块板用 8 MHz 晶振"这一条的**假设值**
+# （取值本身有厂商原文，但"板上真的焊了它"没有原理图可证）；②108 MHz 档**没有上过板**
+# （本机没有这块板、也没有 ST-Link）—— 宿主夹具的 108MHz 变体 106 条断言全过，
+# 但那只能证明寄存器序列与换算，不证明晶振真的起振、PLL 真的锁在 108 MHz。
+# 换晶振就改 `hse_hz`；写错会在运行期被芯片包的 HXTAL 起振超时**点名停机**
+# （`时钟：HXTAL 未起振（检查板级 [clock] 的 hse_hz 与板载晶振）`）。
+[clock]
+hse_hz        = 8_000_000
+sysclk_hz     = 108_000_000
+pll_input_div = 2
+
+[dependencies]
+"gigadevice/gd32f103c8t6" = { path = "../../../chip/gigadevice/gd32f103c8t6" }

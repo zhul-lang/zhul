@@ -1,0 +1,54 @@
+// ESP32-C6 真机：**BLE 广播** —— 手机蓝牙列表里出现 `ZL-C6-BLE`。
+//
+// 这条示例要证明的是一条**能看见结果**的链：
+//   ① 芯片包 `espressif/esp32c6` 的 `vendor/idf/` 把同一 commit 的三份 BT 归档
+//      （`libbt.a` = Bluedroid、`libble_app.a` = C6 的 BLE 控制器、`libbtbb.a` = BT 基带）
+//      链进固件（出处 / commit / 每份 SHA-256 见该包 `vendor/idf/SOURCE.md`）；
+//   ② 语言层的 `Bluetooth.ble_advertise` 真的发出来（`spec/stdlib.json` 的模板 →
+//      芯片包 `bt.c` 的 `zl_bt_ble_advertise`）；
+//   ③ **手机打开蓝牙能扫到 `ZL-C6-BLE`** —— 这是"真的在发射"的唯一证据；
+//      串口那行 `BLE advertising as ZL-C6-BLE` 只证明 start_advertising 被接受。
+//
+// ## 为什么只做广播、不做 GATT
+//
+// 广播已经足够回答"蓝牙能不能用"：手机列表里出现名字 = 射频在发、广播包格式对、
+// 设备名被正确编进 Complete Local Name。GATT 服务/连接/配对是另一层（见
+// `examples/ble-advertise-c6/README.md` 的「没做什么」一节），本轮不做、也不宣称做了。
+//
+// ## 为什么用 `busy_wait_us` 而不是 `every`
+//
+// 与 `examples/wifi-ap-c6` 同一条理由：C6 的**裸机**档没有节拍源；IDF 档虽然有节拍了，
+// 但这里根本不需要定时器 —— 广播是射频自己按 20..40 ms 的间隔重复发，主循环只要
+// 偶尔查一下状态，少一个依赖少一处风险。
+import "espressif/esp32c6" as chip
+
+// 蓝牙单实例硬件（一颗芯片一个 BT 控制器）⇒ `periph` **不写 `on`**（不是一根脚）。
+periph bt: Bluetooth
+
+state S = {
+  // `ble_advertise` 的具名状态码：0 = 已开始广播。release 档没有 dbg 输出，所以状态码
+  // 进 state：失败时主循环停在原地（不重试成死循环刷日志、也不假装广播开了）。
+  rc: u32 = 0,
+  // `advertising()` 最近一次读到的状态：1 = 广播开着，0 = 没开。
+  running: u32 = 0,
+  // 主循环轮数（每 2 s +1）—— 串口上看到它就不再增长，说明程序卡住了。
+  round: u32 = 0
+}
+
+fn main() {
+  // ① 开广播。名字 = 手机列表里会看到的那一行（上限 26 字节，见芯片包 drivers.h 的
+  //    `ZL_BT_NAME_MAX`；这里是 9 字节）。
+  state.rc = bt.ble_advertise("ZL-C6-BLE")
+  // 起不来就**停在原地**并把状态码留在 state：不重试成死循环、也不假装成功。
+  if state.rc != 0u32 {
+    loop {
+      busy_wait_us(1_000_000u32)
+    }
+  }
+  // ② 守着（广播由射频重复发，这里只是把状态更新一下，顺便证明主循环还活着）。
+  loop {
+    state.running = bt.advertising()
+    state.round = state.round +% 1u32
+    busy_wait_us(2_000_000u32)
+  }
+}

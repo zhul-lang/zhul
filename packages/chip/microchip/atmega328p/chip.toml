@@ -1,0 +1,387 @@
+# ATmega328P（Arduino UNO 上的那颗 AVR）—— **手写**，因为 AVR 没有可用的厂商 SVD
+# （`zl svd` 这条流水线只吃 CMSIS-SVD；AVR 的等价物是 ATDF，本仓库没有导入器，
+# 也不引入 avr-gcc/avr-libc 当构建依赖）。
+#
+# **每一个数字的出处见同目录 `SOURCE`**；拿不到的（数据手册的部分官方路径回 403）
+# 在 `SOURCE` §3 里逐条点名，一条都不猜。
+
+[chip]
+name = "microchip/atmega328p"
+# AVR：目标三元组就是 `avr`（avr-gcc 的 triple 没有 vendor/OS 段以外的写法；
+# 本仓库的 `zhul/avr` 是**本仓库自己的目标名**，不是 rustc 的 target）。
+target = "zhul/avr"
+cpu = "avr"
+has_thumb2 = false
+# AVR 有 2 周期硬件乘法器，但**没有**硬件除法（数据手册 p.1 Features：multiplier）。
+has_hw_divide = false
+has_fpu = false
+has_bitband = false
+# **哈佛结构**：CPU 侧的 Flash 从 0x0000 起算（与 STM32 的 0x08000000 完全不同；
+# 复位向量在 Flash 的 0x0000，由 RJMP/JMP 跳到 C 运行时）。
+flash_origin = 0x00000000
+flash_len = 32768
+# SRAM 在**数据地址空间**里从 0x0100 起：前 32 = 寄存器文件，接着 64 = 标准 I/O，
+# 再 160 = 扩展 I/O，之后才是 SRAM（数据手册 §7.3 p.18）。
+ram_origin = 0x00000100
+ram_len = 2048
+# 主频是**板级**事实（UNO = 16 MHz 晶振）：芯片包不替板子定，0 = 未声明。
+cpu_hz = 0
+max_sysclk_hz = 20000000
+
+# 引脚：只列本包**有出处**的那几条（PB5 = D13、PD0 = RXD、PD1 = TXD、PD2 = INT0/D2、
+# PC0..PC5 = ADC0..ADC5 且 PC4 = SDA / PC5 = SCL）。其余 I/O 的复用功能要数据手册的
+# 引脚表逐条抄，这里不批量编造 —— 需要时按 `SOURCE` §1 的页码补，补一条写一条出处。
+#
+# **`Gpio.InputPullUp` 给每一条 I/O 脚**：数据手册 **§13.1 p.58**（"All port pins have
+# individually selectable pull-up resistors with a supply-voltage invariant resistance"）＋
+# **§13.2.1 p.59**（"If PORTxn is written logic one when the pin is configured as an input
+# pin, the pull-up resistor is activated."）—— 逐脚事实，不是"AVR 都这样"的套用；
+# **没有 `Gpio.InputPullDown`**：Table 13-1 p.60 的端口配置只有 `Pull-up` 一列
+# （ATmega328P 没有内部下拉），见 `SOURCE` §9。
+#
+# ADC 通道 → 引脚是**芯片事实**：数据手册 **p.3 Figure 1-1 引脚表**（`PC0 (ADC0/PCINT8)`
+# … `PC5 (ADC5/SCL/PCINT13)`）＋ **§13.3.2 p.68 Table 13-6「Port C Pins Alternate
+# Functions」**（`PC0 ADC0` … `PC5 ADC5`）；`PC6` 是 **RESET**（p.68 同表 `PC6 RESET`）⇒
+# 不是 ADC 脚。`ADC6/ADC7` 是 **32 脚封装上的独立引脚**（p.3 引脚表与 §23.6.2 p.213
+# Figure 23-9 的 `ADC6`/`ADC7`），不是 `PXn` 端口位 ⇒ 本包的 `[pin.*]` 表达不了（见 SOURCE §8）。
+# 语言层一个 `AnalogIn`（`Adc` 同族）只绑一个脚，绑哪个脚就是那个 ADC 通道。
+[pin.pb5]
+port = "B"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Gpio.Exti"]
+
+# PB1 / PB2 是 **Timer1 的两个 PWM 输出脚**：数据手册 **p.3 Figure 1-1 引脚表**
+# （`PB1 (PCINT1/OC1A)`、`PB2 (PCINT2/SS/OC1B)`）＋ **§15.9.3 p.101**（Fast PWM 模式下
+# OC1A/OC1B 由 COM1A1:0/COM1B1:0 接管引脚，§15.11.1 p.108 原句：写 1 后 "the OC1A output
+# overrides the normal port functionality of the I/O pin it is connected to"）。
+# **只给 Timer1 的两个脚 `Pwm` 能力**：OC0A=PD6 / OC0B=PD5 属 Timer0（8 位；本后端把 Timer0
+# 溢出中断给 `every` 用 ⇒ 不接 Timer0 PWM），OC2A=PB3 / OC2B=PD3 属 Timer2（本骨架未实现 ✗），
+# 所以那四颗脚**没有** `Pwm` 能力（HIR 在绑定时就会 `E9010` 挡住，后端再点名一次）。
+# PB0：数据手册 **p.3 Figure 1-1**（`PB0 (PCINT0/CLKO/ICP1)`）+ **§13.3.1 p.65 Table 13-3**
+# （`PB0 … PCINT0 (pin change interrupt 0)`）。PCINT0 组 bit0（§12.2.8 p.57 PCMSK0）。
+[pin.pb0]
+port = "B"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.Exti"]
+
+[pin.pb1]
+port = "B"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+[pin.pb2]
+port = "B"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+# Timer0 / Timer2 的 PWM 输出脚（数据手册 **p.3 Figure 1-1 引脚表**）：
+# `(PCINT22/OC0A/AIN0) PD6`、`(PCINT21/OC0B/T1) PD5`（Timer0）、
+# `(PCINT3/OC2A/MOSI) PB3`、`(PCINT19/OC2B/INT1) PD3`（Timer2）。
+#
+# **`Pwm` 能力是"硬件能输出 PWM"的事实**（p.3 引脚表；OC 脚由 COM 位接管端口，
+# §14.9.1 p.84 / §17.11.1 p.127 的 TCCRxA 说明）：能力与本后端**是否允许用**是两件事 ——
+# Timer0 的 PWM 只有在程序**没有 `every`**（Timer0 溢出中断做节拍源）时才允许，
+# 资源仲裁在 `crates/zl-cgen-avr` 的 `Pwm` 分支（见 SOURCE §10.3）。
+# 一个程序里同一脚不能同时绑两种外设（HIR E9011）。
+[pin.pb3]
+port = "B"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+[pin.pd3]
+port = "D"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+# PD4：数据手册 **p.3 Figure 1-1**（`PD4 (PCINT20/XCK/T0)`）+ **§13.3.3 p.70 Table 13-9**
+# （`PD4 … PCINT20 (pin change interrupt 20)`）。PCINT2 组 bit4（§12.2.6 p.57 PCMSK2）。
+[pin.pd4]
+port = "D"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.Exti"]
+
+[pin.pd5]
+port = "D"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+[pin.pd6]
+port = "D"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Gpio.Exti"]
+
+[pin.pd0]
+port = "D"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Gpio.Exti"]
+
+[pin.pd1]
+port = "D"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Gpio.Exti"]
+
+# PD2（Arduino UNO 的 D2 / INT0）：数据手册 **p.3 Figure 1-1 引脚表**
+# （`PD2 (INT0/PCINT18)`）＋ **§13.3.3 p.70 Table 13-9**（`PD2 INT0 (external interrupt 0
+# input)` / `PCINT18`）。它也是普通 I/O 脚（§13.2 Ports as General Digital I/O p.59-62）。
+# **`Gpio.InputPullUp`**：ATmega328P 的每个 I/O 脚都有可选内部上拉（§13.1 p.58
+# "All port pins have individually selectable pull-up resistors"；动作见 §13.2.1 p.59），
+# 所以这里给 `Gpio.InputPullUp`；**没有** `Gpio.InputPullDown`（芯片没有内部下拉，见 SOURCE §9）。
+[pin.pd2]
+port = "D"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.Exti"]
+
+# I²C（TWI）的两条引脚：数据手册 p.3 Figure 1-1 引脚表（`PC5 (ADC5/SCL/PCINT13)`、
+# `PC4 (ADC4/SDA/PCINT12)`）＋ §13.3.2 p.68 Table 13-6（`PC5 … SCL`、`PC4 … SDA`）。
+# **两条都标 `I2c.Master`**：语言层一个 `I2c.Master` 只写一个脚、绑的是 **SCL**（PC5；
+# 与 `Spi.Master` 绑 SCK 同一口径），SDA（PC4）由后端按型号推导 —— 这里两条都标是因为
+# 它们**都是**这颗芯片的 I²C 引脚（`caps` 是引脚硬件事实，不是语言层绑定口径）。
+# 出处与后端事实的逐条页号见同目录 `SOURCE` §7。
+# **两条也都有 `Adc` 能力**（PC4 = ADC4、PC5 = ADC5，p.68 Table 13-6）：`caps` 是引脚
+# 硬件事实，同一颗脚同时是 I²C 与 ADC 引脚是数据手册写明的复用 —— 一个程序里当然不能
+# 同时把同一颗脚绑成 `I2c.Master` 与 `AnalogIn`（HIR 的 E9011 会挡住重复绑定）。
+[pin.pc5]
+port = "C"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master", "Adc", "Gpio.Exti"]
+
+[pin.pc4]
+port = "C"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master", "Adc", "Gpio.Exti"]
+
+# ADC 通道 0..3 的引脚（`Adc` 能力；PC0..PC3 也是普通 I/O 脚，§13 Port C）。
+# 出处：数据手册 **p.3 Figure 1-1 引脚表**（`PC0 (ADC0/PCINT8)` / `PC1 (ADC1/PCINT9)` /
+# `PC2 (ADC2/PCINT10)` / `PC3 (ADC3/PCINT11)`）＋ **§13.3.2 p.68 Table 13-6**
+# （`PC3 ADC3` / `PC2 ADC2` / `PC1 ADC1` / `PC0 ADC0`）。
+# 注意 §13.3.2 p.68 原文：`ADC4`/`ADC5`（PC4/PC5）"uses digital power"，`ADC0..ADC3`
+# "uses analog power" —— 这是手册对模拟电源脚（AVCC/AREF）接法的提示，见 SOURCE §8.1。
+[pin.pc0]
+port = "C"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+
+[pin.pc1]
+port = "C"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+
+[pin.pc2]
+port = "C"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+
+[pin.pc3]
+port = "C"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+
+# ─────────────────────────── AVR 串口引导（STK500 v1）───────────────────────────
+#
+# 协议实现在 `crates/zl-probe/src/avr_stk500.rs`；**每型号的硬件事实在这里**。
+# 缺哪个字段就不烧（`E9320` + `missing = boot.stk500`），绝不拿 ATmega328P 的值套别的型号。
+[boot.stk500]
+# Flash 页大小 = 64 words = **128 bytes**（数据手册 §27.5 Page Size，p.245：
+# "ATmega328P 16K words(32K bytes) 64 words PC[5:0] 256"）。
+page_size    = 128
+flash_origin = 0x00000000
+# 引导程序的波特率：Optiboot 的 `BAUD_RATE` 默认 115200（vendor/optiboot.c:397），
+# UNO 的 `uno.upload.speed=115200`（ArduinoCore-avr/boards.txt:91）。
+baud         = 115200
+frame        = "8N1"
+# 数据手册 p.3 引脚表：PD0 = RXD（引脚 2）、PD1 = TXD（引脚 3）。
+serial_tx    = "PD1"
+serial_rx    = "PD0"
+# 签名：数据手册 p.244 Table 27-8（"ATmega328P 0x1E 0x95 0x0F"）；`READ_SIGN` 回它。
+signature    = 0x001E950F
+activation   = "给 UNO 复位（按 RESET 键，或让 USB 串口的 DTR 拉低经 100 nF 到 RESET）→ Optiboot 在复位后约 1 秒内等 GET_SYNC（看门狗超时后直接跳用户程序）；这段时间里发 0x30 0x20 就能进引导（来源：Optiboot optiboot.c:108-110 的 WDTTIME『Bootloader timeout period, in seconds』与 :1169 的 LEAVE_PROGMODE 分支）"
+source       = "ATmega328P 数据手册 §27.5 p.245（页大小 64 words/128 B、256 页）+ p.244 Table 27-8（签名 0x1E950F）+ p.3 引脚表（PD0=RXD / PD1=TXD）+ Optiboot optiboot.c:395-403（115200）与 :108-110（超时）+ ArduinoCore-avr boards.txt:91（uno.upload.speed=115200）—— 逐条 URL 与 SHA-256 见 SOURCE"
+
+# ─────────────────────────── AVR 寄存器地址（数据地址空间）───────────────────────────
+#
+# 为什么需要：AVR 没有 `avr/io.h` 可用（本仓库不引 avr-libc、也不用 avr-gcc），而
+# `IN`/`OUT`/`LDS`/`STS` 的机器码必须写**具体地址**。地址是芯片事实，全部取自数据手册的
+# 寄存器摘要（Register Summary，p.276-280，格式 `0xIO (0xDATA) NAME`），**不是**凭记忆。
+# `zl-cgen-avr` 按名字取；取不到就编译期点名报错。
+[avr.reg]
+# 数据地址空间里的地址（`0x25` = I/O 0x05 + 0x20）。< 0x60 的用 `OUT`（I/O 指令），
+# ≥ 0x60 的只能用 `STS`（扩展 I/O）。
+PINB   = 0x23
+DDRB   = 0x24
+PORTB  = 0x25
+PIND   = 0x29
+DDRD   = 0x2A
+PORTD  = 0x2B
+# Port C 的三件套（数据手册 **§13.4.5-13.4.7 p.73** 的位表：`0x08 (0x28) PORTC` /
+# `0x07 (0x27) DDRC` / `0x06 (0x26) PINC`；Register Summary p.280 同）。
+# 2026-11-01 补：`Gpio.Input`/`Gpio.InputPullUp` 要 `PINx`/`DDRx`/`PORTx` 三件套，
+# 而 PC0..PC5 的句柄（含 `Adc` 复用脚）此前只有引脚、没有 Port C 寄存器地址。
+# 三个都在 0x20..0x60 ⇒ 机器码可用更短的 `IN`/`OUT`/`SBI`/`CBI`/`SBIS`/`SBIC`。
+PINC   = 0x26
+DDRC   = 0x27
+PORTC  = 0x28
+TIFR0  = 0x35
+# Timer1/Timer2 中断标志（写 1 清；执行对应向量时硬件清）：数据手册 §15.11.9 **p.113**
+# （`0x16 (0x36) TIFR1 – – ICF1 – – OCF1B OCF1A TOV1`）与 §17.11.7 **p.132**
+# （`(0x37) TIFR2 – – – – – OCF2B OCF2A TOV2`）；Register Summary p.280。
+TIFR1  = 0x36
+TIFR2  = 0x37
+TCCR0A = 0x44
+TCCR0B = 0x45
+TCNT0  = 0x46
+OCR0A  = 0x47
+OCR0B  = 0x48
+# SPI 主机（数据手册 §18；地址见 Register Summary p.279 的
+# `0x2C (0x4C) SPCR` / `0x2D (0x4D) SPSR` / `0x2E (0x4E) SPDR`）。
+# 三个都在 0x20..0x60 里 ⇒ 可以用更短的 `IN`/`OUT`（机器码由 `zl-cgen-avr` 选）。
+# **位号不在 chip.toml**：`SPCR` 的 SPE/MSTR/CPOL/CPHA/SPR1:SPR0、`SPSR` 的 SPIF/SPI2X
+# 由后端按数据手册 p.140-142 发；SPI 的引脚复用（PB3=MOSI/PB4=MISO/PB5=SCK/PB2=SS）
+# 见同目录 `SOURCE` §6。
+SPCR   = 0x4C
+SPSR   = 0x4D
+SPDR   = 0x4E
+# I²C（TWI）主机（数据手册 §21；**数据地址** TWBR=0xB8 / TWSR=0xB9 / TWDR=0xBB / TWCR=0xBC）。
+# **出处**：仓库内 avr-libc 头 `packages/probe/zhul/avr-stk500/vendor/avr-libc-iom328p.h`
+# 的 `TWBR _SFR_MEM8(0xB8)` / `TWSR 0xB9` / `TWDR 0xBB` / `TWCR 0xBC`（`_SFR_MEM8` 的参数
+# 就是**数据地址**；同文件 `TIMSK0 0x6E`/`UDR0 0xC6` 与数据手册 p.278 的括号值逐条一致）。
+# 数据手册 p.276 的 `0xB8 (0xD8) TWBR` 一行里 **`0xB8` 才是数据地址**（`0xD8` 是同一行的
+# 另一列，此前把它当数据地址写进本文件是错的：真硅上 0xD8..0xDC 是保留地址 ⇒ I²C 会“什么都没
+# 发生”。2026-10-31 按 avr-libc 头修正）。
+# 四个的数据地址都 **≥ 0x60**（扩展 I/O）⇒ 后端只能用 `LDS`/`STS`（`IN`/`OUT` 与
+# `SBIS`/`SBIC` 都够不到；数据手册 p.276 的 Notes 2/4）。
+# **位号不在 chip.toml**：`TWCR` 的 TWINT/TWEA/TWSTA/TWSTO/TWEN、`TWSR` 的 TWS/TWPS、
+# 状态码表与 SCL 公式都由后端按 §21.9.2 p.199 / §21.9.3 p.200 / §21.5.2 p.180 发；
+# 引脚复用（PC5=SCL / PC4=SDA）见同目录 `SOURCE` §7。
+TWBR   = 0xB8
+TWSR   = 0xB9
+TWDR   = 0xBB
+TWCR   = 0xBC
+MCUSR  = 0x54
+MCUCR  = 0x55
+SPL    = 0x5D
+SPH    = 0x5E
+SREG   = 0x5F
+WDTCSR = 0x60
+# Timer1（16 位）PWM：数据手册 **Register Summary p.278** 的
+# `(0x81) TCCR1B` / `(0x80) TCCR1A` / `(0x82) TCCR1C` / `(0x84) TCNT1L` / `(0x85) TCNT1H` /
+# `(0x86) ICR1L` / `(0x87) ICR1H` / `(0x88) OCR1AL` / `(0x89) OCR1AH` / `(0x8A) OCR1BL` /
+# `(0x8B) OCR1BH`；`TIMSK1 = 0x6F`（同页 `(0x6F) TIMSK1 … OCIE1B OCIE1A TOIE1`）。
+# 全部 **≥ 0x60**（扩展 I/O）⇒ 只能用 `LDS`/`STS`。位号不在 chip.toml：`TCCR1A` 的
+# COM1A1:0/COM1B1:0/WGM11:0（§15.11.1 p.108）、`TCCR1B` 的 WGM13:12/CS12:0（§15.11.2 p.110）
+# 由后端按数据手册发；OC1A=PB1 / OC1B=PB2 见同目录 `SOURCE` §10。
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1L = 0x84
+TCNT1H = 0x85
+ICR1L  = 0x86
+ICR1H  = 0x87
+OCR1AL = 0x88
+OCR1AH = 0x89
+OCR1BL = 0x8A
+OCR1BH = 0x8B
+TIMSK1 = 0x6F
+# Timer2（8 位）PWM：数据手册 **Register Summary p.277** 的 `(0xB4) OCR2B` / `(0xB3) OCR2A` /
+# `(0xB2) TCNT2` / `(0xB1) TCCR2B` / `(0xB0) TCCR2A`；`ASSR = 0xB6`（p.276；异步模式的状态/控制，
+# 初值 0 ⇒ 同步 clk_I/O，本后端不写它、也不用异步模式）；`TIMSK2 = 0x70`（p.278）。
+# 数据地址都 ≥ 0x60（扩展 I/O）⇒ 只能 `LDS`/`STS`。位号：`TCCR2A` 的
+# COM2A1:0(7:6)/COM2B1:0(5:4)/WGM21:0(1:0)（§17.11.1 p.127）、`TCCR2B` 的
+# FOC2A/FOC2B/–/–/WGM22(3)/CS22:0(2:0)（§17.11.2 p.130）；OC2A=PB3 / OC2B=PD3 见 SOURCE §10。
+TCCR2A = 0xB0
+TCCR2B = 0xB1
+TCNT2  = 0xB2
+OCR2A  = 0xB3
+OCR2B  = 0xB4
+ASSR   = 0xB6
+TIMSK2 = 0x70
+TIMSK0 = 0x6E
+# 外部中断（INT0/INT1）：数据手册 §12.2 p.54-55，Register Summary
+#   `(0x69) EICRA`（p.278，扩展 I/O ⇒ 只能 LDS/STS）、
+#   `0x1D (0x3D) EIMSK`、`0x1C (0x3C) EIFR`（p.280，I/O 0x1D/0x1C ⇒ 可用 OUT/SBI）。
+# 位：EICRA 的 ISC01:0 = bit1:0（INT0 边沿选择，Table 12-2 p.54）；EIMSK bit0 = INT0 使能；
+# EIFR bit0 = INTF0（写 1 清；§12.2.3 p.55）。
+EICRA  = 0x69
+EIMSK  = 0x3D
+EIFR   = 0x3C
+# PCINT 组（引脚变化中断）：数据手册 §12.2.4-12.2.8 p.56-57 + Register Summary p.279/280。
+#   · `PCICR` 数据地址 **0x68**（p.279 `(0x68) PCICR – – – – – PCIE2 PCIE1 PCIE0`；
+#     扩展 I/O ⇒ LDS/STS），bit2..0 = PCIE2..PCIE0；
+#   · `PCIFR` 数据地址 **0x3B**（I/O **0x1B**，p.280 `0x1B (0x3B) PCIFR … PCIF2 PCIF1 PCIF0`；
+#     写 1 清 / 执行向量清，§12.2.5 p.56）；
+#   · `PCMSK0/1/2` 数据地址 **0x6B/0x6C/0x6D**（p.57 位表 + p.278 Register Summary；
+#     扩展 I/O ⇒ LDS/STS）：PCMSK0 = PCINT7..0（PB7..PB0）、PCMSK1 = PCINT14..8（PC6..PC0，
+#     bit7 保留）、PCMSK2 = PCINT23..16（PD7..PD0）。
+PCICR  = 0x68
+PCIFR  = 0x3B
+PCMSK0 = 0x6B
+PCMSK1 = 0x6C
+PCMSK2 = 0x6D
+UCSR0A = 0xC0
+UCSR0B = 0xC1
+UCSR0C = 0xC2
+UBRR0L = 0xC4
+UBRR0H = 0xC5
+UDR0   = 0xC6
+# ADC（数据手册 §23；地址见 Register Summary **p.278** 的
+# `(0x78) ADCL` / `(0x79) ADCH` / `(0x7A) ADCSRA` / `(0x7B) ADCSRB` / `(0x7C) ADMUX` /
+# `(0x7E) DIDR0` —— 那一页的「Address」列在扩展 I/O 段只印一个**数据地址**，
+# 与 `avr-libc/include/avr/iom328p.h` 的 `_SFR_MEM8(0x78..0x7E)` 逐条一致）。
+# 六个的数据地址都 **≥ 0x60**（扩展 I/O）⇒ 后端只能用 `LDS`/`STS`（`IN`/`OUT` 与
+# `SBIS`/`SBIC` 都够不到；数据手册 p.278 的 Notes 2/4）。
+# **位号不在 chip.toml**：`ADMUX` 的 REFS1:0/ADLAR/MUX3:0、`ADCSRA` 的
+# ADEN/ADSC/ADATE/ADIF/ADIE/ADPS2:0、`ADCSRB` 的 ADTS2:0、`DIDR0` 的 ADCnD 都由后端按
+# §23.9.1 p.217 / §23.9.2 p.218 / §23.9.4 p.220 / §23.9.5 p.220 发；
+# 通道 → 引脚（PC0..PC5 = ADC0..ADC5）见同目录 `SOURCE` §8。
+ADCL   = 0x78
+ADCH   = 0x79
+ADCSRA = 0x7A
+ADCSRB = 0x7B
+ADMUX  = 0x7C
+DIDR0  = 0x7E
+
+# 中断向量号（`avr-libc/include/avr/iom328p.h:845` 的 `TIMER0_OVF_vect_num 16`；
+# 同一份头里 `USART_RX_vect_num 18` / `USART_UDRE_vect_num 19`）。
+[avr.vec]
+RESET      = 0
+# 外部中断 0：数据手册 **Table 11-1 p.49** No.2（程序地址 0x0002）⇒ 0 起算向量号 1
+# （与 avr-libc `iom328p.h` 的 `INT0_vect_num 1` 一致；本后端 vector_stride=4 时字地址
+#   = 2×1 = 2 ⇒ 字节地址 4）。
+INT0       = 1
+# 外部中断 1：数据手册 **Table 11-1 p.49** No.3（程序地址 0x0004）⇒ 0 起算向量号 2
+# （avr-libc `iom328p.h` 的 `INT1_vect_num 2`；4 字节 JMP ⇒ 字地址 2×2 = 4）。
+INT1       = 2
+# 引脚变化中断组：Table 11-1 **p.49** No.4/5/6（程序地址 0x0006/0x0008/0x000A）⇒ 0 起算
+# 向量号 3/4/5（avr-libc `PCINT0_vect_num 3` / `PCINT1_vect_num 4` / `PCINT2_vect_num 5`）；
+# 4 字节 JMP ⇒ 字地址 6/8/10。
+PCINT0     = 3
+PCINT1     = 4
+PCINT2     = 5
+# 其余向量：**Table 11-1 p.49** No.7..26 逐个抄（程序地址 0x000C..0x0032；0 起算向量号
+# = No.−1，4 字节 JMP ⇒ 字地址 2×向量号）。
+# No.7 0x000C WDT / No.8 0x000E TIMER2 COMPA / No.9 0x0010 TIMER2 COMPB /
+# No.10 0x0012 TIMER2 OVF / No.11 0x0014 TIMER1 CAPT / No.12 0x0016 TIMER1 COMPA /
+# No.13 0x0018 TIMER1 COMPB / No.14 0x001A TIMER1 OVF / No.15 0x001C TIMER0 COMPA /
+# No.16 0x001E TIMER0 COMPB / No.17 0x0020 TIMER0 OVF / No.18 0x0022 SPI, STC /
+# No.19 0x0024 USART, RX / No.20 0x0026 USART, UDRE / No.21 0x0028 USART, TX /
+# No.22 0x002A ADC / No.23 0x002C EE READY / No.24 0x002E ANALOG COMP /
+# No.25 0x0030 TWI / No.26 0x0032 SPM READY
+WDT            = 6
+TIMER2_COMPA   = 7
+TIMER2_COMPB   = 8
+TIMER2_OVF     = 9
+TIMER1_CAPT    = 10
+TIMER1_COMPA   = 11
+TIMER1_COMPB   = 12
+TIMER1_OVF     = 13
+TIMER0_COMPA   = 14
+TIMER0_COMPB   = 15
+TIMER0_OVF     = 16
+SPI_STC        = 17
+USART_RX       = 18
+USART_UDRE     = 19
+USART_TX       = 20
+ADC            = 21
+EE_READY       = 22
+ANALOG_COMP    = 23
+TWI            = 24
+SPM_READY      = 25

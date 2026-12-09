@@ -1,0 +1,24 @@
+// espressif/esp32c3_devkitm_1 —— 板级包：把芯片引脚绑成板级名字（docs/07 §5）
+//
+// 事实来源：Espressif 官方用户指南
+//   https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c3/esp32-c3-devkitm-1/user_guide.html
+//   • "RGB LED — Addressable RGB LED, driven by GPIO8."
+//   • J3 排针表：5 = IO9（GPIO9）；6 = IO8（GPIO8，标注 "RGB LED"）
+//   • "Boot Button — Download button"（该按键盘在原理图上接 GPIO9，按下拉低）
+//   • 模组 ESP32-C3-MINI-1 自带 4MB Flash（片上封装内）
+//
+// **注意**：GPIO8 上的 RGB LED 是 **WS2812 类单总线器件**，不是"接个电阻的 LED"。
+// 本包只声明它是 `Gpio.Output`（引脚能力），**没有** WS2812 协议驱动 ——
+// 拿普通 GPIO 电平去 toggle 它只会改变数据线的电平，不会得到可控的颜色。
+
+import "espressif/esp32c3" as chip
+
+pub periph led1: Gpio.Output      on chip.gpio8   // 板载 RGB LED 的数据线（WS2812）
+pub periph btn1: Gpio.InputPullUp on chip.gpio9   // BOOT 按键（按下接低）
+pub periph uart1: Uart on chip.gpio21            // UART0：GPIO21 = U0TXD、GPIO20 = U0RXD（IO_MUX 直连）
+
+// PWM 输出：**没有**接到板载器件，落在一块空闲的排针脚上（J1/J3 的 IO2）。
+// 之所以不加"板载 LED 用 PWM 调亮度"这种更漂亮的绑定：这颗板子的板载 RGB LED 是
+// WS2812 单总线器件，普通 PWM 不会让它亮出可控颜色（见上面的注意）。要做实验
+// 就在 IO2 上接一个 LED + 限流电阻。引脚号来源见 SOURCE（J1 排针表的 IO2）。
+pub periph pwm1: Pwm(hz = 1_000) on chip.gpio2

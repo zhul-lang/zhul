@@ -1,0 +1,16 @@
+[package]
+name = "zl-hir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "名字解析、类型检查、上下文与竞争检查、栈上界、调度可表示性检查"
+
+[dependencies]
+zl-spec.workspace = true
+zl-syntax.workspace = true
+zl-text.workspace = true
+zl-diag.workspace = true
+
+[lints]
+workspace = true

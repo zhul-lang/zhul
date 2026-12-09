@@ -1,0 +1,323 @@
+# ESP8266EX（ESP-12E 模块上的芯片）的**芯片事实**。
+#
+# ⚠ 本文件**不是** `zl svd` 生成的：本机没有 ESP8266 的厂商 SVD（Espressif 不发布
+# Xtensa 核的 SVD；`packages/` 里只有 esp32c3.svd）。所以 `[chip]` / `[pin.*]` /
+# `[xtensa.reg]` / `[image.esp8266]` / `[rom.esp8266]` **全部手写**，每个数值都在
+# `SOURCE` 与本节注释里给了出处（文档名 + PDF 页 + 文件:行）。
+#
+# 本批（第一阶段）只做「ISA 取证 + 编码器 + 自证」：这个包是**骨架**，
+# `[xtensa.reg]` / `[image.esp8266]` / `[rom.esp8266]` 三个段**还没有代码读**
+# （`zl-pkg` 目前不认识它们；第二阶段在 `zl-cgen-xtensa::lower` 与 `zl build` 里接）。
+# `[chip] image` 故意**不写**：写了就会让 `zl build` 去要 `[image.esp_app]` 的
+# ESP32 语义（`chip_id` / 64 KiB MMU 页），而 ESP8266 的镜像头是另一套（见
+# `[image.esp8266]`），不能硬套。
+
+[chip]
+name = "espressif/esp8266"
+# 目标包 `zhul/xtensa-lx106` 是**第二阶段**要补的（`packages/target/` 下目前没有）。
+# 这里先写目标名：`zl pkg check` 只校验非空，不会去解析一个不存在的目标包；
+# 真到 `zl build` 那天，缺目标包会点名报错，不会静默降级。
+target = "zhul/xtensa-lx106"
+cpu = "xtensa-lx106"
+# **不写** has_thumb2 / has_hw_divide / has_fpu / has_bitband：
+#   LX106 的官方"配置选项"表（哪个 Option 开了、哪个没开）没有拿到；这几个布尔
+#   字段缺省就是 false，但"缺省 false"不等于"有出处地证明它没有"。按本仓库的规矩
+#   （没有出处不写一条事实），这里不声明，留到拿到 Espressif 的 LX106 配置表再补。
+# ── 存储窗口 ────────────────────────────────────────────────────────────────
+# Flash 映射窗（IROM）：`0x40200000..0x40300000` = 1 MiB。
+#   出处：ESP8266 RTOS SDK `components/esp8266/include/esp8266/eagle_soc.h:219-220`
+#   （`FLASH_BASE (0x40200000)` / `FLASH_SIZE (1 * 1024 * 1024)`）；
+#   交叉核对：esptool v4.8.1 `loader.py:280-281`（`IROM_MAP_START/END`）与
+#   `targets/esp8266.py:56-61` 的 `IROM` 窗口。
+#   **注意**：这是 CPU 的映射窗，不是 Flash 器件容量（ESP-12E 常见 4 MB；容量是
+#   板级包 `[flash] len` 的事实，芯片包不替板子定）。
+flash_origin = 0x40200000
+flash_len = 0x100000
+# DRAM：`0x3FFE8000..0x40000000` = 96 KiB（SDK `eagle_soc.h:213-214`；
+#   链接脚本 `esp8266.ld:38` 的 `dram0_0_seg (RW) : org = 0x3FFE8000, len = 0x18000`；
+#   esptool `targets/esp8266.py:58` 的 `[0x3FFE8000, 0x40000000, "DRAM"]`）。
+ram_origin = 0x3FFE8000
+ram_len = 0x18000
+# ROM：`0x40000000..0x40010000` = 64 KiB（SDK `eagle_soc.h:228-229` 的
+#   `ROM_BASE` / `ROM_SIZE (0x10000)`）。ROM 里是厂商的引导/库函数，不可写。
+rom_origin = 0x40000000
+rom_len = 0x10000
+# IRAM 单独写在下面的 `[xtensa.mem]` 里（`0x40100000`，32 KiB）：
+#   SDK `eagle_soc.h:216-217`（`IRAM_BASE` + `CONFIG_SOC_IRAM_SIZE`）、
+#   `Kconfig:113-116`（`SOC_IRAM_SIZE` 缺省 `0x8000` = 32 KiB）、
+#   esptool `targets/esp8266.py:59`（`[0x40100000, 0x40108000, "IRAM"]`）。
+#   Chip 结构只有一个 `ram` 窗口，所以这里写 DRAM；IRAM 是给链接器/后端用的
+#   第二条窗口，所以登记在 `[xtensa.mem]`（本批不编造一个新的 Chip 字段）。
+# ── Flash 偏移 0 ↔ CPU 地址 0x40200000（**这一条是 ESP8266 的映射规则**）──────
+# 应用镜像在 Flash 的**偏移 0**（esptool targets/esp8266.py:54
+#   `BOOTLOADER_FLASH_OFFSET = 0`），CPU 通过 IROM 缓存窗看到它：
+#   0x40200000 对应 Flash 偏移 0，0x40200010 对应偏移 0x10 —— 后者的证据是 SDK
+#   链接脚本 `iram0_2_seg (RX) : org = 0x40200010 + (APP_OFFSET & (0x100000 - 1))`
+#   （esp8266.ld:28）与同文件注释 "The .bin file which is flashed to the chip has a
+#   0x10 byte file header. Setting this offset makes it simple to meet the flash cache."
+#   ⇒ 文件头 0x10 字节不映射，第一个段从 Flash 偏移 0x10 开始映射到 0x40200010。
+#   （`[chip] flash_origin/flash_len` 就是这条 1 MiB 窗；Flash 器件容量在板级包。）
+#
+# CPU 时钟：系统时钟**最高 80 MHz**（TRM v1.7 PDF p.92 原文 "the frequency speed of
+#   which can reach as high as 80MHz"）；数据手册 v7.1 §3.1.1（PDF p.12）说 L106
+#   "reaches a maximum clock speed of 160 MHz" —— 160 MHz 是核的上限，80 MHz 是
+#   SDK/系统时钟的实际上限。两个数分开写：`cpu_hz` 用 80 MHz（SDK 口径），
+#   `max_sysclk_hz` 用 160 MHz（核的口径）。
+cpu_hz = 80000000
+max_sysclk_hz = 160000000
+
+# ── 存储窗口（机器可读的第二份；第二阶段的下译者从这里取）────────────────────
+# 与 `[chip]` 的 flash/ram/rom 重复是有意的：`[chip]` 是内核现有的字段，
+# `[xtensa.mem]` 保留 IRAM 这条窗口（Chip 结构只有一个 `ram` 窗口）。
+# 每条的出处与上面 [chip] 的注释相同（SDK eagle_soc.h / Kconfig / esp8266.ld）。
+# `zl-pkg` 目前不认识这个段（新增读取器是第二阶段的事）。
+[xtensa.mem]
+flash_origin = 0x40200000
+flash_len    = 0x100000
+dram_origin  = 0x3FFE8000
+dram_len     = 0x18000
+iram_origin  = 0x40100000
+iram_len     = 0x8000
+rom_origin   = 0x40000000
+rom_len      = 0x10000
+
+# ── 引脚 ────────────────────────────────────────────────────────────────────
+# ESP8266EX 共 **17 个 GPIO**（GPIO0..GPIO16）：
+#   数据手册 v7.1 §4.1（PDF p.18）原文 "ESP8266EX has 17 GPIO pins"；
+#   引脚复用见 §2 的 Pin Definitions 表（PDF p.10）：GPIO0/2/4/5/12/13/14/15 直接
+#   引出，GPIO1/3 是 U0TXD/U0RXD，GPIO6..11 是 SDIO 的六个脚，GPIO16 = XPD_DCDC
+#   （PDF p.10 第 8 脚，原文 "Deep-sleep wakeup (need to be connected to EXT_RSTB);
+#   GPIO16"）。
+#
+# 上拉能力：§4.1（PDF p.18）原文 "XPD_DCDC can only be configured with internal
+#   pull-down, other GPIO PAD can only be configured with internal pull-up"
+#   ⇒ GPIO0..15 有 `Gpio.InputPullUp`，GPIO16 **没有**。
+# 注意（PDF p.11 的 Note）：GPIO2 / GPIO0 / MTDO(GPIO15) 参与启动模式选择；
+#   板级包若把它们当普通输出用，要自己保证复位时的电平（本包只声明能力）。
+[pin.gpio0]
+port = "A"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio1]
+port = "A"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio2]
+port = "A"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio3]
+port = "A"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio4]
+port = "A"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio5]
+port = "A"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio6]
+port = "A"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio7]
+port = "A"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio8]
+port = "A"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio9]
+port = "A"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio10]
+port = "A"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio11]
+port = "A"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio12]
+port = "A"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio13]
+port = "A"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio14]
+port = "A"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+[pin.gpio15]
+port = "A"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+# GPIO16 = XPD_DCDC：只能内部下拉（数据手册 §4.1 PDF p.18），所以没有 InputPullUp。
+[pin.gpio16]
+port = "A"
+bit = 16
+caps = ["Gpio.Output", "Gpio.Input"]
+
+# ── 寄存器地址（**每条都带出处；拿不到的不写**）────────────────────────────
+# 这一段是给第二阶段的 `zl-cgen-xtensa` 用的：写 GPIO/UART/Timer 时要有确定的
+# 32 位地址。`zl-pkg` 目前**不认识** `[xtensa.reg]`（新增段需要改 `Chip` 结构，
+# 本批的写范围只在 `zl-cgen-xtensa` 与这个包内），所以它是**数据**，不是已接线的
+# 配置；第二阶段在 `zl-pkg` 加一个与 `[avr.reg]` 同形的读取器即可。
+#
+# 来源缩写：
+#   TRM  = ESP8266 Technical Reference v1.7（本包 vendor/esp8266-technical-reference-en.pdf）
+#   SOC  = ESP8266 RTOS SDK 的 eagle_soc.h（vendor/esp8266-rtos-sdk-eagle_soc.h）
+#   UART = ESP8266 RTOS SDK 的 uart_register.h（URL+SHA 见 SOURCE §4）
+#   TIMER= ESP8266 RTOS SDK 的 timer_register.h（URL+SHA 见 SOURCE §4）
+#   ESPTOOL = esptool v4.8.1（本地 /tmp/esptool_venv；vendor/esptool-targets-esp8266.py）
+[xtensa.reg]
+# GPIO 基址 `0x60000300`：TRM Appendix 1（PDF p.107）"GPIO Base Address 0x60000300"；
+# 寄存器偏移逐条来自同一页的 RegAddr 列（0x0000/0x0004/... 与基址相加）。
+GPIO_OUT          = 0x60000300  # TRM PDF p.107（offset 0x0）
+GPIO_OUT_W1TS     = 0x60000304  # TRM PDF p.107（offset 0x1）
+GPIO_OUT_W1TC     = 0x60000308  # TRM PDF p.107（offset 0x2）
+GPIO_ENABLE       = 0x6000030C  # TRM PDF p.107（offset 0x3）
+GPIO_ENABLE_W1TS  = 0x60000310  # TRM PDF p.107（offset 0x4）
+GPIO_ENABLE_W1TC  = 0x60000314  # TRM PDF p.107（offset 0x5）
+GPIO_IN           = 0x60000318  # TRM PDF p.107（offset 0x6）
+GPIO_STATUS       = 0x6000031C  # TRM PDF p.107（offset 0x7）
+GPIO_STATUS_W1TS  = 0x60000320  # TRM PDF p.107（offset 0x8）
+GPIO_STATUS_W1TC  = 0x60000324  # TRM PDF p.107（offset 0x9）
+
+# 看门狗（WDT）基址 `0x60000900`：**TRM v1.7 没有这一章**（全文只有 SPI 那一章
+# 一句 "watchdog timer" 的提及，PDF p.34），所以这一段的唯一出处是 RTOS SDK 的
+# `eagle_soc.h`：
+#   :161  PERIPHS_WDT_BASEADDR   0x60000900
+#   :163  WDT_CTL_ADDRESS        0（+0x0）
+#   :166  WDT_RST_ADDRESS        0x14（**喂狗**寄存器）
+#   :170  WDT_CTL_EN_MASK        0x1（bit0 = 使能）
+#   :174  WDT_CTL_EN_LSB         0
+#   :176  WDT_FEED_VALUE         0x73
+#   :181  WDT_FEED()             WDT_REG_WRITE(WDT_RST_ADDRESS, WDT_FEED_VALUE)
+# 第二阶段的点灯程序（`crates/zl-cgen-xtensa/src/blink.rs`）就是照这七行写的：
+# 先把 CTL 写 0 关掉，再在延时循环里往 RST 写 0x73 喂着（两条都做，见那里的注释）。
+WDT_CTL           = 0x60000900  # eagle_soc.h:161/163 —— bit0 = EN
+WDT_RST           = 0x60000914  # eagle_soc.h:166/176 —— 写 0x73 喂狗
+
+# UART0 基址 `0x60000000`：UART 寄存器头 `REG_UART_BASE(i) = 0x60000000 + i*0xf00`
+# （uart_register.h:24），且 esptool `targets/esp8266.py:31` 的
+# `UART_CLKDIV_REG = 0x60000014` 与本表 UART0_CLKDIV 同值（两个来源互相印证）。
+# 偏移：TRM Appendix 3（PDF p.109）的 Address 列。
+UART0_FIFO        = 0x60000000  # TRM PDF p.109（0x0）
+UART0_INT_RAW     = 0x60000004
+UART0_INT_ST      = 0x60000008
+UART0_INT_ENA     = 0x6000000C
+UART0_INT_CLR     = 0x60000010
+UART0_CLKDIV      = 0x60000014  # TRM PDF p.109；esptool esp8266.py:31 同值
+UART0_AUTOBAUD    = 0x60000018
+UART0_STATUS      = 0x6000001C
+UART0_CONF0       = 0x60000020
+UART0_CONF1       = 0x60000024
+
+# Timer 基址 `0x60000600`：timer_register.h:27 的 `PERIPHS_TIMER_BASEDDR`；
+# 偏移：TRM Appendix 4（PDF p.110）的 Address 列（FRC1 0x0..0xC、FRC2 0x20..0x30）。
+TIMER_FRC1_LOAD   = 0x60000600  # TRM PDF p.110（0x0）
+TIMER_FRC1_COUNT  = 0x60000604  # TRM PDF p.110（0x4）
+TIMER_FRC1_CTRL   = 0x60000608  # TRM PDF p.110（0x8）
+TIMER_FRC1_INT    = 0x6000060C  # TRM PDF p.110（0xC）
+TIMER_FRC2_LOAD   = 0x60000620  # TRM PDF p.110（0x20）
+TIMER_FRC2_COUNT  = 0x60000624  # TRM PDF p.110（0x24）
+TIMER_FRC2_CTRL   = 0x60000628  # TRM PDF p.110（0x28）
+TIMER_FRC2_INT    = 0x6000062C  # TRM PDF p.110（0x2C）
+TIMER_FRC2_ALARM  = 0x60000630  # TRM PDF p.110（0x30）
+
+# SPI 基址 `0x60000200`：esptool `targets/esp8266.py:23` 的 `SPI_REG_BASE`；
+# 偏移 TRM Appendix 2（PDF p.108）：SPI_CMD 0x0 / SPI_ADDR 0x4 / SPI_CTRL 0x8 /
+# SPI_CTRL2 0x14 / SPI_CLOCK 0x18 / SPI_USER 0x1C / SPI_W0 0x40（esptool 的
+# `SPI_W0_OFFS = 0x40` 与 TRM 一致；本包只写一个有出处的基址，具体用到再逐条加）。
+SPI_BASE          = 0x60000200  # esptool targets/esp8266.py:23
+SPI_W0            = 0x60000240  # esptool targets/esp8266.py:29（SPI_W0_OFFS = 0x40）
+
+# DPORT 基址 `0x3FF00000`：SDK `eagle_soc.h:114` 的 `PERIPHS_DPORT_BASEADDR`。
+DPORT_BASE        = 0x3FF00000
+
+# ── 应用镜像（**ESP8266 自己的格式，不是 ESP32 的 esp_app**）──────────────────
+# 为什么不用 `[image.esp_app]`：
+#   `[image.esp_app]` 是 ESP32 的段表打包规则（扩展头里有 `chip_id`、IROM 按
+#   64 KiB MMU 页对齐、默认追加 SHA-256）。ESP8266 没有这些：它的 ROM 引导读的是
+#   **8 字节头**（magic / 段数 / flash_mode / flash_size_freq / entry），v2 镜像
+#   再多 8 字节的第二个头。硬套 `esp_app` 会写出一个"看起来像 ESP32、实际启动不了"
+#   的镜像 —— 本批**不写** `[chip] image`，这一段先作为第二阶段的事实登记。
+#
+# 出处：esptool v4.8.1 `bin_image.py`：
+#   * v1 magic `0xE9`、v2 magic `0xEA`、v2 的段数字段固定 `4`（类
+#     `ESP8266V2FirmwareImage`，bin_image.py:467-475）；
+#   * 头结构 `<BBBBI`（8 字节：magic, segments, flash_mode, flash_size_freq,
+#     entrypoint）（bin_image.py:551-558 的 `struct.pack(b"<BBBBI", ...)`）；
+#   * `IROM_ALIGN = 65536`（bin_image.py:614）；
+#   * IROM 段在文件里 load addr 写 0、按 16 字节补齐
+#     （bin_image.py:519-527 的 `copy_with_new_addr(0)` / `pad_to_alignment(16)`）；
+#   * 校验和初值 `ESP_CHECKSUM_MAGIC = 0xEF`（loader.py:264）。
+# `zl-esp-image` 目前只实现 ESP32 的 `esp_app`；ESP8266 的打包器是第二阶段的事。
+[image.esp8266]
+artifact           = "app.esp8266.bin"
+v1_magic           = 0xE9
+v2_magic           = 0xEA
+v2_segment_count   = 4
+header_len         = 8
+irom_align         = 0x10000
+irom_origin        = 0x40200000
+entry_offset       = 4     # 8 字节头里 entrypoint 在第 4..8 字节（<BBBBI）
+checksum_magic     = 0xEF
+append_digest      = false # ESP8266 v1/v2 都不追加 SHA-256（与 esp_app 的缺省 true 相反）
+
+# ── ROM 串口下载协议（**有出处才写**）────────────────────────────────────────
+# 为什么不用 `[boot.esp-rom]`：
+#   那个段的 `is_complete()` 把 `app_offset != 0` 当作"够用"的判据
+#   （`crates/zl-pkg/src/lib.rs` 的 `ChipBootEsp::is_complete`），而 ESP8266 的
+#   应用镜像**就在 Flash 偏移 0**（esptool `targets/esp8266.py:54`
+#   `BOOTLOADER_FLASH_OFFSET = 0`）。写进去会被判成"缺字段"，所以先放在这个
+#   `[rom.esp8266]` 段里；第二阶段要么让 `ChipBootEsp` 接受 0，要么给 ESP8266
+#   单独一个结构。**本批不改 `zl-pkg`**（写范围约束）。
+#
+# 出处：esptool v4.8.1 `loader.py` / `targets/esp8266.py`，逐行见
+# `vendor/esptool-loader-protocol-excerpt.txt`。
+#
+# `activation`（怎么进下载模式）**不写**：数据手册 §2 的 Note（PDF p.11）只说
+# "GPIO2, GPIO0, and MTDO are used to select booting mode and the SDIO mode"，
+# 没有给电平表；本包没有拿到 Espressif 的启动模式原文 ⇒ `TODO(出处)`，
+# 不按"GPIO0 拉低"的民间说法写。
+[rom.esp8266]
+protocol       = "esp-rom"
+# ESP_SYNC 的帧体：` ` + 32 个 `0x55`（loader.py:540）
+sync_prefix    = [0x07, 0x07, 0x12, 0x20]
+sync_fill      = 0x55
+sync_fill_len  = 32
+# ROM 缺省波特率 115200（loader.py:258；ROM 自动波特率）
+baud           = 115200
+# 应用镜像的 Flash 偏移 0（targets/esp8266.py:54）
+flash_offset   = 0
+# 芯片识别：读 0x40001000，期望 0xFFF0C101
+# （loader.py:275 的 CHIP_DETECT_MAGIC_REG_ADDR；targets/esp8266.py:16 的魔数）
+magic_reg      = 0x40001000
+magic          = [0xFFF0C101]
+# 命令号（loader.py:214-223）：SYNC=0x08 / READ_REG=0x0A / MEM_BEGIN=0x05 /
+# MEM_DATA=0x07 / MEM_END=0x06 / FLASH_BEGIN=0x02 / FLASH_DATA=0x03 / FLASH_END=0x04
+cmd_sync       = 0x08
+cmd_read_reg   = 0x0A
+cmd_mem_begin  = 0x05
+cmd_mem_data   = 0x07
+cmd_mem_end    = 0x06
+cmd_flash_begin = 0x02
+cmd_flash_data  = 0x03
+cmd_flash_end   = 0x04
+
+# ── 第二阶段还要补的（本批**故意留白**，不是忘了）────────────────────────────
+# * `[xtensa.mem]` 的第二条窗口 IRAM `0x40100000` + `0x8000`（见上面 [chip] 的注释）；
+# * `[entry]`：ESP8266 的入口由镜像头的 entrypoint 决定，不是符号表里的某个名字；
+#   第二阶段在链接器里定，不在这里猜一个 `boot_symbol`；
+# * `[xtensa.vec]`：中断向量/异常向量（TRM 没有给出可直接引用的向量表；LX106 的
+#   `VECBASE` 是特殊寄存器，编码见 Xtensa ISA 文档 —— 本批不写，`TODO(出处)`）；
+# * `[image.esp8266]` 的打包器（`zl-esp-image` 只认 ESP32 的 esp_app）；
+# * 目标包 `packages/target/zhul/xtensa-lx106/target.toml`。

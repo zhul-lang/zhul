@@ -1,0 +1,24 @@
+# Arduino UNO（ATmega328P）最小真机档示例的清单。
+#
+# 两个依赖各管一件事：
+#   · `arduino/uno` —— 板级事实：**[clock] 16 MHz 晶振**（`sysclk_hz = 16000000`）。
+#     AVR 的 `CLKPS` 复位默认是 /8，但 Optiboot 在跳应用前已经把 CLKPS 清成 0
+#     （16 MHz），本示例的波特率/定时器都按 F_CPU = 16 MHz 算 —— 没有板级 `[clock]`
+#     时 `zl build` 用 `E8002`（`what = "F_CPU"`）点名，**不猜 16 MHz**。
+#   · `microchip/atmega328p` —— 芯片事实：`[avr.reg]`（PORTB=0x25…）、`[avr.vec]`
+#     （TIMER0_OVF=16）、`[boot.stk500]`（页大小 128 B / 115200 / 签名 0x1E950F）。
+#     它要**显式**再声明一次：`main.zl` 里 `import "microchip/atmega328p" as chip`
+#     才能写 `on chip.pb5` / `on chip.pd1`（包图从"最近的 zl.toml"出发做 name → path 解析）。
+[package]
+name        = "examples/blink-uno"
+version     = "0.1.0"
+kind        = "app"
+description = "Arduino UNO 最小真机档示例：D13(PB5) 每 0.5 s 翻转 + USART0(PD1) 115200 每秒打印 UNO-ALIVE（自研 AVR 后端出 HEX）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["arduino", "uno", "atmega328p", "avr", "blink"]
+
+[dependencies]
+"arduino/uno" = { path = "../../packages/board/arduino/uno" }
+"microchip/atmega328p" = { path = "../../packages/chip/microchip/atmega328p" }

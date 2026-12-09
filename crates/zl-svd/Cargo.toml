@@ -1,0 +1,13 @@
+[package]
+name = "zl-svd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "厂商 SVD → 芯片包生成器（含一致性回归）"
+
+[dependencies]
+zl-diag.workspace = true
+
+[lints]
+workspace = true

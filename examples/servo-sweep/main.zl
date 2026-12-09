@@ -1,0 +1,38 @@
+// zhul/sg90 的最小示例（**真机档**）：
+//   zl build --target thumbv7m-none-eabi examples/servo-sweep/main.zl
+//
+// 接线：舵机信号线 → BluePill 的 PA1（TIM2_CH2，板级包的 `pwm1`），
+//       舵机电源用**独立 4.8V 电源**、地与 BluePill 共地（不要从板子的 3.3V 取电）。
+// 帧率 **必须 50 Hz**（`servo.set_angle` 无法运行期读句柄配置，见包 README）。
+//
+// **真板未验证**：本机没有 SG90，也没有示波器 —— 这里只证明"能编进固件、
+// 生成的初始化真的写 50 Hz、每个角度写到正确的占空比"。
+
+import "zhul/bluepill" as board
+import "zhul/sg90" as servo
+
+periph pwm: Pwm(hz = 50) on board.pwm1
+
+state Sweep = {
+  deg: i16 = -90i16
+  up: bool = true
+}
+
+every 20ms {
+  if state.up {
+    state.deg = state.deg + 10i16
+    if state.deg >= 90i16 {
+      state.up = false
+    }
+  } else {
+    state.deg = state.deg - 10i16
+    if state.deg <= -90i16 {
+      state.up = true
+    }
+  }
+  let rc: u8 = servo.set_angle(pwm, state.deg)
+  if rc != servo.OK {
+    // 越界是**具名错误码**（不写寄存器）；程序自己决定怎么处理
+    pwm.set(0u8)
+  }
+}

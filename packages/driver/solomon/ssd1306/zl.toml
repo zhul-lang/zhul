@@ -1,0 +1,10 @@
+# solomon/ssd1306 的包身份（spec/packages.md §3）
+[package]
+name        = "solomon/ssd1306"
+version     = "0.1.0"
+kind        = "driver"
+description = "SSD1306（128×64 OLED）：控制字节/初始化序列/窗口/清屏/写字符（5×7 字库，BSD 出处）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ssd1306", "oled", "i2c", "driver"]

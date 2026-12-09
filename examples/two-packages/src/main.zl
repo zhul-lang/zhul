@@ -1,0 +1,21 @@
+// 应用包：导入本地依赖包，调用其 pub 函数与常量。
+// 跑法： zl build --run examples/two-packages/src/main.zy
+import "zhul/bluepill" as board
+import "example/sensor" as sensor
+
+periph led: Gpio.Output on board.led1
+periph lamp: Pwm(hz = 1_000) on board.pwm1
+
+state App = {
+  raw: u16 = 30
+  adjusted: u16 = 0
+  level: sensor.Level = Dim
+}
+
+every 100ms {
+  state.raw = state.raw +% sensor.SCALE
+  state.adjusted = sensor.adjust(state.raw)
+  lamp.set(state.adjusted as u8)
+  led.set(state.adjusted > 60u16)
+  if state.adjusted > 60u16 { state.level = Bright } else { state.level = Normal }
+}

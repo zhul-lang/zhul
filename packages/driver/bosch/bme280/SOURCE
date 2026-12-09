@@ -1,0 +1,78 @@
+包：bosch/bme280（BME280 —— 温度 + 气压 + 湿度三合一环境传感器）
+
+一、来源（器件事实逐条核对数据手册，没有凭记忆写的数值）
+    标题：BME280 — Data sheet（Final Datasheet；BST-BME280-DS001-10）
+    厂商：Bosch Sensortec
+    URL：https://cdn-shop.adafruit.com/product-files/2652/2652.pdf
+          （厂商原始 PDF 的代理站镜像；Bosch 自己的 bosch-sensortec.com 直链在本机取回时
+            连接被截断 769301/1663806 字节 ⇒ 换了这个逐字节等价的镜像，PDF 首页仍写着
+            "Document number BST-BME280-DS001-10 / Revision 1.1 / May 2015"）
+    ref：BST-BME280-DS001-10；Revision 1.1；May 07th, 2015
+    SHA-256：39710c647b3ec070ed775e8b5e0b02c72f76f20515f1cd8268075cfb077148e8
+    体积：1937299 字节
+    入库原件：vendor/BST-BME280-DS001-10.pdf（**原件**，未改一个字节）
+    取回日期：2026-10-17
+    许可证：厂商公开数据手册，本仓库只引用数值事实并标章节/页码，不复制正文/图表；
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、协议事实 → 数据手册位置（代码注释里也逐条标了）
+    · 7 位从地址：`111011x` —— SDO 接 GND ⇒ **0x76**，接 VDDIO ⇒ **0x77**
+        §6.2「I²C Interface」（p.30：「The 7-bit device address is 111011 x ... 0x76 ... 0x77」）
+    · 芯片 ID 寄存器 **0xD0** 读出 **0x60**：§5.4.1「Register 0xD0 “id”」+ Table 17（p.24）
+      （同表还写明 BMP280 是 0x56/0x57/0x58 —— 本包据此把"ID 不对"判成 ERR_BAD_ID）
+    · 软复位寄存器 0xE0，写 0xB6：§5.4.2「Register 0xE0 “reset”」（p.25）
+    · ctrl_hum（0xF2，osrs_h[2:0]）：§5.4.3 + Table 19/20（p.26）
+    · status（0xF3，bit3 measuring、bit0 im_update）：§5.4.4 + Table 21（p.26）
+    · ctrl_meas（0xF4，osrs_t[7:5] / osrs_p[4:2] / mode[1:0]）：§5.4.5 + Table 22..25（p.27）
+    · config（0xF5，t_sb[7:5] / filter[4:2] / spi3w_en[0]）：§5.4.6 + Table 26..28（p.27-28）
+    · **改了 ctrl_hum 必须再写一次 ctrl_meas 才生效**：§5.4.5 开头（p.26）
+      ⇒ 本包 `configure()` 的两次写顺序就是这条要求，不是随手排的
+    · 数据寄存器：0xF7..0xF9 = press_msb/lsb/xlsb（up[19:0]）、
+      0xFA..0xFC = temp_msb/lsb/xlsb（ut[19:0]）、0xFD..0xFE = hum_msb/lsb（uh[15:0]）
+        §5.4.7/5.4.8/5.4.9 + Table 29/30/31（p.28-29）
+      手册另要求「burst read from 0xF7 to 0xFE」⇒ 本包一次读 8 字节（§4，p.21）
+    · 标定参数：0x88..0xA1（calib00..calib25，其中 0xA0 **是保留寄存器**、0xA1 = dig_H1）
+      + 0xE1..0xE7（dig_H2/H3/H4/H5/H6）：
+        §4.2.2「Trimming parameter readout」Table 16（p.22-23）
+      dig_H4 = `0xE4[7:0] << 4 | 0xE5[3:0]`、dig_H5 = `0xE6[7:0] << 4 | 0xE5[7:4]`，
+      两者都是 **12 位有符号**，dig_H6 是 **8 位有符号** —— 都照 Table 16 的写法
+    · 补偿公式（**整数/定点版**）：§4.2.3「Compensation formulas」（p.23-24）
+      温度 → 0.01 °C；气压 → Q24.8 Pa（64 位整数）；湿度 → Q22.10 %RH（32 位，含 0/上限钳位）
+      手册原话「For best possible calculation accuracy in pressure, 64 bit integer support is needed」
+    · 浮点版（附录 §8.1）与 32 位气压替代算法（附录 §8.2）**本包都没有实现**（如实登记）
+
+三、为什么选定点整数而不是浮点（任务要求说明选择理由）
+    ① 手册自己给了整数版本（§4.2.3），并在脚注里写「推荐 8 位单片机使用」；
+    ② Cortex-M3（STM32F103）**没有 FPU**，f32/f64 全靠软浮点：`__aeabi_dmul` 一类会把
+       几 KB 代码拉进固件，而本包的真机档验收标准是「ELF 里未定义符号 0 个」；
+    ③ 定点输出就是手册规定的单位（0.01 °C / Q24.8 Pa / Q22.10 %RH），不需要再约定舍入位数；
+    ④ 代价：气压段必须用 i64（手册要求）；ZL 的 i64 乘法/移位已在本包测试里真跑过。
+
+四、语言层依赖（不在本包内）
+    · `I2c.Master` 的结果变体与四个方法：`spec/stdlib.json` 的 `kinds`
+    · 句柄形参：`spec/stdlib.md` §1.1 + `crates/zl/tests/handle_param.rs`
+    · 真机档 I²C 时序由芯片包提供（`packages/chip/st/stm32f103c8t6` 的 `zl_i2c_*_pin`）
+
+五、验证方式与**这份证据的边界**
+    · `zl test packages/driver/bosch/bme280/src/lib.zl` —— **12 个 `test` 块**，宿主档逐字节：
+      `[S 0x76+W 0xD0 Sr 0x76+R 0x60 P] -> Ok`（芯片 ID）、
+      `[S 0x76+W 0x88 Sr 0x76+R 0x60 0x6D … 0x4B P] -> Ok`（26 字节标定）、
+      `[S 0x76+W 0xE1 Sr 0x76+R 0x63 0x01 0x00 0x13 0x26 0x03 0x1E P] -> Ok`（7 字节湿度标定）、
+      `[S 0x76+W 0xF7 Sr 0x76+R 0x54 0x7A 0xD0 0x80 0xA7 0x00 0x71 0x5C P] -> Ok`（8 字节数据）、
+      `[S 0x76+W 0xF2 0x01 P] -> Ok` + `[S 0x76+W 0xF4 0x57 P] -> Ok`（先 hum 后 meas）、
+      `[S 0x76+W] -> Nack`、`[S 0x77+W 0xD0 Sr 0x77+R] -> Timeout`。
+    · **补偿算法的"真值"从哪来（这条必须说清）**：本仓库**没有 BME280 实物**，
+      所以压缩机标定值是**合成的**（不是任何真实器件读到的值），期望值
+      （t_fine = 127730、温度 2495、气压 25939246、湿度 50827）是用**另一份独立实现**
+      （Python，按同一份手册 §4.2.3 逐行重算，int32 回绕语义照 C）算出来的。
+      这证明"ZL 的 i64/i32 定点实现与手册公式一致"，**不证明**"某个真实器件会给出这个数"。
+    · `cargo test -p zl --test driver_batch1` —— CI 里再跑一遍，并做真机档 ELF 的未定义符号检查。
+
+六、未验证（如实登记）
+    · **真器件未验证**：没有 BME280 模块、没有上拉实测；标定值是合成的。
+    · 芯片时序未实测：上电稳定时间、测量时间（§9.1 的 t_measure）、I²C 400 kHz 波形、
+      IIR 滤波的实际效果、湿度的响应时间都没有量过。
+    · 附录 §8.1（浮点版）/ §8.2（32 位气压替代）没有实现，也没有用来交叉核对；
+      本包只实现 §4.2.3 的整数版。
+    · 强制模式下的「等测量完成」（轮询 status.measuring）本包只提供寄存器常量与
+      `read_reg`，**没有**封装等待循环（没有硬件可量，宁可留给调用方）。

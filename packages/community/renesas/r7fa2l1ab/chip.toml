@@ -1,0 +1,22 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "renesas/r7fa2l1ab"
+target = "zhul/cortex-m23"
+cpu = "cortex-m23"
+has_thumb2 = true
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+
+[community]
+# 社区支持包：只填有出处的字段；缺的一律点名写缺，绝不猜（见 spec/community-packages.json）
+# missing = 本 chip.toml 里**缺出处**的键；unverified = 有值但上游来源不可靠的键
+missing = ["cpu_hz", "flash_len", "flash_origin", "max_sysclk_hz", "pin.*", "ram_len", "ram_origin"]
+importer = "tools/import-cmsis-svd.py"
+svd_url = "https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/Renesas/R7FA2L1AB.svd"
+svd_ref = "c65f8551e57c770344d229dcaa0bf838fa29aff4"
+svd_sha256 = "b53b2aa93fe56eae4301446a845d2876ba76f5059c00ad156c4c07b57f6fcb5d"
+license = "SVD 文件内 <licenseText>：This software is supplied by Renesas Electronics Corporation and is only intended for use with Renesas products."
+unverified = []
+unparsed = []

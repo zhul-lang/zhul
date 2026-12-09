@@ -1,0 +1,10 @@
+# zhul/ws2812 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/ws2812"
+version     = "0.1.0"
+kind        = "driver"
+description = "WS2812B（800 kHz 单线归零码 RGB LED）：SPI 3 位编码、GRB、临界区整帧、复位 ≥50µs、具名越界"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ws2812", "ws2812b", "rgb", "led", "driver"]

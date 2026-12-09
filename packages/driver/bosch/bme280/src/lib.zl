@@ -1,0 +1,476 @@
+// bosch/bme280 —— BME280（温度 + 气压 + 湿度）的**纯协议驱动**
+//
+// 分工（与 atmel/at24c02c 同一套）：
+//   · 本包只描述**器件协议**：7 位地址 0x76/0x77、寄存器地址、标定参数布局、
+//     **数据手册给出的整数补偿公式**、具名错误码。
+//   · 不认识任何芯片包/板级包：每条函数收一个 `I2c.Master` 句柄（句柄形参机制）。
+//
+// 器件事实（出处：同目录 vendor/BST-BME280-DS001-10.pdf = Bosch BST-BME280-DS001-10 Rev 1.1；
+// 逐条见 SOURCE；下面每条都标了章节/页码）：
+//   · 7 位地址：`111011x` —— SDO 接 GND ⇒ 0x76，接 VDDIO ⇒ 0x77
+//     §6.2「I²C Interface」（p.30：「The 7-bit device address is 111011 x ... 0x76 / 0x77」）
+//   · 芯片 ID 寄存器 0xD0 读出 **0x60**：§5.4.1「Register 0xD0 id」+ Table 17（p.24）
+//   · 标定参数：0x88..0xA1（26 字节，其中 0xA0 是保留寄存器）+ 0xE1..0xE7（7 字节）
+//     §4.2.2「Trimming parameter readout」Table 16（p.22-23）
+//   · 数据寄存器：0xF7..0xF9 气压 up[19:0]、0xFA..0xFC 温度 ut[19:0]、0xFD..0xFE 湿度 uh[15:0]
+//     §5.4.7 / §5.4.8 / §5.4.9 与 Table 29/30/31（p.28-29）
+//   · 控制寄存器：0xF2 ctrl_hum（osrs_h）、0xF3 status（measuring/ im_update）、
+//     0xF4 ctrl_meas（osrs_t / osrs_p / mode）、0xF5 config（t_sb / filter / spi3w_en）
+//     §5.4.3..§5.4.6 Table 19..28（p.26-28）
+//   · **先写 0xF2 再写 0xF4**，配置才生效：§5.4.5 开头（p.26）
+//   · 补偿公式（整数版）：§4.2.3「Compensation formulas」（p.23-24）—— 本包逐行照抄
+//     （温度/气压/湿度三段，变量名都保持手册里的 var1/var2/t_fine/v_x1_u32r 形状）
+//
+// 为什么用**定点整数**而不是浮点（说明选择理由）：
+//   ① 手册直接给了整数版本（§4.2.3），且明确说「推荐 8 位单片机使用」（脚注 12）；
+//   ② Cortex-M3（F103）**没有 FPU**，f32/f64 都要软浮点：`__aeabi_fmul/__aeabi_dmul` 一类
+//      会把几 KB 代码拉进固件，而本包在 -nostdlib 下要求"未定义符号 0 个"；
+//   ③ 定点版本的输出就是手册规定的单位（温度 0.01 °C、气压 Q24.8 Pa、湿度 Q22.10 %RH），
+//      不需要再引入"舍入到多少位"的约定。
+//   代价：气压那一段必须用 64 位整数（手册 §4.2.3 原话「For best possible calculation accuracy
+//   in pressure, 64 bit integer support is needed」；32 位替代算法在附录 §8.2，本包没实现）。
+//
+// 为什么返回 `u8` **具名错误码**：`Nack`/`Timeout`/`ArbitrationLost`/`ERR_BAD_ADDR`（地址拼错）/
+// `ERR_BAD_ID`（ID 不是 0x60：接错线、器件不是 BME280、或总线串了 BMP280（0x56/0x57/0x58））分得开。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 maxim/ds3231 的同一段注释）──
+periph bus: I2c.Master(speed = Fast)
+
+/// SDO 接 GND 时的 7 位地址（`1110110`）—— §6.2
+pub const ADDR_GND: u8 = 0x76
+/// SDO 接 VDDIO 时的 7 位地址（`1110111`）—— §6.2
+pub const ADDR_VDDIO: u8 = 0x77
+/// 芯片 ID 的期望值 —— §5.4.1 / Table 17
+pub const CHIP_ID: u8 = 0x60
+
+/// 芯片 ID 寄存器（§5.4.1）
+pub const REG_ID: u8 = 0xD0
+/// 软复位寄存器（§5.4.2；写 0xB6）
+pub const REG_RESET: u8 = 0xE0
+/// 湿度过采样（§5.4.3 / Table 19-20）
+pub const REG_CTRL_HUM: u8 = 0xF2
+/// 状态（§5.4.4 / Table 21）：bit3 measuring、bit0 im_update
+pub const REG_STATUS: u8 = 0xF3
+/// 温度/气压过采样 + 模式（§5.4.5 / Table 22-25）
+pub const REG_CTRL_MEAS: u8 = 0xF4
+/// 待机/滤波/SPI 3 线（§5.4.6 / Table 26-28）
+pub const REG_CONFIG: u8 = 0xF5
+/// 气压数据 0xF7..0xF9（§5.4.7）
+pub const REG_PRESS_MSB: u8 = 0xF7
+/// 温度数据 0xFA..0xFC（§5.4.8）
+pub const REG_TEMP_MSB: u8 = 0xFA
+/// 湿度数据 0xFD..0xFE（§5.4.9）
+pub const REG_HUM_MSB: u8 = 0xFD
+/// 标定参数块 0x88..0xA1（26 字节，§4.2.2）
+pub const REG_CALIB: u8 = 0x88
+/// 湿度标定参数块 0xE1..0xE7（7 字节，§4.2.2）
+pub const REG_CALIB_H: u8 = 0xE1
+
+/// 软复位的命令字节（§5.4.2：写 0xB6 才复位）
+pub const RESET_CMD: u8 = 0xB6
+/// status 位（Table 21）
+pub const STATUS_MEASURING: u8 = 0x08
+pub const STATUS_IM_UPDATE: u8 = 0x01
+/// mode[1:0]（Table 25）：00 睡眠 / 01、10 强制 / 11 正常
+pub const MODE_SLEEP: u8 = 0x00
+pub const MODE_FORCED: u8 = 0x01
+pub const MODE_NORMAL: u8 = 0x03
+/// 标定参数块的字节数
+pub const CALIB_BYTES: u8 = 26
+pub const CALIB_H_BYTES: u8 = 7
+/// 一次块读 8 字节：up 3 + ut 3 + uh 2
+pub const RAW_BYTES: u8 = 8
+
+/// 具名返回码（前三个对应 `I2c.Master` 的结果变体）
+pub const OK: u8 = 0
+pub const ERR_NACK: u8 = 0xE1
+pub const ERR_TIMEOUT: u8 = 0xE2
+pub const ERR_ARBITRATION_LOST: u8 = 0xE3
+pub const ERR_BAD_ADDR: u8 = 0xE4
+pub const ERR_BAD_ID: u8 = 0xE6
+
+/// 寄存器指针
+pub type Reg = u8[1]
+/// 标定参数 0x88..0xA1（`[24]` = 0xA0 保留、`[25]` = 0xA1 = dig_H1）
+pub type Calib = u8[26]
+/// 湿度标定 0xE1..0xE7
+pub type CalibH = u8[7]
+/// 原始数据 0xF7..0xFE：up[0..3)、ut[3..6)、uh[6..8)
+pub type Raw = u8[8]
+/// 单字节
+pub type One = u8[1]
+/// 两字节（写寄存器用）
+pub type Two = u8[2]
+
+/// 地址是否合法（0x76 或 0x77）
+pub fn valid_addr(addr: u8) -> bool {
+  addr == ADDR_GND or addr == ADDR_VDDIO
+}
+
+/// 标定块里第 `i` 个字节起的小端 **无符号** 16 位（dig_T1 / dig_P1）
+pub fn cal_u16(in cal: Calib, i: u8) -> i32 {
+  ((cal[i + 1u8] as i32) << 8) or (cal[i] as i32)
+}
+
+/// 标定块里第 `i` 个字节起的小端 **有符号** 16 位（dig_T2/T3、dig_P2..P9）
+pub fn cal_i16(in cal: Calib, i: u8) -> i32 {
+  let u: i32 = cal_u16(cal, i)
+  if u >= 32768 { u - 65536 } else { u }
+}
+
+/// 12 位有符号（dig_H4 / dig_H5 是 12 位字段，Table 16）
+pub fn sext12(v: i32) -> i32 {
+  if v >= 2048 { v - 4096 } else { v }
+}
+
+/// 8 位有符号（dig_H6 是 `signed char`，Table 16）
+pub fn sext8(b: u8) -> i32 {
+  if b >= 0x80u8 { (b as i32) - 256 } else { b as i32 }
+}
+
+/// 标定块里的 dig_H1（0xA1，无符号 8 位）
+pub fn cal_h1(in cal: Calib) -> i32 {
+  cal[25] as i32
+}
+
+/// 湿度标定块里的 dig_H2（0xE1/0xE2，有符号 16 位）
+pub fn calh_h2(in calh: CalibH) -> i32 {
+  let u: i32 = ((calh[1] as i32) << 8) or (calh[0] as i32)
+  if u >= 32768 { u - 65536 } else { u }
+}
+
+/// dig_H3（0xE3，无符号 8 位）
+pub fn calh_h3(in calh: CalibH) -> i32 {
+  calh[2] as i32
+}
+
+/// dig_H4（0xE4 的 8 位 + 0xE5 的低 4 位 = 12 位有符号，Table 16）
+pub fn calh_h4(in calh: CalibH) -> i32 {
+  sext12(((calh[3] as i32) << 4) or ((calh[4] as i32) and 0x0F))
+}
+
+/// dig_H5（0xE5 的高 4 位 + 0xE6 = 12 位有符号，Table 16）
+pub fn calh_h5(in calh: CalibH) -> i32 {
+  sext12(((calh[5] as i32) << 4) or (((calh[4] as i32) >> 4) and 0x0F))
+}
+
+/// dig_H6（0xE7，有符号 8 位）
+pub fn calh_h6(in calh: CalibH) -> i32 {
+  sext8(calh[6])
+}
+
+/// 原始气压 up[19:0]（0xF7 的 8 位 → bit19:12，0xF8 → bit11:4，0xF9 的高 4 位 → bit3:0）
+pub fn raw_p(in raw: Raw) -> i32 {
+  ((raw[0] as i32) << 12) or ((raw[1] as i32) << 4) or ((raw[2] as i32) >> 4)
+}
+
+/// 原始温度 ut[19:0]（0xFA/0xFB/0xFC 的高 4 位，同上）
+pub fn raw_t(in raw: Raw) -> i32 {
+  ((raw[3] as i32) << 12) or ((raw[4] as i32) << 4) or ((raw[5] as i32) >> 4)
+}
+
+/// 原始湿度 uh[15:0]（0xFD 8 位 + 0xFE 8 位）
+pub fn raw_h(in raw: Raw) -> i32 {
+  ((raw[6] as i32) << 8) or (raw[7] as i32)
+}
+
+/// 读一个寄存器：`S <addr>+W <reg> Sr <addr>+R <1 字节> P`
+pub fn read_reg(dev: I2c.Master, addr: u8, in reg: Reg, inout out: One) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 写一个寄存器：`S <addr>+W <reg> <value> P`
+pub fn write_reg(dev: I2c.Master, addr: u8, reg: u8, val: u8) -> u8 {
+  if valid_addr(addr) {
+    let buf: Two = [0u8, 0u8]
+    buf[0] = reg
+    buf[1] = val
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 校验芯片身份：读 0xD0，必须等于 0x60（读到别的值 ⇒ `ERR_BAD_ID`，实测值留在 `out[0]`）。
+pub fn verify_id(dev: I2c.Master, addr: u8, in reg: Reg, inout out: One) -> u8 {
+  let rc: u8 = read_reg(dev, addr, reg, out)
+  if rc == OK {
+    if out[0] == CHIP_ID { OK } else { ERR_BAD_ID }
+  } else {
+    rc
+  }
+}
+
+/// 读标定参数 26 字节：`S <addr>+W <0x88> Sr <addr>+R <26 字节> P`
+pub fn read_calib(dev: I2c.Master, addr: u8, in reg: Reg, inout out: Calib) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 读湿度标定参数 7 字节：`S <addr>+W <0xE1> Sr <addr>+R <7 字节> P`
+pub fn read_calib_h(dev: I2c.Master, addr: u8, in reg: Reg, inout out: CalibH) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 一次块读 8 字节原始数据：`S <addr>+W <0xF7> Sr <addr>+R <8 字节> P`
+///
+/// 为什么一次读：手册 §4 要求「burst read from 0xF7 to 0xFE」，三段量的采样时刻必须一致。
+pub fn read_raw(dev: I2c.Master, addr: u8, in reg: Reg, inout out: Raw) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 配置过采样与模式：先写 0xF2（ctrl_hum），再写 0xF4（ctrl_meas）—— 顺序是手册要求的。
+///
+/// `osrs_*` 取 0..5（0 = 跳过，1..5 = ×1..×16，见 Table 20/23/24）。
+pub fn configure(dev: I2c.Master, addr: u8, osrs_h: u8, osrs_t: u8, osrs_p: u8, mode: u8) -> u8 {
+  let rc1: u8 = write_reg(dev, addr, REG_CTRL_HUM, (osrs_h and 0x07u8))
+  let v: u8 = (((osrs_t and 0x07u8) << 5) or ((osrs_p and 0x07u8) << 2)) or (mode and 0x03u8)
+  let rc2: u8 = write_reg(dev, addr, REG_CTRL_MEAS, v)
+  if rc1 == OK { rc2 } else { rc1 }
+}
+
+/// 软复位（写 0xE0 = 0xB6，§5.4.2）。复位后要重新读标定参数。
+pub fn reset(dev: I2c.Master, addr: u8) -> u8 {
+  write_reg(dev, addr, REG_RESET, RESET_CMD)
+}
+
+/// t_fine：温度补偿的中间量，气压/湿度都要用（§4.2.3 的 `t_fine`，有符号 32 位）
+pub fn t_fine_of(in cal: Calib, ut: i32) -> i32 {
+  let t1: i32 = cal_u16(cal, 0u8)
+  let t2: i32 = cal_i16(cal, 2u8)
+  let t3: i32 = cal_i16(cal, 4u8)
+  let var1: i32 = (((ut >> 3) - (t1 << 1)) * t2) >> 11
+  let a: i32 = (ut >> 4) - t1
+  let var2: i32 = (((a * a) >> 12) * t3) >> 14
+  var1 + var2
+}
+
+/// 温度，单位 **0.01 °C**（`2495` = 24.95 °C）—— §4.2.3 的第一段。
+pub fn temp_x100(t_fine: i32) -> i32 {
+  ((t_fine * 5) + 128) >> 8
+}
+
+/// 气压，单位 **Q24.8 Pa**（`25939246` = 101325.18 Pa ≈ 1013.25 hPa）—— §4.2.3 的第二段（**64 位**）。
+pub fn compensate_p(in cal: Calib, t_fine: i32, up: i32) -> u32 {
+  let p1: i64 = cal_u16(cal, 6u8) as i64
+  let p2: i64 = cal_i16(cal, 8u8) as i64
+  let p3: i64 = cal_i16(cal, 10u8) as i64
+  let p4: i64 = cal_i16(cal, 12u8) as i64
+  let p5: i64 = cal_i16(cal, 14u8) as i64
+  let p6: i64 = cal_i16(cal, 16u8) as i64
+  let p7: i64 = cal_i16(cal, 18u8) as i64
+  let p8: i64 = cal_i16(cal, 20u8) as i64
+  let p9: i64 = cal_i16(cal, 22u8) as i64
+  let tf: i64 = t_fine as i64
+  let one: i64 = 1
+  let var1a: i64 = tf - 128000
+  let var2a: i64 = (var1a * var1a * p6) + ((var1a * p5) << 17)
+  let var2: i64 = var2a + (p4 << 35)
+  let var1b: i64 = ((var1a * var1a * p3) >> 8) + ((var1a * p2) << 12)
+  let var1: i64 = (((one << 47) + var1b) * p1) >> 33
+  if var1 == 0i64 {
+    0u32
+  } else {
+    let pp0: i64 = 1048576 - (up as i64)
+    let pp1: i64 = (((pp0 << 31) - var2) * 3125) / var1
+    let vv1: i64 = (p9 * (pp1 >> 13) * (pp1 >> 13)) >> 25
+    let vv2: i64 = (p8 * pp1) >> 19
+    (((pp1 + vv1 + vv2) >> 8) + (p7 << 4)) as u32
+  }
+}
+
+/// 湿度，单位 **Q22.10 %RH**（`51194` = 50.34 %RH）—— §4.2.3 的第三段（32 位，含 0 与上限钳位）。
+pub fn compensate_h(in cal: Calib, in calh: CalibH, t_fine: i32, uh: i32) -> u32 {
+  let h1: i32 = cal_h1(cal)
+  let h2: i32 = calh_h2(calh)
+  let h3: i32 = calh_h3(calh)
+  let h4: i32 = calh_h4(calh)
+  let h5: i32 = calh_h5(calh)
+  let h6: i32 = calh_h6(calh)
+  let v0: i32 = t_fine - 76800
+  let a1: i32 = (v0 * h6) >> 10
+  let a2: i32 = a1 * (((v0 * h3) >> 11) + 32768)
+  let a3: i32 = ((a2 >> 10) + 2097152) * h2 + 8192
+  let x1: i32 = ((uh << 14) - (h4 << 20) - (h5 * v0) + 16384) >> 15
+  let v1: i32 = x1 * (a3 >> 14)
+  let v2: i32 = v1 - (((((v1 >> 15) * (v1 >> 15)) >> 7) * h1) >> 4)
+  let v3: i32 = if v2 < 0i32 { 0i32 } else { v2 }
+  let v4: i32 = if v3 > 419430400i32 { 419430400i32 } else { v3 }
+  (v4 >> 12) as u32
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 全部宿主档：`bind bus = FakeI2c(...)` 逐字节对账。
+// 标定/原始值是**合成的**（不是任何真实器件读到的值），期望值由**独立实现**（Python 里
+// 按同一份手册公式重算的整数实现）给出 —— 这是跨实现核对，不是硅上真值，见 SOURCE §五。
+
+test "芯片 ID：读到 0x60 才算认到 BME280" {
+  bind bus = FakeI2c(rx = [0x60u8])
+  let reg: u8[1] = [0xD0u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_GND, reg, id) == OK
+  assert id[0] == 0x60u8
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 1u32
+  assert bus.served() == 1u32
+}
+
+test "芯片 ID 是 BMP280（0x58）：具名 ERR_BAD_ID，实测值留在缓冲里" {
+  bind bus = FakeI2c(rx = [0x58u8])
+  let reg: u8[1] = [0xD0u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_GND, reg, id) == ERR_BAD_ID
+  assert id[0] == 0x58u8
+}
+
+test "器件无应答 / 应答脚本取完：具名 NACK（0xE1）与 TIMEOUT（0xE2）" {
+  bind bus = FakeI2c()
+  bus.nak(ADDR_GND)
+  let reg: u8[1] = [0xD0u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_GND, reg, id) == ERR_NACK
+  assert id[0] == 0u8
+  let reg2: u8[1] = [0xD0u8]
+  let id2: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_VDDIO, reg2, id2) == ERR_TIMEOUT
+  assert bus.served() == 0u32
+}
+
+test "地址拼错（0x60）：ERR_BAD_ADDR，一次事务都不发" {
+  bind bus = FakeI2c(rx = [0x60u8])
+  let reg: u8[1] = [0xD0u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, 0x60u8, reg, id) == ERR_BAD_ADDR
+  assert bus.transactions() == 0u32
+}
+
+test "读标定参数：26 字节（0x88 起，逐字节）" {
+  bind bus = FakeI2c(rx = [0x60u8, 0x6Du8, 0x84u8, 0x67u8, 0x32u8, 0x00u8, 0xA0u8, 0x8Cu8, 0x60u8, 0xD7u8, 0x58u8, 0x00u8, 0xE8u8, 0x1Cu8, 0x50u8, 0xFBu8, 0xF9u8, 0xFFu8, 0xACu8, 0x26u8, 0x0Au8, 0xD8u8, 0xBDu8, 0x10u8, 0x00u8, 0x4Bu8])
+  let reg: u8[1] = [0x88u8]
+  let cal: u8[26] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_calib(bus, ADDR_GND, reg, cal) == OK
+  assert cal_u16(cal, 0u8) == 28000
+  assert cal_i16(cal, 2u8) == 26500
+  assert cal_i16(cal, 4u8) == 50
+  assert cal_u16(cal, 6u8) == 36000
+  assert cal_i16(cal, 8u8) == -10400
+  assert cal_i16(cal, 22u8) == 4285
+  assert cal_h1(cal) == 75
+  assert bus.served() == 26u32
+}
+
+test "读湿度标定：7 字节（0xE1 起），12 位字段 H4/H5 的拼接与符号扩展" {
+  bind bus = FakeI2c(rx = [0x63u8, 0x01u8, 0x00u8, 0x13u8, 0x26u8, 0x03u8, 0x1Eu8])
+  let reg: u8[1] = [0xE1u8]
+  let ch: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_calib_h(bus, ADDR_GND, reg, ch) == OK
+  assert calh_h2(ch) == 355
+  assert calh_h3(ch) == 0
+  assert calh_h4(ch) == 310
+  assert calh_h5(ch) == 50
+  assert calh_h6(ch) == 30
+  assert bus.served() == 7u32
+}
+
+test "8 字节块读：up[19:0] / ut[19:0] / uh[15:0] 的拼装（逐字节）" {
+  bind bus = FakeI2c(rx = [0x54u8, 0x7Au8, 0xD0u8, 0x80u8, 0xA7u8, 0x00u8, 0x71u8, 0x5Cu8])
+  let reg: u8[1] = [0xF7u8]
+  let raw: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_raw(bus, ADDR_GND, reg, raw) == OK
+  assert raw_p(raw) == 346029
+  assert raw_t(raw) == 526960
+  assert raw_h(raw) == 29020
+  assert bus.transactions() == 1u32
+  assert bus.served() == 8u32
+}
+
+test "补偿算法（手册 §4.2.3 整数版）：24.95 °C / 1013.25 hPa / 49.64 %RH" {
+  let cal: u8[26] = [0x60u8, 0x6Du8, 0x84u8, 0x67u8, 0x32u8, 0x00u8, 0xA0u8, 0x8Cu8, 0x60u8, 0xD7u8, 0x58u8, 0x00u8, 0xE8u8, 0x1Cu8, 0x50u8, 0xFBu8, 0xF9u8, 0xFFu8, 0xACu8, 0x26u8, 0x0Au8, 0xD8u8, 0xBDu8, 0x10u8, 0x00u8, 0x4Bu8]
+  let ch: u8[7] = [0x63u8, 0x01u8, 0x00u8, 0x13u8, 0x26u8, 0x03u8, 0x1Eu8]
+  let tf: i32 = t_fine_of(cal, 526960)
+  assert tf == 127730
+  assert temp_x100(tf) == 2495
+  let p: u32 = compensate_p(cal, tf, 346029)
+  assert p == 25939246u32
+  // Q24.8 Pa ⇒ hPa：p / 256 / 100 = 1013.25
+  assert (p / 256u32) / 100u32 == 1013u32
+  let h: u32 = compensate_h(cal, ch, tf, 29020)
+  assert h == 50827u32
+  // Q22.10 %RH ⇒ %RH：h / 1024 = 49（0.64 的小数部分在低 10 位）
+  assert h / 1024u32 == 49u32
+}
+
+test "补偿算法边界：气压补偿在 var1 == 0 时返回 0（手册里的除零保护）" {
+  // 把 dig_P1 改成 0（0x8E/0x8F）：手册的算法里 var1 == 0 ⇒ 直接返回 0
+  let cal: u8[26] = [0x60u8, 0x6Du8, 0x84u8, 0x67u8, 0x32u8, 0x00u8, 0x00u8, 0x00u8, 0x60u8, 0xD7u8, 0x58u8, 0x00u8, 0xE8u8, 0x1Cu8, 0x50u8, 0xFBu8, 0xF9u8, 0xFFu8, 0xACu8, 0x26u8, 0x0Au8, 0xD8u8, 0xBDu8, 0x10u8, 0x00u8, 0x4Bu8]
+  assert compensate_p(cal, 128000, 300000) == 0u32
+}
+
+test "配置：先写 0xF2 再写 0xF4（顺序是手册要求的），mode 在 bit1:0" {
+  bind bus = FakeI2c()
+  assert configure(bus, ADDR_GND, 1u8, 2u8, 5u8, MODE_NORMAL) == OK
+  assert bus.transactions() == 2u32
+  assert bus.bytes() == 4u32
+}
+
+test "软复位：0xE0 = 0xB6" {
+  bind bus = FakeI2c()
+  assert reset(bus, ADDR_VDDIO) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 2u32
+}
+
+test "标定字节解析：小端无符号/有符号、12 位与 8 位符号扩展" {
+  let cal: u8[26] = [0x60u8, 0x6Du8, 0x84u8, 0x67u8, 0x32u8, 0x00u8, 0xA0u8, 0x8Cu8, 0x60u8, 0xD7u8, 0x58u8, 0x00u8, 0xE8u8, 0x1Cu8, 0x50u8, 0xFBu8, 0xF9u8, 0xFFu8, 0xACu8, 0x26u8, 0x0Au8, 0xD8u8, 0xBDu8, 0x10u8, 0x00u8, 0x4Bu8]
+  assert cal_u16(cal, 0u8) == 28000
+  assert cal_i16(cal, 8u8) == -10400
+  assert cal_h1(cal) == 75
+  assert sext12(0x800) == -2048
+  assert sext12(0x7FF) == 2047
+  assert sext8(0xFFu8) == -1
+  assert sext8(0x7Fu8) == 127
+  let ch: u8[7] = [0x63u8, 0x01u8, 0x00u8, 0x13u8, 0x26u8, 0x03u8, 0x1Eu8]
+  assert calh_h4(ch) == 310
+  assert calh_h5(ch) == 50
+  assert calh_h6(ch) == 30
+}

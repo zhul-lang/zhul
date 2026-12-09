@@ -1,0 +1,157 @@
+包：zhul/sx127x（Semtech SX1276/77/78/79 的 LoRa 寄存器层；kind = lib，纯计算、不碰硬件）
+
+一、来源（四要素齐备；原件在 vendor/，一字未改）
+
+  来源 ①（主来源：寄存器地址/复位值/位域、频率公式、状态机、FIFO、DIO、RSSI/SNR）
+    标题：SX1276/77/78/79 - 137 MHz to 1020 MHz Low Power Long Range Transceiver
+    文档类型：Semtech 数据手册（DATASHEET）
+    修订：**Rev. 4 - March 2015**，132 页
+    发布者：Semtech Corporation（版权页 "©2015 Semtech Corporation"）
+    厂商原址（本轮实测取不到 PDF）：
+      https://www.semtech.com/uploads/documents/DS_SX1276-7-8-9_W_APP_V7.pdf
+      实测：HTTP 200，但 `file` 判为 HTML（21,215 字节的 "Find Product Documentation"
+      页面），不是 PDF —— 所以**没有**把它当原件入库。
+    本轮取回的**公开镜像**（Adafruit 产品资料）：
+      https://cdn-shop.adafruit.com/product-files/3179/sx1276_77_78_79.pdf
+      实测：HTTP 200、`application/pdf`、3,268,248 字节、132 页；页脚是
+      `www.semtech.com Page N` 与 `Rev. 4 - March 2015`，与文档标题/修订号一致。
+    SHA-256：6c24c19ee54309633d4a9057bb8663d1aacdb7f456bebcc6973728a07bd7854e
+    体积：3268248 字节
+    入库原件：vendor/SX1276-7-8-9_DataSheet_Rev4.pdf
+    取回日期：2026-10-18
+    许可证：厂商公开数据手册（版权页 ©2015 Semtech Corporation）。本仓库**只引用数值、
+      位域与页码**，不复制正文段落与图表；本包的 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+  来源 ②（交叉核对：同族芯片与模块手册对频率范围的第二份说法）
+    标题：Ra-01/Ra-02 LoRa Module User Manual（安信可，Shenzhen Anxinke Technology）
+    页数：7 页；原件入库在**驱动包** `packages/driver/zhul/sx1278/vendor/`
+    （模块事实归驱动包，本包只引用它的频段数字）。
+    SHA-256：3bc75397f4840aecbf323046329bc0e12867e7443a2c58643ba642439f3a234d
+    许可证：厂商公开模块手册；只引用数值与页码。
+    URL / 取回过程见 `packages/driver/zhul/sx1278/SOURCE` 的「一、来源」。
+
+  为什么需要来源 ②：SX1278 的**芯片**范围是 137..525 MHz（数据手册 p.1 器件表），
+  而 Ra-01/Ra-02 **模块**标称 410..525 MHz（模块手册 p.3 Table 1）。本包把两个判据
+  **分开**（`sx1278_freq_valid` / `ra01_band_ok`），不把模块的频段当成芯片的频段。
+
+二、协议事实 → 出处（代码注释里也逐条标了页）
+
+  · **器件频率范围** `SX1278 137 - 525 MHz`、`SX1276/77/79 137 - 1020 MHz`：
+    数据手册 p.1 的器件表（`SX1278 137 - 525 MHz` 那一行）。
+  · **FXOSC = 32 MHz**：§7.1 Table 45，p.116（`FXOSC XTAL Frequency - 32 - MHz`）。
+  · **SPI 时钟上限 FSCK ≤ 10 MHz**：§2.5.6 Table 11「Digital Specification」，p.22。
+  · **频率字公式** `Frf = round(fRF × 2^19 / FXOSC)`：
+    §4.1.4「Frequency Settings」，p.37；复位值 `0x6C8000 = 434 MHz` 见 RegFrf 寄存器表
+    p.94（FSK 节）与 p.109（LoRa 节）。`FSTEP = FXOSC / 2^19 = 61.03515625 Hz` 同页。
+  · **寄存器总表**：§6.1 Table 41「Registers Summary」，**p.90–p.92**（地址、复位值、
+    FSK/LoRa 两种模式的列）。
+  · **LoRa 模式的逐寄存器位域**：§6.4「LoRaTM Mode Register Map」，**p.108–p.115**：
+      RegOpMode 0x01（p.108，LongRangeMode[7]、Mode[2:0] 的 000..111）
+      RegFrfMsb/Mid/Lsb 0x06/0x07/0x08（p.108–109）
+      RegPaConfig 0x09（p.109，PaSelect[7]、MaxPower[6:4]、OutputPower[3:0]）
+      RegPaDac 0x4D（p.105，`0x87` = +20 dBm on PA_BOOST when OutputPower=1111）
+      RegFifoAddrPtr 0x0D / FifoTxBaseAddr 0x0E / FifoRxBaseAddr 0x0F /
+        FifoRxCurrentAddr 0x10（p.110）
+      RegIrqFlagsMask 0x11 / RegIrqFlags 0x12（p.110–111，写 1 清零）
+      RegRxNbBytes 0x13（p.111）
+      RegModemStat 0x18 / RegPktSnrValue 0x19（p.111）
+      RegPktRssiValue 0x1A / RegRssiValue 0x1B / RegHopChannel 0x1C（p.112）
+      RegModemConfig1 0x1D（p.112–113，Bw[7:4]、CodingRate[3:1]、
+        ImplicitHeaderModeOn[0]）
+      RegModemConfig2 0x1E（p.113，SpreadingFactor[7:4]、TxContinuousMode[3]、
+        RxPayloadCrcOn[2]、SymbTimeout[9:8]）
+      RegSymbTimeoutLsb 0x1F（p.113）
+      RegPreambleMsb/Lsb 0x20/0x21（p.113）
+      RegPayloadLength 0x22（p.113，`A 0 value is not permitted`）
+      RegMaxPayloadLength 0x23（p.113）
+      RegModemConfig3 0x26（p.114，LowDataRateOptimize[3]、AgcAutoOn[2]）
+      RegDetectOptimize 0x31（p.114，SF7..12 = 0x03、SF6 = 0x05）
+      RegDetectionThreshold 0x37（p.114，SF7..12 = 0x0A、SF6 = 0x0C）
+      RegSyncWord 0x39（p.114，复位 0x12；0x34 保留给 LoRaWAN）
+      RegDioMapping1 0x40 / RegDioMapping2 0x41（p.104–105）
+      RegVersion 0x42（p.105，复位 0x12）
+  · **状态机（八个模式）**：§4.1.3.1 Table 16「LoRaTM Operating Mode Functionality」，
+    p.36（SLEEP / STANDBY / FSTX / TX / FSRX / RXCONTINUOUS / RXSINGLE / CAD）；
+    RegOpMode[2:0] 的同一张表在 p.108。**LoRa 位只能在 Sleep 改**：p.108
+    "This bit can be modified only in Sleep mode"；p.36 "this is the only mode
+    permissible to switch between FSK/OOK mode and LoRa mode"。
+  · **TX 序列**：§4.1.3「LoRaTM Modem State Machine Sequences」，p.38–39：
+    "The LoRaTM FIFO can only be filled in Standby mode"；填 FIFO =
+    "Set FifoPtrAddr to FifoTxPtrBase" → "Write PayloadLength bytes to the FIFO"；
+    发完 TxDone、自动回 Standby。
+  · **RXSINGLE 序列**：p.39–41：`Set FifoAddrPtr to FifoRxBaseAddr` → 选 RXSINGLE →
+    RxDone 后回 Standby；硬件超时 = `RegSymbTimeout` 的**符号数**，范围 4..1023
+    （p.40）。
+  · **负载提取**：p.41：读 `RegRxNbBytes`，把 `RegFifoAddrPtr` 设成
+    `RegFifoRxCurrentAddr`，再读 `RegFifo` 那么多次。CRC 错时数据**仍在 FIFO**：
+    p.35 "all the received data will be written to the FIFO data buffer even if the
+    CRC is invalid"。
+  · **FIFO**：p.34 "256 byte RAM data buffer"；p.35 默认 Rx 基址 0x00 / Tx 基址 0x80，
+    两者都设 0x00 时"the whole FIFO data buffer can be used in each mode"；访问
+    `RegFifo` 时地址指针自动 +1（p.35）。
+  · **IRQ 写 1 清零**：p.35 与 p.111（"the IRQ must be clear by writing a '1'"）；
+    RegIrqFlags 的位：RxTimeout[7]、RxDone[6]、PayloadCrcError[5]、ValidHeader[4]、
+    TxDone[3]、CadDone[2]、FhssChangeChannel[1]、CadDetected[0]（p.111）。
+  · **DIO0 映射**：§4.1.6.1 Table 18「DIO Mapping LoRaTM Mode」，p.46：
+    映射 00 ⇒ DIO0=RxDone；01 ⇒ DIO0=TxDone；10 ⇒ DIO0=CadDone；
+    RegDioMapping1 的 Dio0Mapping 是 bit[7:6]（p.104–105）。
+  · **带宽档位**：§4.1.1.4 Table 15「LoRa Bandwidth Options」，p.28（7.8 / 10.4 /
+    15.6 / 20.8 / 31.2 / 41.7 / 62.5 / 125 / 250 / 500 kHz；同页 Note：169 MHz 频段
+    不支持 250/500 kHz）。寄存器编码见 RegModemConfig1[7:4]（p.112–113）。
+  · **扩频因子**：§4.1.1.2 Table 13，p.27（SF6..12）；**SF6 是特殊路径**：
+    同页要求 implicit header、`RegDetectOptimize=0b101`（0x05）、
+    `RegDetectionThreshold=0x0C`；本包只做 explicit header 的 SF7..12，SF6 返回
+    不支持的 0xFF。
+  · **编码率**：§4.1.1.3 Table 14，p.27（1=4/5、2=4/6、3=4/7、4=4/8）；
+    寄存器 RegModemConfig1[3:1]（p.113）。
+  · **前导码**：§4.1.1.6，p.29："from 6 to 65535"，空中长度 = 寄存器值 + 4.25 符号；
+    寄存器 RegPreambleMsb/Lsb（p.113，复位 0x0008）。
+  · **空中时间公式**：§4.1.1.7，p.31（`Tpacket = Tpreamble + Tpayload`）——
+    本包**不实现**这个公式（需要 ceil 与多档参数，且它只影响"等多久"的建议值），
+    驱动层用**轮询次数上界**而不是假装知道毫秒数。
+  · **功率**：RegPaConfig（p.109）`Pout = 17-(15-OutputPower)` if PaSelect=1；
+    `Pmax=10.8+0.6*MaxPower`；`RegPaDac=0x87` + `OutputPower=1111` ⇒ +20 dBm（p.105）。
+    本包只用 PA_BOOST，2..17 dBm 与 20 dBm 两档；18/19 不可表示。
+  · **RSSI / SNR**：§5.5.5，p.87：LF 端口 `RSSI[dBm] = -164 + Rssi`、HF 端口
+    `-157 + Rssi`；SNR 与包强度：`PacketSnr` 两补数 /4（p.111）、
+    `Packet Strength = -164 + PacketRssi + PacketSnr*0.25`（SNR<0，p.87）。
+    SX1278（137..525）走 LF 端口：p.1 器件表 + p.23 的 `RFI_LF`/`PA_LF`
+    （"PA_LF covers the lower bands (up to 525 MHz)"，p.23）。
+  · **复位**：§7.2，p.116–117：POR 后等 10 ms；**手动复位** = NRESET 拉低 100 µs、
+    释放后等 5 ms。本包的驱动层用后者。
+
+三、本包**故意没有**写的（缺出处/超出范围，不猜）
+
+  1. **FSK/OOK 模式的寄存器语义**：本包只做 LoRa 模式的位域。FSK 的
+     RegBitrate/Fdev/RxConfig 等地址在 Table 41（p.90–92）里能查到，但位域不同
+     （例如 RegFrf 同地址、RegPaConfig 同地址），没有实现。
+  2. **CAD / 跳频 / 隐式头 / SF6 / LoRaWAN**：CAD 的模式号与 DIO 映射写进了常量，
+     但驱动没有 CAD 流程；隐式头没有实现（本包按 explicit header 编码
+     `ImplicitHeaderModeOn=0`）；SF6 明确不支持；LoRaWAN 的 0x34 同步字只是
+     留给调用方，不实现协议栈。
+  3. **空中时间公式与自动等待上界**：见 §二最后一条。手册给了公式（p.31），
+     但本包不把它变成"毫秒超时"——那会是一条没有标定的推算链。
+  4. **RSSI 的 -164/-157 常数校准**：手册 p.87 Note 2 明确说这两个常数随前端
+     （LnaBoost、外部 LNA、失配）变化，精确值要单点校准。本包给的是**手册公式**，
+     不是标定值。
+  5. **模块的电气/射频指标**：频段、引脚、+20 dBm、105 mA 等属于模块事实，
+     在驱动包 `packages/driver/zhul/sx1278/SOURCE` 里；本包只用它的频段数字。
+
+四、验证方式（不需要硬件，都能在开发机上重跑）
+
+  · `zl test packages/protocol/zhul/sx127x/src/lib.zl` —— **14 个 test 块**：
+    频率字（434 MHz 复位值、433.92/868/915、137/1020 端点、61.035 Hz 步进、
+    433.92 MHz 的量化误差 17 Hz）、频率边界、十个带宽档位、SF 7..12 与 6/13、
+    编码率 4/5..4/8、功率 2..17 与 20（18/19 拒绝）、前导码 6..65535、
+    RX 超时 4..1023、FIFO/负载 1..255、八个模式与 OpMode 字、IRQ 位与写 1 清零、
+    DIO0 三种映射、RSSI/SNR/包强度、寄存器地址与复位值。
+  · `cargo test -p zl --test driver_lora` 把上面这些搬进 CI，并做真机档 ELF 的
+    未定义符号检查与 `llvm-size` 数字（见驱动包 README）。
+
+五、未验证
+
+  · **真芯片、真模块、真天线、空中收发一律未验证**（本机没有 SX1278 模块，也没有
+    逻辑分析仪/频谱仪）：本包的断言只证明"公式/位域/编码"与手册逐条对得上。
+  · 频率字在真实晶振（±10 ppm 量级）下的实际载波误差没有实测；手册 p.116 的
+    FXOSC 是 32 MHz 标称值，本包按标称值算。
+  · RSSI/SNR 的绝对精度没有外部基准（手册自己说 -164/-157 要校准）。

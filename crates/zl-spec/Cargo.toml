@@ -1,0 +1,12 @@
+[package]
+name = "zl-spec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "由 spec/ 生成的规范数据表（标准库签名）"
+
+[dependencies]
+
+[lints]
+workspace = true

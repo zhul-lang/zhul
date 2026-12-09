@@ -1,0 +1,10 @@
+# zhul/nmea 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/nmea"
+version     = "0.1.0"
+kind        = "protocol"
+description = "NMEA 0183 帧与句子解析：$...*hh 校验、talker（GN/GP/BD/GB）无关的 GGA/RMC/GSA/GSV 解码、ddmm.mmmm→十进制度，无堆定长"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["nmea", "nmea0183", "gnss", "gps", "beidou"]

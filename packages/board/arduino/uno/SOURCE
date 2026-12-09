@@ -1,0 +1,9 @@
+# Arduino UNO Rev3 板级事实来源
+
+| 事实 | 值 | 出处 |
+| --- | --- | --- |
+| 主晶振 | 16 MHz | `vendor/Arduino_Uno_Rev3-schematic.pdf`（Y1 接 ATmega328P 的 XTAL1/XTAL2，SHA-256 见 vendor/SOURCE.md） |
+| 用户 LED | **D13 = PB5** | 同原理图（D13 网络 + 限流电阻 + LED）＋ ArduinoCore-avr `variants/standard/pins_arduino.h` 的 `LED_BUILTIN = 13` |
+| 引脚映射 | D0–D7=PD0–PD7、D8–D13=PB0–PB5、A0–A5=PC0–PC5 | 同原理图 ＋ 同上 `pins_arduino.h` |
+| USB 转串口 | 板载 **ATmega16U2** | 同原理图（U3 ＋ USB D+/D−）⇒ 一根 USB 线即可烧写/看串口，**不需要外部 USB-TTL** |
+| 系统时钟 | **16 MHz，必须 CLKPS=0** | ATmega328P Datasheet 的 `CLKPR` 章（复位默认 /8 ＝ 2 MHz） |

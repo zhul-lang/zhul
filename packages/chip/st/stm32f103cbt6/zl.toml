@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是"这个包是什么"，那里是"这颗芯片是什么"。
+[package]
+name        = "st/stm32f103cbt6"
+version     = "0.1.0"
+kind        = "chip"
+description = "STM32F103CBT6（Cortex-M3，64K Flash / 20K RAM，LQFP48）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stm32", "cortex-m3", "chip"]
+target      = "thumbv7m-none-eabi"

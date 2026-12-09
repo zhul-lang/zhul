@@ -1,0 +1,16 @@
+# 由 wokwi/esp32c3-devkitm-1/build.sh 生成 —— 勿手改。
+zl_version = zl 0.3.0
+source = examples/blink-c3/main.zl
+source_sha256 = 1d7827848981c0b6efac91e9126ee1dd744db6cae8c2cd9a9dbbe76e5bb58af8
+source_bytes = 1019
+source_lines = 27
+build_cmd = zl build --release --target zhul/rv32imc --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-c3/main.zl
+app_bin_bytes = 1380
+app_elf_bytes = 11432
+elf_machine = 243
+elf_entry = 0x42000000
+image_first_byte = 0x17
+esp_idf_app_image_magic = 0xE9
+is_esp_idf_app_image = false
+wokwi_toml_firmware = fw/app.bin
+wokwi_toml_elf = fw/app.elf

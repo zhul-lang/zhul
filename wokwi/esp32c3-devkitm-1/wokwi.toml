@@ -1,0 +1,15 @@
+# zhul → Wokwi 交付物（**次路，预期跑不起来**）：ESP32-C3-DevKitM-1。
+#
+# 这里指向的是我们**现在真的能产出**的镜像（fw/app.bin / fw/app.elf，由 ./build.sh 生成）。
+# 但它是**纯平镜像**，不是 ESP-IDF 应用镜像（首字节 0x17 ≠ 魔数 0xE9，没有镜像头/
+# 段表/校验和/附加 SHA-256），而 Wokwi 的 ESP32 家族是**按 ESP-IDF 启动链**跑的：
+#   ROM 引导 → 二级引导 → 应用分区（只给应用镜像时 Wokwi 自带引导与默认分区表）。
+# 所以本文件在 Wokwi 里的**预期结果就是失败**（invalid header / 不启动）——
+# 这个失败是"我们缺什么"的现场证据，细节与最小方案见同目录 README.md。
+#
+# 字段名与取值按官方文档：https://docs.wokwi.com/vscode/project-config
+# 引号用双引号（TOML 等价写法；仓库自带的 TOML 子集解析器只认双引号）。
+[wokwi]
+version = 1
+firmware = "fw/app.bin"
+elf = "fw/app.elf"

@@ -1,0 +1,312 @@
+// examples/lora-sx1278 —— SX1278（安信可 Ra-01 / Ra-02）的 LoRa 用法示例。
+//
+// 这个示例做三件"接上线第一次上电"就要用到的事：
+//   ① 一次性初始化：复位 → LoRa Sleep → 读版本 → 配频率/功率/带宽/SF/CR/前导码；
+//   ② `every 2s` 发一包 4 字节（magic、序号、序号取反、0x00 填充）；
+//   ③ `every 200ms` 用 RXSINGLE 收一包（有界轮询；没包就是具名 RxTimeout，不算错）。
+//
+// 接线（引脚号来自 Ra-01/Ra-02 模块手册 p.4 的接口定义）：
+//   · 模块 3.3V(3) → 3.3V（模块手册 p.7：供电电流要 >250 mA，别用 3.3V 小电流 LDO 硬扛）
+//   · 模块 GND(2/9/16) → GND
+//   · 模块 SCK(12)  → PA5  （SPI1_SCK）
+//   · 模块 MISO(13) → PA6  （SPI1_MISO）
+//   · 模块 MOSI(14) → PA7  （SPI1_MOSI）
+//   · 模块 NSS(15)  → PB12 （普通输出脚做片选）
+//   · 模块 RESET(4) → PB13 （普通输出脚；本驱动会拉低 100µs、释放后等 5ms）
+//   · 模块 DIO0(5)  → 可选。本驱动**不用** DIO0（它轮询 RegIrqFlags），想用中断就接；
+//                     init 后 DIO0 映射为 RxDone，send 时会改成 TxDone（Table 18 p.46）。
+//
+// SPI 频率为什么是 **9 MHz**：
+//   · 芯片上限：`FSCK ≤ 10 MHz`（SX1276/77/78/79 数据手册 Table 11，p.22）；
+//   · F103 的实际分频：SPI1 在 APB2（72 MHz），`SCLK = fPCLK / 2^(BR+1)`，BR ∈ 0..7
+//     （RM0008 第 28 章 SPI_CR1 的 BR[5:3]；实现见芯片包 `drivers.h` 的
+//     `zl_f1_spi_br`）。要求 10 MHz 时 BR=2 ⇒ **9 MHz**（BR=1 是 18 MHz，超手册）；
+//     声明 9 MHz 时同样是 BR=2 ⇒ **9 MHz**。所以 9 MHz 是这颗芯片在这块板上
+//     **能给出的、不超过手册上限的最高档**（不是"10 MHz 的近似"）。
+//   证据：`crates/zl/tests/driver_lora.rs` 会把 `drivers.h` 编成宿主程序，断言
+//   `zl_f1_spi_br(72 MHz, 10 MHz) = 2`、实际 SCLK = 9 MHz；`--emit-c` 里也能看到
+//   `9000000u`。
+//
+// 频段：芯片 SX1278 是 137..525 MHz（数据手册 p.1）；Ra-01/Ra-02 模块是 410..525 MHz
+// （模块手册 p.3 Table 1）、工作频率 433 MHz（p.7）。示例用 **433.920 MHz**（在两者内；
+// `lora.validate` 按**芯片**判 137..525，模块频段另用 `sx127x.ra01_band_ok` 判）。
+//
+// **未验证**：真模块、真天线、空中收发 —— 全部断言都在宿主档用 FakeSpi/FakeGpio 跑。
+
+import "st/stm32f103c8t6" as chip
+import "zhul/sx1278" as lora
+import "zhul/sx127x" as x
+
+// 引脚直接绑到芯片包（PA5=SCK / PB12=NSS / PB13=RESET）。这三个脚都在芯片包的
+// `[pin.*]` 表里；PA4/PA3 **不在**（`packages/chip/st/stm32f103c8t6/chip.toml`
+// 只生成了 17 个脚），写 `on chip.pa4` 会被点名 `E2001 芯片包没有该引脚`。
+periph bus: Spi.Master(mode = 0, hz = 9_000_000) on chip.pa5
+// 片选：普通输出脚（语言层 Spi.Master 没有片选概念，见 w25q64 的同一段注释）
+periph cs: Gpio.Output on chip.pb12
+// 复位：普通输出脚
+periph rst: Gpio.Output on chip.pb13
+
+state Radio = {
+  // 驱动状态仓（32 字节；状态由应用持有，包自身静态 RAM 0）
+  st: lora.St = 0
+  // 收发缓冲（各 255 字节 = FIFO 单包上限）
+  tx: lora.Payload = 0
+  rx: lora.Payload = 0
+  // 自己维护的计数（真机上可以上报/点灯）
+  seq: u8 = 0
+  sent: u16 = 0
+  got: u16 = 0
+  crc_bad: u16 = 0
+  tx_to: u16 = 0
+  rx_to: u16 = 0
+  // 最近一次的信号质量
+  rssi_dbm: i16 = 0
+  snr_cdb: i16 = 0
+  // 最近一次初始化/收发的具名码
+  status: u8 = 0
+  ready: bool = false
+}
+
+/// 频率：433.920 MHz（在 SX1278 的 137..525 与 Ra-01 的 410..525 内）。
+const FREQ_HZ: u32 = 433_920_000u32
+/// 扩频因子 9：空中时间与灵敏度折中（SF12 更远但一包要 1+ 秒）。
+const SF: u8 = 9u8
+/// 带宽 125 kHz（Table 15 p.28；`x.BW_125K` = 1250，常量初始化只认字面量，
+/// 所以这里写字面量，并在测试里断言它与 `x.BW_125K` 相等）。
+const BW_X10: u16 = 1250u16
+/// 编码率 4/5。
+const CR: u8 = 5u8
+/// PA_BOOST 17 dBm（2..17 常规档的最高）。
+const POWER_DBM: u8 = 17u8
+/// 前导码 8 符号（复位值；实际空中 = 8+4.25 符号）。
+const PREAMBLE: u16 = 8u16
+/// RXSINGLE 硬件超时 100 符号（复位值；SF9/125k 下约 410 ms）。
+const SYMB_TIMEOUT: u16 = 100u16
+/// TX 完成等待的轮询上界（**有界预算**，不是毫秒数）：SF9/125k、4 字节包约 100+ ms；
+/// 每次轮询 = 1 次 2 字节 SPI 读 + 开销，10 万次足够覆盖（约 0.2~1 s，视主频/开销）。
+const TX_LIMIT: u32 = 100_000u32
+/// RX 完成等待的轮询上界：硬件 RxTimeout 会先到（100 符号 ≈ 410 ms），
+/// 轮询上界只是"驱动这边的保险丝"。
+const RX_LIMIT: u32 = 200_000u32
+/// 示例发的包长（4 字节）。
+const TX_BYTES: u16 = 4u16
+
+/// 构造配置（非法值不会被夹取；`lora.validate`/`init` 会返回具名错误）。
+fn make_cfg() -> lora.Cfg {
+  lora.config(FREQ_HZ, SF, BW_X10, CR, POWER_DBM, PREAMBLE, SYMB_TIMEOUT)
+}
+
+/// 初始化一次（幂等：重复调用就是再复位一次）。返回具名码。
+fn init_radio() -> u8 {
+  let c: lora.Cfg = make_cfg()
+  let rc: u8 = lora.init(bus, cs, rst, c, inout state.st)
+  state.status = rc
+  state.ready = rc == lora.OK
+  rc
+}
+
+/// 发一包（4 字节：magic 0xC0、seq、seq 取反、0x00）。`limit` 是 TX 等待的有界预算。
+fn send_ping(limit: u32) -> u8 {
+  state.tx[0] = 0xC0u8
+  state.tx[1] = state.seq
+  state.tx[2] = 0xFFu8 xor state.seq
+  state.tx[3] = 0x00u8
+  let rc: u8 = lora.send(bus, cs, state.tx, TX_BYTES, inout state.st, limit)
+  state.status = rc
+  if rc == lora.OK {
+    state.sent = state.sent +% 1u16
+    state.seq = state.seq +% 1u8
+  } else if rc == lora.ERR_TX_TIMEOUT {
+    state.tx_to = state.tx_to +% 1u16
+  } else {
+  }
+  rc
+}
+
+/// 收一包（RXSINGLE + 有界轮询）。没包/超时是具名 `ERR_RX_TIMEOUT`，不算错。
+fn poll_rx(limit: u32) -> u8 {
+  let rc: u8 = lora.recv(bus, cs, inout state.rx, inout state.st, limit)
+  state.status = rc
+  if rc == lora.OK {
+    state.got = state.got +% 1u16
+    state.rssi_dbm = lora.rssi(bus, cs, inout state.st)
+    state.snr_cdb = lora.snr(bus, cs, inout state.st)
+  } else if rc == lora.ERR_CRC {
+    state.crc_bad = state.crc_bad +% 1u16
+  } else if rc == lora.ERR_RX_TIMEOUT {
+    state.rx_to = state.rx_to +% 1u16
+  } else {
+  }
+  rc
+}
+
+/// 清一次应用计数（测试用；驱动状态仓也一起清）。
+fn reset_radio() {
+  lora.reset(inout state.st)
+  state.seq = 0u8
+  state.sent = 0u16
+  state.got = 0u16
+  state.crc_bad = 0u16
+  state.tx_to = 0u16
+  state.rx_to = 0u16
+  state.rssi_dbm = 0i16
+  state.snr_cdb = 0i16
+  state.status = 0u8
+  state.ready = false
+}
+
+// 上电后 100ms 初始化一次（`after` 是一次性任务）
+after 100ms {
+  let rc: u8 = init_radio()
+}
+
+// 每 2 秒发一包（SF9/125k 下 4 字节包的空中时间约 100+ ms，2 秒足够让出 CPU）
+every 2s {
+  if state.ready {
+    let rc: u8 = send_ping(TX_LIMIT)
+  } else {
+  }
+}
+
+// 每 200ms 收一次（RXSINGLE 的硬件超时约 410 ms；收不到就是具名 rx_to）
+every 200ms {
+  if state.ready {
+    let rc: u8 = poll_rx(RX_LIMIT)
+  } else {
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 宿主档断言（`zl test examples/lora-sx1278/src/main.zl`）：**不需要模块**
+//
+// 全部用 `FakeSpi(miso = [...])` + `FakeGpio()`；MISO 脚本按初始化/收发的读顺序排：
+//   初始化：读 RegVersion = 0x00 0x12
+//   发送：  读 RegIrqFlags = 0x00 0x08（TxDone）
+//   接收：  读 RegIrqFlags = 0x00 0x40（RxDone）、RegRxNbBytes、RegHopChannel、
+//           RegFifoRxCurrentAddr、n 个 RegFifo，再读 rssi/snr
+// 逐字节的"发了什么"在 `crates/zl/tests/driver_lora.rs` 里对 `zl: spi[...]` 迹做断言
+// （包内测试只能看计数，看不到 MOSI 字节）。
+// ════════════════════════════════════════════════════════════════════════════
+
+test "初始化 + 发一包：版本 0x12、TxDone、sent=1、seq=1，事务数对得上" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_radio()
+  assert init_radio() == lora.OK
+  assert state.ready == true
+  assert state.status == lora.OK
+  assert lora.initialized(inout state.st) == true
+  // 初始化：20 个事务（见驱动包 test 的逐条名字）
+  assert bus.transactions() == 20u32
+  // 发送：第一次查 IRQ 就是 TxDone
+  bus.feed([0x00u8, 0x08u8])
+  let t0: u32 = bus.transactions()
+  assert send_ping(8u32) == lora.OK
+  assert state.sent == 1u16
+  assert state.seq == 1u8
+  assert state.status == lora.OK
+  // 发送事务：Standby + DIO0 + 指针 + 4 字节 FIFO + 长度 + TX + 1 次轮询 + 清 IRQ = 11
+  assert bus.transactions() - t0 == 11u32
+  assert bus.mosi_bytes() == 62u32 // 20*2（init） + 11*2（send）
+  assert bus.short() == 0u32
+}
+
+test "发一包：一直不 TxDone ⇒ 具名 ERR_TX_TIMEOUT，tx_to 加一、sent 不动" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_radio()
+  assert init_radio() == lora.OK
+  bus.feed([0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  assert send_ping(3u32) == lora.ERR_TX_TIMEOUT
+  assert state.tx_to == 1u16
+  assert state.sent == 0u16
+  assert lora.class_of(state.status) == lora.CLS_BUSY_TIMEOUT
+  assert lora.last_error(inout state.st) == lora.ERR_TX_TIMEOUT
+}
+
+test "收一包：RxDone + CRC 对 ⇒ got=1、负载 DE AD BE EF、RSSI/SNR 跟着读" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_radio()
+  assert init_radio() == lora.OK
+  // RxDone / 4 字节 / CRC on / 起始地址 0 / DE AD BE EF
+  // 然后 poll_rx 里的 rssi = 0x64、snr = 0x07
+  bus.feed([0x00u8, 0x40u8, 0x00u8, 0x04u8, 0x00u8, 0x40u8, 0x00u8, 0x00u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8,
+    0x00u8, 0x64u8, 0x00u8, 0x07u8])
+  assert poll_rx(8u32) == lora.OK
+  assert state.got == 1u16
+  assert lora.rx_len(inout state.st) == 4u8
+  assert state.rx[0] == 0xDEu8
+  assert state.rx[1] == 0xADu8
+  assert state.rx[2] == 0xBEu8
+  assert state.rx[3] == 0xEFu8
+  assert state.rssi_dbm == -64i16
+  assert state.snr_cdb == 175i16
+  assert lora.rx_count(inout state.st) == 1u16
+  assert bus.short() == 0u32
+}
+
+test "收一包 CRC 错：数据仍读出、具名 ERR_CRC、crc_bad 加一（got 不动）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_radio()
+  assert init_radio() == lora.OK
+  // RxDone|PayloadCrcError(0x60) / 2 字节 / CRC on / 地址 0 / DE AD
+  bus.feed([0x00u8, 0x60u8, 0x00u8, 0x02u8, 0x00u8, 0x40u8, 0x00u8, 0x00u8, 0x00u8, 0xDEu8, 0x00u8, 0xADu8])
+  assert poll_rx(8u32) == lora.ERR_CRC
+  assert state.crc_bad == 1u16
+  assert state.got == 0u16
+  assert state.rx[0] == 0xDEu8
+  assert state.rx[1] == 0xADu8
+  assert lora.class_of(state.status) == lora.CLS_BAD_PACKET
+}
+
+test "没包：硬件 RxTimeout ⇒ 具名 ERR_RX_TIMEOUT，rx_to 加一（不是错，也不静默成功）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_radio()
+  assert init_radio() == lora.OK
+  bus.feed([0x00u8, 0x80u8])
+  assert poll_rx(8u32) == lora.ERR_RX_TIMEOUT
+  assert state.rx_to == 1u16
+  assert state.got == 0u16
+  assert lora.last_irq(inout state.st) == 0x80u8
+  assert lora.class_of(state.status) == lora.CLS_BUSY_TIMEOUT
+}
+
+test "非法配置：频率 600MHz / SF6 / 功率 18 都在 init 前被点名，0 事务" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  // 常量与协议库的档位一致（常量初始化只认字面量，所以这里钉一次）
+  assert BW_X10 == x.BW_125K
+  assert FREQ_HZ == 433_920_000u32
+  // 频段：芯片 137..525；Ra-01 模块 410..525（两个判据分开）
+  assert x.sx1278_freq_valid(600_000_000u32) == false
+  assert x.freq_valid(600_000_000u32) == true // 家族 SX1276 能到 1020，但 SX1278 不能
+  assert x.ra01_band_ok(433_920_000u32) == true
+  assert x.ra01_band_ok(137_000_000u32) == false
+  assert lora.validate(lora.config(600_000_000u32, 9u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == lora.ERR_BAD_FREQ
+  assert lora.validate(lora.config(433_920_000u32, 6u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == lora.ERR_BAD_SF
+  assert lora.validate(lora.config(433_920_000u32, 9u8, x.BW_125K, 5u8, 18u8, 8u16, 100u16)) == lora.ERR_BAD_POWER
+  // init 直接拒：一个事务都不发
+  let bad: lora.Cfg = lora.config(600_000_000u32, 9u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert lora.init(bus, cs, rst, bad, inout state.st) == lora.ERR_BAD_FREQ
+  assert bus.transactions() == 0u32
+  assert bus.mosi_bytes() == 0u32
+  assert cs.writes() == 0u32
+  assert rst.writes() == 0u32
+  assert fake_waited_us() == 0u32
+}

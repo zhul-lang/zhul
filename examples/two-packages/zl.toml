@@ -1,0 +1,13 @@
+# 两包示例：应用包 + 本地依赖包（path 依赖）
+[package]
+name        = "two-packages"
+version     = "0.1.0"
+kind        = "app"
+description = "两包示例：应用包 + 本地依赖包（path 依赖）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"zhul/bluepill" = { path = "../../packages/board/zhul/bluepill" }
+"example/sensor" = { path = "deps/sensor" }

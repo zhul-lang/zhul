@@ -1,0 +1,10 @@
+# bosch/bme280 的包身份（spec/packages.md §3）
+[package]
+name        = "bosch/bme280"
+version     = "0.1.0"
+kind        = "driver"
+description = "BME280（温度/气压/湿度）：芯片 ID 校验、标定参数读取、手册 §4.2.3 整数补偿（定点，无浮点）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["bme280", "pressure", "humidity", "i2c", "driver"]

@@ -1,0 +1,28 @@
+# 板级包：WCH 官方 CH32V003F4P6-EVT-R0 评估板（spec/packages.md §3、§4.4、§7.6）
+#
+# 本包只写**有来源的板级事实**，缺来源的一条都不写（见 SOURCE）：
+#   [clock]  板载 24 MHz 晶振（Y1）→ HCLK = HSE = 24 MHz
+#   引脚     PD0 上的用户 LED（厂商 EVT 的 GPIO_Toggle 示例就点它）
+# 板级包不实现驱动（那是芯片包的）；它只把芯片引脚绑成**板级名字**。
+[package]
+name        = "wch/ch32v003f4p6_evt"
+version     = "0.1.0"
+kind        = "board"
+description = "WCH CH32V003F4P6-EVT-R0 评估板（24MHz 晶振，HCLK = HSE = 24MHz）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["wch", "ch32v003", "riscv", "board"]
+target      = "zhul/rv32ec"
+
+# 板子的时钟事实：板上 Y1 = 24MHz 晶振（原理图 SCHPCB/CH32V003F4P6-R0-1v1），
+# 目标 HCLK = HSE（芯片包的 `zl_chip_clock_init` 按厂商 `SetSysClockTo_24MHz_HSE()` 切过去）。
+# 这两个值不是可选的装饰：CH32V003 的**系统时基（STK）以 HCLK 计数**，
+# 它们的来源是 `drivers.h` 里 `ZL_CHIP_REQUIRES_BOARD_CLOCK` 要求的唯一事实 ——
+# 缺了 `zl build` 会在构建期点名报错（E9104），不会编出一个猜的重装值。
+[clock]
+hse_hz    = 24_000_000
+sysclk_hz = 24_000_000
+
+[dependencies]
+"wch/ch32v003" = { path = "../../../chip/wch/ch32v003" }

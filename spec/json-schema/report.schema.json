@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhul.dev/schema/report-1.0.json",
+  "title": "zl report --json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "target",
+    "memory",
+    "tasks"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "memory": {
+      "type": "object",
+      "required": [
+        "flash",
+        "ram",
+        "stack_bound"
+      ],
+      "properties": {
+        "flash": {
+          "type": "object",
+          "properties": {
+            "used": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            }
+          }
+        },
+        "ram": {
+          "type": "object",
+          "properties": {
+            "used": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            }
+          }
+        },
+        "stack_bound": {
+          "type": "object",
+          "properties": {
+            "bound": {
+              "type": "integer"
+            },
+            "reserved": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "period_ms"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "period_ms": {
+            "type": "integer"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "budget_us": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "missed": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "path",
+              "git",
+              "registry"
+            ]
+          },
+          "trust": {
+            "enum": [
+              "verified",
+              "community",
+              "unverified"
+            ]
+          }
+        }
+      }
+    },
+    "deterministic_hash": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

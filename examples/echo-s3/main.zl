@@ -1,0 +1,48 @@
+// **ESP32-S3（Xtensa LX7）的 UART0 字节回环**：从 RX 读一个字节，再从 TX 原样写回。
+//
+// 这是"语言层能表达 echo"的第一个示例（2026-10-31 起）：RX 与 TX 各自的原语都在自研后端里
+// 有出处、有宿主解释器断言，本示例把它们接起来做端到端样本。
+//
+// 用到的能力与出处（`crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `UartFacts` 里逐条带页号）：
+//
+//   1. `keyboard.read()`：读 `UART_STATUS.RXFIFO_CNT`（bits 9:0，TRM **p.961**）——
+//      0 就是 `Empty`（联合值用哨兵 `0xFFFF_FFFF`），否则**读** `UART_FIFO_REG` 出队一个字节
+//      （TRM **p.928/p.947**）。`match` 只支持**语句位置**的 `Ok(u8)+Empty`。
+//   2. `console.write([b])`：把**运行期** `u8` 写进 TX FIFO——轮询 `UART_STATUS.TXFIFO_CNT`
+//      （bits 25:16；先把 bits29..31 的 TXD/RTSN/DTRN 电平挤出去，再按 `cnt ≥ 64` 等空间），
+//      然后 `s8i` 写 `UART_FIFO_REG`（TRM **p.928/p.961/p.947**）。
+//   3. 旋转计数进 `state.n`（u32），便于真板上用 `app.sym` 或后续调试接口观察。
+//
+// **波特率/时钟不碰**：本后端假设 ROM/二级引导已把 UART0 配成 115200 8N1，且接收时钟在跑
+// （TRM p.943 的接收使能步骤本后端没做——轮询读只需要 FIFO 有字节）。
+//
+// **未验证 ✗**：本机没有 ESP32-S3 真板 ⇒ 这段一次都没在真板上跑过；证据是
+// `cargo test -p zl-cgen-xtensa`（155 条，含 echo 字节序列与 TX 满轮询）与
+// `cargo test -p zl --test xtensa_build`（14 条，含解码指令字断言 RX 出队/TX 写入）。
+import "espressif/esp32s3" as chip
+
+// TX = GPIO43（芯片包 `[pin.u0txd]`；IO_MUX Function 0 = U0TXD，TRM p.494）。
+periph console: Uart(baud = 115_200) on chip.u0txd
+
+// RX = GPIO44（芯片包 `[pin.u0rxd]`；IO_MUX Function 0 = U0RXD，TRM p.494/p.514）。
+periph keyboard: Uart(baud = 115_200) on chip.u0rxd
+
+state S = {
+  n: u32 = 0
+}
+
+fn main() {
+  console.write("S3-ECHO\r\n")
+  loop {
+    match keyboard.read() {
+      b => {
+        // 运行期 u8 原样写回 TX（`write([b])` 的元素是运行期表达式）。
+        console.write([b])
+        state.n = state.n + 1u32
+      }
+      Empty => {
+        // 空 FIFO：这一轮什么都不做，下一圈再轮询。
+      }
+    }
+  }
+}

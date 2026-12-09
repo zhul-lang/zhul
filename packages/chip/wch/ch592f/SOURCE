@@ -1,0 +1,139 @@
+芯片：CH592SFR（CPU rv32imac，优先级位宽 2）
+来源：packages/chip/wch/ch592f/vendor/CH59Xxx.svd
+许可证：未核实（ch32-rs 仓库没有 LICENSE 文件，SVD 内也没有许可证声明；原始 SVD 来自 WCH）
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 上游资料（URL + ref + SHA-256，逐字节入库）
+
+本包的事实有**两个**来源，分清"哪个字段从哪来"是这份文件的全部意义：
+
+| 入库路径 | 上游 | ref（commit） | 字节 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `vendor/CH59Xxx.svd` | `ch32-rs/ch32-rs` 的 `svd/vendor/CH59Xxx.svd` | `a53e9a4ecd9b6f637b6e3648a49404bf6f743428` | 415301 | `494df0126c4dfaca9c3cc8cd25c925999eb0b13018adc7fc1ad7cca45baa1960` |
+| `vendor/CH592DS1_EN.PDF` | `openwch/ch592` 的 `Datasheet/CH592DS1_EN.PDF`（**WCH 官方**，V1.9） | `a46e0086f1ffb5e5502703970bff94888e67f4cb` | 1438101 | `5a4b7ac166cbd8a1dfaf97f5c9d058bcbb1fc549f87b03e499e69f68f7e7973a` |
+
+- **取法**：`https://raw.githubusercontent.com/<repo>/<ref>/<路径>`。
+- **许可证**：① SVD —— **未核实**（`ch32-rs/ch32-rs` 仓库里**没有** `LICENSE` 文件，SVD 内也没有
+  许可证声明；原始 SVD 由 WCH 提供）。② 数据手册 —— WCH 官方发布文档（`openwch/ch592` 仓库为
+  Apache-2.0；PDF 本体是厂商资料）。两份都只作**事实核对**入库，不做构建依赖、不进任何二进制。
+- **两份都是逐字节原文**（因此下面引用的页码/章节/引脚号可直接复核）。
+
+### 哪一层事实从哪来（**家族级 SVD ≠ 型号级事实**）
+
+`CH59Xxx.svd` 是**家族级**的：`<name>CH592SFR</name>`、`<series>CH59x</series>`、
+`<description>WCH wireless MCU CH59x Family Support</description>`，里面还有 CH591 的寄存器视图。
+所以：
+
+- **可以**从它生成：寄存器映射、外设基址、中断号（22 个外设 / 22 条中断）——
+  生成结果由 `zl svd --check` 钉住（本项目门禁里也跑这条）；
+- **不能**从它得到：容量（SVD 里**没有** `<memory>` 段）、主频、封装引脚 ——
+  这些一律来自 WCH 官方数据手册 `CH592DS1_EN`，逐条见下。
+  **绝不拿同族型号（CH591F/CH592D）的值套**。
+
+## 存储器事实与出处
+
+| 字段 | 值 | 出处（`vendor/CH592DS1_EN.PDF`，V1.9） |
+| --- | --- | --- |
+| `flash_origin` / `flash_len` | `0x00000000` / `458752`（**448 KiB**）| §2.2 地址映射：「`0x00000000-0x0006FFFF` User application program memory, CodeFlash **448KB**」；Overview 的「448KB user application program memory area CodeFlash」 |
+| `ram_origin` / `ram_len` | `0x20000000` / `26624`（**26 KiB**）| §2.2 地址映射：「`0x20000000-0x200067FF` On-chip DATA area, volatile memory **26KB**，SRAM」；Overview 的「26K-byte volatile data storage SRAM: RAM24K using 24KB + RAM2K using 2KB」（24K = `0x20000000..0x20005FFF`、2K = `0x20006000..0x200067FF`，**连续**）|
+| `max_sysclk_hz` | `80000000` | 时钟章节的「**Fsys range**: 32KHz, 2MHz~10MHz, **15MHz~80MHz**」（上限 80 MHz；数据手册的功耗表也按 `Fsys=80MHz` 给数）|
+| `cpu_hz` | **`0` = 不写死** | 板上 **32MHz 晶振**经 PLL（`Fpll = Fck32m × 15 = 480MHz`）再分频得到 Fsys，分频比是**软件/板级**的事 ⇒ 芯片包不知道板子跑多少，节拍要板级 `[clock]`（与 `wch/ch32v003` 同一条口径）|
+| 其余 FlashROM 区（**没有**写进 `[chip]`）| DataFlash 32 KiB、BootLoader 24 KiB、InfoFlash 8 KiB | §2.2 地址映射（`0x00070000-…` 起的 System/Data 区）；只在 `SOURCE` 里登记，因为 `[chip]` 的 `flash_len` 指的是**用户应用区** |
+
+## 指令集（CPU 事实）
+
+- **`CPU = rv32imac`**（`target = zhul/rv32imac`，`has_hw_divide = true` / `has_fpu = false` /
+  `has_thumb2 = false` / `has_bitband = false`）。出处：数据手册 Feature/Core：
+  「**QingKe 32-bit RISC-V4C core**」「Support **RV32IMAC** instruction set and self-extending
+  instructions」「Single-cycle multiplication, **hardware division**」。
+- **clang 实测（本机）**：`clang --target=riscv32-unknown-none-elf -march=rv32imac -mabi=ilp32 …`
+  在本机**编不了** —— Apple clang 21 没有 RISC-V 后端，实测原话是
+  `error: unable to create target: 'No available targets are compatible with triple "riscv32-unknown-none-elf"'`
+  （与 `crates/zl/tests/targets.rs` 里早就记下的"本机三份 clang 都没有 RISC-V 后端"一致）。
+  ⇒ **ISA 这条事实的出处是厂商数据手册原文，不是编译实测**；编译事实（`-march/-mabi`、
+  `hw_divide`）落在指令集包 `packages/target/zhul/rv32imac` 里，由那边的测试负责。
+  本机也没有 `riscv32-unknown-elf-gcc` / `riscv64-unknown-elf-gcc`。
+
+## 引脚（QFN28：`CH592F/A` 那一列）
+
+数据手册 §1.2「Pin Definitions」按**封装**分列（`CH592X` / **`CH592F/A`** / `CH591F` /
+`CH592D` / `CH591D` / `CH592R`）。本包取 **`CH592F/A`** 那一列（CH592F 与 CH592A 同为 **QFN28**）：
+
+- **自检（怎么证明抽出来的引脚号没错）**：这一列出现的引脚号恰好是 **1..28 各一次**，
+  外加 `0` = `GND`（EPAD）—— 与 QFN28 的封装一致；
+- **再自检**：该列里 `PA*` / `PB*` 共 **20** 个，与产品表里 `CH592F` 那一行的 **GPIO = 20** 一致
+  （对比：CH592X = 24、CH592D = 12 —— 所以"引脚表按封装取、不按型号猜"不是形式主义）。
+
+| 引脚 | QFN28 脚号 | 数据手册那一行的复用功能（原文）| 本包 `caps` |
+| --- | --- | --- | --- |
+| PA4 | 23 | `RXD3 /AIN0` | Gpio.*、Adc |
+| PA5 | 24 | `TXD3 /AIN1` | Gpio.*、Adc |
+| PA8 | 6 | `RXD1 /AIN12` | Gpio.*、Uart、Adc |
+| PA9 | 7 | `TMR0 /TXD1 /AIN13`（TMR0 = "Capture input0 and PWM output channel0 of Timer0"）| Gpio.*、Uart、Adc、Pwm、Timer.Capture |
+| PA10 | 2 | `X32KI /TMR1`（TMR1 = "Capture input 1 and PWM output channel 1 of timer 1"）| Gpio.*、Pwm、Timer.Capture |
+| PA11 | 1 | `X32KO /TMR2` | Gpio.* |
+| PA12 | 28 | `SCS /PWM4 /AIN2` | Gpio.*、Spi.Master、Pwm、Adc |
+| PA13 | 27 | `SCK0 /PWM5 /AIN3` | Gpio.*、Spi.Master、Pwm、Adc |
+| PA14 | 26 | `MOSI /TXD0_ /AIN4` | Gpio.*、Spi.Master、Uart、Adc |
+| PA15 | 25 | `MISO /RXD0_ /AIN5` | Gpio.*、Spi.Master、Uart、Adc |
+| PB4 | 15 | `RXD0 /PWM7` | Gpio.*、Pwm |
+| PB7 | 14 | `TXD0 /PWM9` | Gpio.*、Pwm |
+| PB10 | 13 | `UD- /TMR1_` | Gpio.* |
+| PB11 | 12 | `UD+ /TMR2_` | Gpio.* |
+| PB12 | 11 | `SCS_ /RXD1_ /RI_` | Gpio.*、Spi.Master |
+| PB13 | 10 | `SCK0_ /TXD1_ /DCD_` | Gpio.*、Spi.Master |
+| PB14 | 9 | `TIO /MOSI_ /SDA /PWM10 /DSR` | Gpio.*、Spi.Master、Pwm |
+| PB15 | 8 | `TCK /MISO_ /SCL /DTR` | Gpio.*、Spi.Master |
+| PB22 | 17 | `TMR3 /RXD2`（TMR3 = "Capture input3 of Timer3 and PWM output channel3"）| Gpio.*、Pwm、Timer.Capture |
+| PB23 | 16 | `RST /TMR0_ /TXD2 /PWM11` | Gpio.*、Pwm |
+
+- `Gpio.*` = `Gpio.Output` ＋ `Gpio.Input` ＋ `Gpio.InputPullUp`：**上拉有出处** ——
+  厂商 SVD 里 GPIO 段有 `R32_PA_PU` / `R32_PB_PU`（"GPIO PA/PB pullup resistance enable"）；
+  输入/输出方向同理有 `R32_PA_DIR/PIN/OUT/CLR`。
+- **`Uart` 只给 PA8/PA9**：数据手册写 `PA8 = RXD1`、`PA9 = TXD1`，WCH 官方《CH592EVT Evaluation
+  Board Manual》§4 把这条叫「**Serial port 1 (PA8/PA9)**」（也是串口下载那条线）。
+  `PA14/PA15` 的 `TXD0_` / `RXD0_`（UART0 的**备用**映射，名字带下划线）也一并登记为 `Uart`。
+- **`I2C` 没有写进 `caps`**：`PB15 = SCL`、`PB14 = SDA` 是数据手册原文（I2C 的 SCL/SDA），但
+  语言层的引脚能力表（`spec/stdlib.json` 的 `pinRoles`）里**没有 I2C 这一档** ——
+  硬件支持而语言表达不出来，如实登记而不是编一个 caps 名字。
+- **没有引出的脚**（`CH592F/A` 那一列是 `-`）：`PA6 / PA7 / PB0 / PB6`（这些在 CH592X 上才有）。
+  **不写进 `[pin.*]`** —— 写了就是"猜硬件事实"。
+- **非 GPIO 的脚**（同表，出处相同）：`GND`(0, EPAD) / `PA11`(1) / `PA10`(2) / `VDCID`(3) /
+  `VSW`(4) / `VDD33`+`VIO33`(5) / `PB15`(8)… / `X32MO`(18) / `X32MI`(19) / `VINTA`(20) /
+  `ANT`(21) / `VDCIA`(22)。`X32MO/X32MI` = **高频晶振 HSE（32MHz）**、`X32KO/X32KI`（在 PA11/PA10）
+  = 低频晶振（32KHz）。
+
+## ISP 下载模式（`[boot.wch-isp]`）
+
+事实来自**两个**出处，逐字段对照：
+
+| 字段 | 值 | 出处 |
+| --- | --- | --- |
+| `mcu_type` / `device_type` / `chip_id` | `0x12` / `0x22` / `0x92` | `ch32-rs/wchisp@553327ee…` 的 `devices/0x22-CH59x.yaml`（`mcu_type: 0x12`、`device_type: 0x22`、`variants:` 里 `CH592` 的 `chip_id: 0x92`）；`src/device.rs` 的 `device_type() = mcu_type + 0x10` |
+| `download_pin` | `PB22` | WCH 官方《CH592EVT Evaluation Board Manual》§4：「Default pin to download boot: **PB22**」；数据手册引脚表也有 `PB22/TMR3/RXD2`（脚号 17）|
+| `reset_pin` | `PB23` | 数据手册引脚表：`PB23` 的复用功能第一个就是 **`RST`**（"External reset input, active low, built-in pull-up resistor"，脚号 16）|
+| `serial_port` / `serial_tx` / `serial_rx` | `UART1` / `PA9` / `PA8` | 同上说明书 §4：「Download via serial port: **Serial port 1 (PA8/PA9)**」；数据手册引脚表：`PA8 = RXD1`、`PA9 = TXD1` |
+| `activation`（怎么进 BootLoader）| **PB22 接地（评估板 = 按住 DOWNLOAD 键，此过程芯片不要上电）→ 上电或按 RST(PB23) 复位 → 松开** | 同上说明书 §4 的 Step 2/3（串口与 USB 两条路都写同样的两步）——**顺序不许反**（不是"上电之后按一下"）|
+
+- **为什么这些放在芯片包**：`chip_id` 是**每型号**事实（`CH591 = 0x91`、`CH592 = 0x92`，
+  见同一份 yaml 的 `variants`），引脚同样是每型号事实 ⇒ `zl probe` 拿不到就点名 `E9320` +
+  `missing = boot.wch-isp`，**绝不套用别的型号**。协议帧本身（`57 AB`/`55 AA`、命令码、
+  XOR 密钥规则）**不在**这里，在 `crates/zl-probe/src/wch_isp.rs` 与探针包
+  `packages/probe/zhul/wch-isp`（出处表在同目录 `SOURCE`）。
+- **取不到的**：WCH 的**内置 USB** 下载（WCH 自有 vendor USB 设备）本次**没做** ——
+  它是 vendor-specific USB 而不是串口，要引 libusb 一类的新依赖；问到就点名 `E9320` +
+  `missing = "usb-isp"`（详见探针包 `SOURCE` §4）。
+
+## 未核实 / 未验证（宁可标出来，不编造）
+
+- **驱动与运行时挂钩一个都没写**：本包只到"寄存器映射 + 中断表 + 存储器/引脚/时钟事实"。
+  `zl_chip_tick_init` / `zl_chip_clock_init` / `zl_gpio_*` 这些**没有实现** ⇒ 给这颗芯片构建
+  应用会**在链接期点名缺符号**（不静默）；要做驱动还需要数据手册的时钟树章节逐条核对
+  （PLL 分频序列）与青稞 V4C 手册的中断/CSR 章节。
+- **没有板级包、没有任何示例**：本机也没有 CH592F 板子 ⇒ 本包**上板未验证**（`spec/packages.md`
+  §4.5 的三层：镜像格式 ✓ / 烧写偏移 ✓ / 板上启动 ✗）。
+- **SVD 是家族级**：`registers.h` / `interrupts.h` 里会出现 CH592F 上不存在的外设视图吗？
+  SVD 没有"哪些外设在这个封装里"的信息，因此**只看 SVD 分不出**（这也是为什么引脚表必须从
+  数据手册来）。芯片级差异（如 CH591 的 192KB CodeFlash）**不套用**：本包的 `flash_len` 是
+  CH592F 的值，且已登记出处。
+- **SVD 的 `<cpu>` 只写 `RISC-V`**（没有 `-march`）：ISA 扩展只能从数据手册取（RV32IMAC，见上）。

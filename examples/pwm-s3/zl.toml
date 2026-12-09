@@ -1,0 +1,13 @@
+# ESP32-S3 PWM（LEDC 通道 0）：1 kHz，占空比从 10% 逐步走到 100%。
+[package]
+name        = "examples/pwm-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 PWM 输出（LEDC CH0，GPIO11，1 kHz；占空比 10%→100%）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "pwm", "ledc", "codegen"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

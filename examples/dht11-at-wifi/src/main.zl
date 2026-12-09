@@ -1,0 +1,489 @@
+// ════════════════════════════════════════════════════════════════════════════
+// examples/dht11-at-wifi —— 真板：DHT11（PB12）→ STM32F103C8T6 → ESP-01S（AT）→ Mac
+//
+// 目标只有一条：**把 DHT11 的温湿度读出来，并通过 ESP-01S 的 AT 指令送到 Mac 上打印**。
+//
+// ── 接线（与实际 GPIO 能力一致；依据见 README §1）────────────────────────────
+//   · DHT11 VCC → 3.3V | GND → GND
+//   · DHT11 DATA → PB12        （开漏 + 10 kΩ 上拉；芯片包 `[pin.pb12].caps`
+//                                有 `Gpio.OpenDrain`，板级包把 PB12 叫 `led2`）
+//   · ESP-01S TXD → PA10       （USART1_RX；`[pin.pa10].caps` 有 `Uart`）
+//   · ESP-01S RXD → PA9        （USART1_TX；`[pin.pa9].caps` 有 `Uart`）
+//   · ESP-01S VCC → 独立 3.3V（≥300 mA，见 README §1）、CH_PD/EN 上拉、GND 共地
+//   · **没有第二路 UART**：PA2/PA3 不在芯片包的引脚表里 ⇒ 没有本地调试输出，
+//     所以"结果对不对"只能靠 ① 经 ESP 上报、② SWD 把 RAM 读回来（`trace`/`atline`）。
+//
+// ── 为什么全部逻辑都在 `every` 任务里（没有 `main()`）─────────────────────────
+// 本仓库真机档的 `zl_main` **只调度任务与中断**：`fn main()` 会被编成 `zl_fn_main`
+// 但**没有任何地方调用它**（`crates/zl-cgen/src/lib.rs::emit_main_bare`，实测见 README §6）。
+// 所以这里不写 `main()`：
+//   · `every 1ms`    —— 轮询 DHT11（驱动按手册 ≥2 s 采样间隔挡掉过密的读，返回 `TOO_SOON`）
+//   · `every 1000ms` —— AT 初始化状态机（每拍只推进一格）+ 把 dirty 的读数发出去
+//
+// ── 为什么是 `AT+CIPMUX=0`（单连接）而不是 1 ────────────────────────────────
+// 驱动包的 `at_tcp_connect` / `at_send` 发的是**单连接**形态
+// （`AT+CIPSTART="TCP","<host>",<port>`、`AT+CIPSEND=<n>`），**不带 link ID**；
+// 而 `AT+CIPMUX=1` 时文档要求 `AT+CIPSTART=<link ID>,"TCP",…`、
+// `AT+CIPSEND=<link ID>,<n>`。所以真正的多连接要驱动加一个 link 参数 —— 本轮
+// 不改驱动（不在写范围），示例用驱动**唯一正确支持**的 `MUX_SINGLE`，README §6 登记。
+//
+// ── 凭据与 Mac 地址不进仓库 ───────────────────────────────────────────────────
+// `netcfg.*` 来自 `src/netcfg.zl`：入库的是**全零 stub**，真值由
+// `tools/inject-net.py` 从环境变量（`ZL_WIFI_SSID` / `ZL_WIFI_PASS` /
+// `ZL_SINK_HOST` / `ZL_SINK_PORT`）生成。`SSID_LEN == 0` ⇒ **不连 AP**，
+// 停在 `PH_NOCFG`（不瞎试、不假装连上）。
+// ════════════════════════════════════════════════════════════════════════════
+import "zhul/bluepill" as board
+import "aosong/dht" as dht
+import "espressif/esp8266ex" as esp
+import "./netcfg.zl" as netcfg
+
+// ── 引脚 ────────────────────────────────────────────────────────────────────
+// DHT11 的 DATA 线：**开漏 + 外部上拉**（不是推挽）。板级包把 PB12 绑成 `led2`
+// （`Gpio.Output`），这里以 `Gpio.OpenDrain` 复用同一根脚 —— 生成物里是
+// `zl_pins[] = { 1u, 12u, 0u }` + `zl_pin_od[] = 1`（走 `zl_gpio_init_pin_od`）。
+periph line: Gpio.OpenDrain on board.led2
+
+// ESP-01S：板级包的 `usart1` 绑 PA9（USART1_TX）；芯片驱动 `uart_of()` 把同一路
+// USART1 的 RX 配成 PA10（浮空输入）。115200 8N1 是 ESP-AT 的默认值（README §1）。
+periph console: Uart(baud = 115_200) on board.usart1
+
+// ⚠ 绕开一个**真 bug**（不在本批写范围，见 README §6.1）：
+// cgen 只在**存在输入角色外设**时才装 GPIO 读钩子（`emit_main_bare`：
+// `pin_role(&p.kind).input`），而 `spec/stdlib.json` 的 `pinRoles` 把
+// `Gpio.OpenDrain` 记成 `input: false` ⇒ 只用 `Gpio.OpenDrain` 的程序在真板上
+// 第一次 `line.is_low()` 就 `zl_panic("gpio 读：没有装引脚下层驱动")`（实测：tick 冻在 1）。
+// 读钩子是**全局**的（按句柄查 `zl_pins[]`），所以绑一个真正空闲的输入脚
+// （板级包的 `btn1` = PA0，上拉输入）就够让 DHT 那根线也读得到。bug 修好后删掉这行。
+periph spare: Gpio.InputPullUp on board.btn1
+
+// ── AT 初始化状态机（每拍只推进一格）────────────────────────────────────────
+const PH_START: u8 = 0 // 检查凭据、把凭据搬进缓冲
+const PH_PROBE: u8 = 1 // AT 探活（模块在吗）
+const PH_RESET: u8 = 2 // AT+RST（**必要才做**：探活连续失败时）
+const PH_SETTLE: u8 = 3 // 复位后等模块启动（按秒节拍数）
+const PH_READY: u8 = 4 // 等启动打印里的 ready
+const PH_MODE: u8 = 5 // AT+CWMODE=1（Station）
+const PH_JOIN: u8 = 6 // AT+CWJAP
+const PH_JOIN_WAIT: u8 = 12 // CWJAP 回了 busy p...（还在关联）：等它忙完
+const PH_MUX: u8 = 7 // AT+CIPMUX=0
+const PH_CONN: u8 = 8 // AT+CIPSTART
+const PH_ONLINE: u8 = 9 // 连上了：可以发
+const PH_DEAD: u8 = 10 // AT 不通（**停下，不假装成功**）
+const PH_NOCFG: u8 = 11 // 没注入凭据/对端地址
+
+state S = {
+  // ── DHT11 ──
+  dht_st: dht.St = 0 // 驱动状态仓（上次通信时刻 + 是否读过）
+  dht_out: dht.Out = [0i32, 0i32] // 毫 %RH / 毫 ℃（成功才写）
+  dht_rc: u8 = 0 // 最近一次的具名状态
+  dht_ok: u16 = 0 // OK 次数
+  dht_bad: u16 = 0 // 真失败次数（NO_RESPONSE 等）
+  dht_soon: u16 = 0 // TOO_SOON 次数（**不是失败**，采样间隔没到）
+  t_milli: i32 = 0 // 最近一次成功的温度（毫 ℃）
+  h_milli: i32 = 0 // 最近一次成功的湿度（毫 %RH）
+  dirty: bool = false // 有新读数待上报
+
+  // ── 网络 ──
+  phase: u8 = PH_START
+  ssid: esp.Buf = 0
+  pwd: esp.Buf = 0
+  host: esp.Buf = 0
+  atline: esp.LineBuf = 0 // 驱动读到的**最后一行原始回包**（无本地串口时这就是证据）
+  // 上报行的拼装缓冲：`Buf`（固定 128 B、写入有界）。
+  // 拼好后按字节搬进 `payload`（`esp.Buf = u8[64]`）—— 驱动包的形参类型是定长
+  // `u8[64]`，`bytes()`（`u8[]` 视图）传不进去；**不改驱动 API**，所以保留这一份
+  // 64 字节的搬运（`payload` 一直是 `at_send` 的形参）。
+  buf: Buf = 0
+  payload: esp.Buf = 0
+  wpos: u16 = 0
+  probe_try: u8 = 0
+  at_rc: u8 = 0 // 最近一个 AT 结论码（0 Done / 2 Failed / 3 Busy / 4 Timeout / 5 TooLong）
+  join_code: u8 = 0 // `+CWJAP:<code>`（1 超时 / 2 密码错 / 3 找不到 AP / 4 连接失败）
+  settle_left: u16 = 0 // PH_SETTLE 还要等几拍（每拍 1 s）
+  n_sent: u16 = 0 // 成功发出的行数
+  n_sendfail: u16 = 0 // 发送失败次数
+  n_conn_try: u16 = 0 // CIPSTART 重试次数
+  n_join_try: u16 = 0 // CWJAP 重试次数（关联窗口给足；模块找 AP 可能要 15 s 以上）
+  // 每步的结论码（stage, code 成对追加）—— 没有本地串口，
+  // 这块 RAM 就是"某一步到底返回了什么"的唯一证据，SWD 读回来即可。
+  trace: u8[32] = 0
+  trace_i: u8 = 0
+}
+
+// ── 记一步的结论（stage = 阶段号，code = 驱动给的那个码）────────────────────
+// `trace_i` 每次 +2，取值恒为偶数（0,2,…,30）⇒ `trace_i +% 1` 不会越界。
+fn note(stage: u8, code: u8) {
+  let i: u8 = state.trace_i
+  state.trace[i] = stage
+  state.trace[i +% 1u8] = code
+  state.trace_i = (i +% 2u8) % 32u8
+}
+
+// ── 把凭据/对端地址搬进定长缓冲 ────────────────────────────────────────────
+// 语言今天没有运行期字符串、也没有数组整体赋值 ⇒ 逐字节 copy（定长 64 = `esp.Buf`）。
+fn load_net() {
+  for i in 0u16..64 {
+    state.ssid[i] = netcfg.SSID[i]
+    state.pwd[i] = netcfg.PWD[i]
+    state.host[i] = netcfg.HOST[i]
+  }
+}
+
+// ── 上报行用 `Buf` 拼（文本 `write_str`、数字 `write_u32`，写入有界）──
+// 毫单位 → "整数.一位小数"（例 23500 → "23.5"；-12300 → "-12.3"）
+fn emit_milli(v: i32) {
+  let neg: bool = v < 0i32
+  let a: i32 = v
+  if neg {
+    a = 0i32 - v
+    let minus: bool = state.buf.write_str("-")
+  }
+  let whole: bool = state.buf.write_u32((a / 1000i32) as u32)
+  let dot: bool = state.buf.write_str(".")
+  let frac: bool = state.buf.write_u32(((a % 1000i32) / 100i32) as u32)
+}
+
+// `T=<温度>,H=<湿度>\r\n` —— 与 `tools/at-sink.py` 认的行格式一致
+fn build_report() {
+  state.buf.clear()
+  let t: bool = state.buf.write_str("T=")
+  emit_milli(state.t_milli)
+  let comma: bool = state.buf.write_str(",H=")
+  emit_milli(state.h_milli)
+  let crlf: bool = state.buf.write_str("\r\n")
+  // `Buf` → 驱动形参 `u8[64]`（定长数组，长度另给）
+  let n: u16 = state.buf.len()
+  for i in 0u16..n {
+    state.payload[i] = state.buf[i]
+  }
+  state.wpos = n
+}
+
+// ── DHT11：每 1 ms 问一次驱动 ───────────────────────────────────────────────
+// 驱动按手册的 **≥2 s 采样间隔** 挡掉过密的读（`MIN_INTERVAL_US = 2_000_000`）：
+// 没到点返回 `TOO_SOON`、**连总线都不碰**。所以 1 ms 轮询不会把总线打坏，
+// 也不会把 `TOO_SOON` 当成失败（那是设计行为，单独计数）。
+every 1ms {
+  let rc: u8 = dht.read(line, dht.MODEL_DHT11, inout state.dht_st, inout state.dht_out)
+  state.dht_rc = rc
+  if rc == dht.OK {
+    state.t_milli = state.dht_out[dht.OUT_T]
+    state.h_milli = state.dht_out[dht.OUT_RH]
+    state.dirty = true
+    state.dht_ok = state.dht_ok +% 1u16
+  } else if rc == dht.TOO_SOON {
+    state.dht_soon = state.dht_soon +% 1u16
+  } else {
+    state.dht_bad = state.dht_bad +% 1u16
+  }
+}
+
+// ── 探活失败的重试：给模块上电留时间，但**不无限试** ────────────────────────
+// 前 2 次失败原地重试；第 3 次失败走"复位一次"；复位后仍不通就判死。
+fn retry_probe(code: u8) {
+  note(PH_PROBE, code)
+  state.probe_try = state.probe_try +% 1u8
+  if state.probe_try == 3u8 {
+    state.phase = PH_RESET
+  } else if state.probe_try >= 6u8 {
+    state.phase = PH_DEAD
+  }
+}
+
+// 关联失败/超时的重试：模块扫 AP 可能要十几秒；给 3 次机会再判死
+fn retry_join() {
+  state.n_join_try = state.n_join_try +% 1u16
+  if state.n_join_try >= 4u16 {
+    state.phase = PH_DEAD
+  }
+}
+
+// ── AT 初始化：一次推进一格 ─────────────────────────────────────────────────
+fn net_step() {
+  let t0: u32 = now()
+  if state.phase == PH_START {
+    if netcfg.SSID_LEN == 0u16 or netcfg.HOST_LEN == 0u16 {
+      state.phase = PH_NOCFG // 没有凭据/对端地址：**不连**
+    } else {
+      load_net()
+      state.phase = PH_PROBE
+    }
+  } else if state.phase == PH_PROBE {
+    // `AT`：模块在吗？Done 的载荷就是 "OK" 的长度。
+    match esp.at_probe(console, inout state.atline, t0, 1500u32, 4096u16) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_PROBE, 0u8)
+        // 探活就通 ⇒ **不用复位**（`at_reset` 是"必要时"才做）
+        state.phase = PH_MODE
+      }
+      Failed => {
+        state.at_rc = 2u8
+        retry_probe(2u8)
+      }
+      Busy => {
+        state.at_rc = 3u8
+        retry_probe(3u8)
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        retry_probe(4u8)
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        retry_probe(5u8)
+      }
+    }
+  } else if state.phase == PH_RESET {
+    // `AT+RST`：复位模块（回 OK；随后是启动打印，交给 PH_SETTLE / PH_READY）
+    match esp.at_reset(console, inout state.atline, t0, 3000u32, 4096u16) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_RESET, 0u8)
+        state.settle_left = 4u16
+        state.phase = PH_SETTLE
+      }
+      Failed => {
+        state.at_rc = 2u8
+        note(PH_RESET, 2u8)
+        state.phase = PH_DEAD
+      }
+      Busy => {
+        state.at_rc = 3u8
+        note(PH_RESET, 3u8)
+        state.phase = PH_DEAD
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        note(PH_RESET, 4u8)
+        state.phase = PH_DEAD
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        note(PH_RESET, 5u8)
+        state.phase = PH_DEAD
+      }
+    }
+  } else if state.phase == PH_SETTLE {
+    // 复位后模块要重启：按拍数等（每拍 1 s，不做毫秒算术，回绕也安全）
+    if state.settle_left == 0u16 {
+      state.phase = PH_READY
+    } else {
+      state.settle_left = state.settle_left -% 1u16
+    }
+  } else if state.phase == PH_JOIN_WAIT {
+    // 等模块把 CWJAP 处理完（`busy p...` 之后它就不理新命令了）
+    if state.settle_left == 0u16 {
+      state.phase = PH_JOIN
+    } else {
+      state.settle_left = state.settle_left -% 1u16
+    }
+  } else if state.phase == PH_READY {
+    // 等启动打印里的 `ready`（最多 8 行，每行有界）
+    match esp.at_wait_ready(console, inout state.atline, t0, 4000u32, 4096u16) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_READY, 0u8)
+        state.phase = PH_PROBE // 复位之后再探一次活，通了才往下走
+      }
+      Failed => {
+        state.at_rc = 2u8
+        note(PH_READY, 2u8)
+        state.phase = PH_PROBE
+      }
+      Busy => {
+        state.at_rc = 3u8
+        note(PH_READY, 3u8)
+        state.phase = PH_PROBE
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        note(PH_READY, 4u8)
+        state.phase = PH_PROBE // 有的固件不打 ready：让 AT 自己给结论
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        note(PH_READY, 5u8)
+        state.phase = PH_PROBE
+      }
+    }
+  } else if state.phase == PH_MODE {
+    match esp.at_set_mode(console, esp.MODE_STATION, inout state.atline, t0, 3000u32, 4096u16) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_MODE, 0u8)
+        state.phase = PH_JOIN
+      }
+      Failed => {
+        state.at_rc = 2u8
+        note(PH_MODE, 2u8)
+        state.phase = PH_DEAD
+      }
+      Busy => {
+        state.at_rc = 3u8
+        note(PH_MODE, 3u8)
+        state.phase = PH_DEAD
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        note(PH_MODE, 4u8)
+        state.phase = PH_DEAD
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        note(PH_MODE, 5u8)
+        state.phase = PH_DEAD
+      }
+    }
+  } else if state.phase == PH_JOIN {
+    // `+CWJAP:<code>` 的错误码会被带回来（`Rejected(code)`），不是"看起来跑了"
+    match esp.at_join_ap(
+      console,
+      state.ssid,
+      netcfg.SSID_LEN,
+      state.pwd,
+      netcfg.PWD_LEN,
+      inout state.atline,
+      t0,
+      45000u32,
+      16384u16,
+    ) {
+      Joined(n) => {
+        state.at_rc = 0u8
+        note(PH_JOIN, 0u8)
+        state.phase = PH_MUX
+      }
+      Rejected(code) => {
+        state.join_code = code
+        note(PH_JOIN, code)
+        state.phase = PH_DEAD
+      }
+      JoinFailed => {
+        note(PH_JOIN, 9u8)
+        retry_join()
+      }
+      JoinBusy => {
+        // `busy p...` = 模块还在处理上一条 CWJAP（实测就是这样回）
+        // ⇒ **不是失败**：等它忙完再试
+        note(PH_JOIN, 10u8)
+        state.settle_left = 15u16
+        state.phase = PH_JOIN_WAIT
+      }
+      JoinTimeout => {
+        note(PH_JOIN, 11u8)
+        retry_join()
+      }
+      JoinTooLong => {
+        note(PH_JOIN, 12u8)
+        state.phase = PH_DEAD
+      }
+    }
+  } else if state.phase == PH_MUX {
+    // 单连接：驱动只发 `AT+CIPSTART="TCP",…` / `AT+CIPSEND=<n>`（不带 link ID）
+    match esp.at_set_mux(console, esp.MUX_SINGLE, inout state.atline, t0, 3000u32, 4096u16) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_MUX, 0u8)
+        state.phase = PH_CONN
+      }
+      Failed => {
+        state.at_rc = 2u8
+        note(PH_MUX, 2u8)
+        state.phase = PH_DEAD
+      }
+      Busy => {
+        state.at_rc = 3u8
+        note(PH_MUX, 3u8)
+        state.phase = PH_DEAD
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        note(PH_MUX, 4u8)
+        state.phase = PH_DEAD
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        note(PH_MUX, 5u8)
+        state.phase = PH_DEAD
+      }
+    }
+  } else if state.phase == PH_CONN {
+    match esp.at_tcp_connect(
+      console,
+      state.host,
+      netcfg.HOST_LEN,
+      netcfg.PORT,
+      inout state.atline,
+      t0,
+      8000u32,
+      4096u16,
+    ) {
+      Done(n) => {
+        state.at_rc = 0u8
+        note(PH_CONN, 0u8)
+        state.phase = PH_ONLINE
+      }
+      Failed => {
+        state.at_rc = 2u8
+        note(PH_CONN, 2u8)
+        state.n_conn_try = state.n_conn_try +% 1u16
+      }
+      Busy => {
+        state.at_rc = 3u8
+        note(PH_CONN, 3u8)
+        state.n_conn_try = state.n_conn_try +% 1u16
+      }
+      Timeout => {
+        state.at_rc = 4u8
+        note(PH_CONN, 4u8)
+        state.n_conn_try = state.n_conn_try +% 1u16
+      }
+      TooLong => {
+        state.at_rc = 5u8
+        note(PH_CONN, 5u8)
+        state.n_conn_try = state.n_conn_try +% 1u16
+      }
+    }
+  }
+}
+
+// 发一行：`AT+CIPSEND=<n>` → 等 `>` → 发 n 字节 → 等 `SEND OK`
+fn send_report() {
+  let t0: u32 = now()
+  match esp.at_send(console, state.payload, state.wpos, inout state.atline, t0, 5000u32, 4096u16) {
+    Done(n) => {
+      state.n_sent = state.n_sent +% 1u16
+      state.dirty = false
+      note(PH_ONLINE, 0u8)
+    }
+    Failed => {
+      state.n_sendfail = state.n_sendfail +% 1u16
+      note(PH_ONLINE, 2u8)
+      state.phase = PH_CONN // 连接没了：重连一次
+    }
+    Busy => {
+      state.n_sendfail = state.n_sendfail +% 1u16
+      note(PH_ONLINE, 3u8)
+      state.phase = PH_CONN
+    }
+    Timeout => {
+      state.n_sendfail = state.n_sendfail +% 1u16
+      note(PH_ONLINE, 4u8)
+      state.phase = PH_CONN
+    }
+    TooLong => {
+      state.n_sendfail = state.n_sendfail +% 1u16
+      note(PH_ONLINE, 5u8)
+    }
+  }
+}
+
+// 每 1 s：推进一格 AT 初始化；连上了就把 dirty 的读数发出去
+every 1000ms {
+  net_step()
+  if state.phase == PH_ONLINE and state.dirty {
+    build_report()
+    send_report()
+  }
+}

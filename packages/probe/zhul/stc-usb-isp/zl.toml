@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/stc-usb-isp"
+version     = "0.1.0"
+kind        = "probe"
+description = "STC8H8K64U 板载 USB-ISP 烧写探针：走芯片内置 USB Bootloader（HID 34BF:1001 + 46 B9 帧 + 00/03/32/02/FF），macOS 只用 IOKit，不需要任何 host 工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["stc", "stc8h", "usb", "hid", "probe"]

@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是"这个包是什么"，那里是"这颗芯片是什么"。
+[package]
+name        = "wch/ch32v003"
+version     = "0.1.0"
+kind        = "chip"
+description = "WCH CH32V003（RISC-V RV32EC / 青稞 V2A，16K Flash / 2K SRAM）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["wch", "riscv", "rv32ec", "ch32v003", "chip"]
+target      = "zhul/rv32ec"

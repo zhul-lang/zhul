@@ -1,0 +1,18 @@
+// gigadevice/gd32vf103cbt6_core —— 板级包：GD32VF103CBT6 通用核心板（docs/07 §5）
+//
+// **本包目前只有一条板级事实**：`[clock]`（8 MHz 晶振 → HXTAL 直连 8 MHz，见 zl.toml 与
+// SOURCE）。除此之外**一个 `periph` 都不绑** —— 板载 D1/D2 接在哪两根脚上还没有实测结论
+// （唯一写者正在用 `examples/gd32vf103-gpio-sweep` 的扫描固件测它；结论与日期会写进同目录
+// 的 SOURCE，出处写「用户实测确认」）。板级引脚属于"没有来源就不写"的那一类事实，
+// 所以这一版宁可空着，也不写半条"应该是 PA1"。
+//
+// **为什么不 `import` 芯片包**：包图按 import 的**路径字符串**判重，板级包与应用都 import
+// 同一个芯片包会撞 `E9132`（"一次构建至多一个 chip 包"）—— 实测如此。所以这里只保留
+// `[dependencies]`（让 `zl pkg check` 与读者都能看到"这块板用哪颗芯片"），引脚由应用自己
+// `on chip.pXX`。
+//
+// 下面这个常量**不是**重复造一条事实：它就是 `[clock] sysclk_hz` 的同一个值，
+// 给应用算时序用（`crates/zl/tests/gd32vf103_gpio_sweep.rs` 会断言两处相等，防漂移）。
+
+/// 核心频率（Hz）：与 `zl.toml` 的 `[clock] sysclk_hz` 是**同一个事实**（测试对账）。
+pub const SYS_CLOCK_HZ: u32 = 8_000_000

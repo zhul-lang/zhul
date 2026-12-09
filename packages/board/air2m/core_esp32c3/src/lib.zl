@@ -1,0 +1,41 @@
+// air2m/core_esp32c3 —— 板级包：把芯片引脚绑成**板级名字**（spec/packages.md §3）
+//
+// 事实来源（逐条见同目录 SOURCE；主来源是合宙官方 LuatOS wiki 的《ESP32C3-CORE开发板》页，
+// 入库副本 vendor/luatos-esp32c3-core.html）：
+//   • **D4 = GPIO12、D5 = GPIO13** —— 两颗板载 LED，wiki 表 4-1 明写"高电平有效"
+//   • **BOOT = GPIO9** —— 按下拉低（进下载模式），wiki 表 4-2
+//   • GPIO21 / GPIO20 = U0_TX / U0_RX（USB-C 直连的是芯片内置 USB Serial/JTAG，
+//     占用的是 GPIO18/GPIO19，**不是** UART0）
+//
+// **缺来源的一条都不写**：
+// ① 不写 `[clock]` —— 时钟树寄存器序列没有来源（见 zl.toml 的注释）；
+// ② 不绑 PWM/SPI/I2C 到排针 —— "哪一脚接了什么"是**外接**事实，没有原理图就不写
+//    （对比：ESP32-C3-DevKitM-1 是 Espressif **官方板**，它的 IO2 在官方用户指南的排针表里
+//    ⇒ 那边绑了 pwm1）；
+// ③ 不声明 WS2812 —— 这两颗是普通贴片 LED（wiki 表 4-1 只写"对应 GPIO + 高电平有效"）。
+
+import "espressif/esp32c3" as chip
+
+// 板载 LED D4：GPIO12，**高电平点亮** ⇒ 不声明 active_low（缺省 false = 高电平有效）
+pub periph led1: Gpio.Output on chip.gpio12
+
+// 板载 LED D5：GPIO13，同上
+pub periph led2: Gpio.Output on chip.gpio13
+
+// BOOT 按键：按下把 GPIO9 拉低（ESP32-C3 的 strapping 脚，也是下载模式的那一脚）
+pub periph btn1: Gpio.InputPullUp on chip.gpio9
+
+// UART0：U0_TX = GPIO21（引到排针；USB-C 走的是内置 USB Serial/JTAG，另一条通道）
+pub periph uart1: Uart on chip.gpio21
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 钉住外设的调用面（**极性**是板级声明的事实：这两颗是高电平有效，见上面的 periph 行与 SOURCE）。
+
+test "FakeGpio：板载 LED 的调用面（写两次、切换两次、最后为低）" {
+  bind led1 = FakeGpio()
+  led1.high()
+  led1.low()
+  assert led1.writes() == 2u32
+  assert led1.transitions() == 2u32
+  assert led1.last() == false
+}

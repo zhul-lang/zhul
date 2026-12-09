@@ -1,0 +1,18 @@
+// maxim/ds18b20 的最小示例：**只有纯计算**（CRC 校验 + 温度解码）。
+// 位时序已经实现了（`busy_wait_us` + 假 1-Wire 从机模型，见包内 README 与 SOURCE 第三节），
+// 但那段需要一条**真的接上器件的 1-Wire 线**才有意义 ⇒ 这个示例仍只跑纯函数，
+// 真机档与宿主档都能编过（真板接线未验证，见包内 README「未验证」）。
+import "maxim/ds18b20" as ds
+
+state S = {
+  sp: u8[9] = [0x91u8, 0x01u8, 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x14u8],
+  crc_ok: bool = false,
+  t_milli: i32 = 0
+}
+
+every 1s {
+  state.crc_ok = ds.scratch_crc_ok(state.sp)
+  if state.crc_ok {
+    state.t_milli = ds.temp_milli_c(ds.raw_temp(state.sp))
+  } else { }
+}

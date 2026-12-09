@@ -1,0 +1,19 @@
+[package]
+name = "zl-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "LSP 服务器（补全 / 跳转 / 引用 / 诊断 / 格式化 / 代码动作）"
+
+[dependencies]
+zl-json.workspace = true
+zl-text.workspace = true
+zl-syntax.workspace = true
+zl-hir.workspace = true
+zl-diag.workspace = true
+zl-pkg.workspace = true
+zl-spec.workspace = true
+
+[lints]
+workspace = true

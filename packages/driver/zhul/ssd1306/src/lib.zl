@@ -1,0 +1,75 @@
+// SSD1306 OLED —— 协议侧驱动（kind = driver）。
+//
+// 为什么这里只有"算数据"的函数，没有 send/write：
+//   zhul目前**外设方法调用只在应用根模块可用**（依赖模块里调用会报 E8002
+//   `外部命名空间调用`），句柄也不能作为函数参数。所以驱动包对外只暴露
+//   **纯数据与算法**：命令表、显存布局、初始化序列。
+//   真正把字节送出去的那几行，写在应用的根模块里（那里能拿到 `periph` 句柄）。
+//   限制与进展见 spec/packages.md §1.1 与 /reference/capabilities。
+
+/// 显存宽度（像素）。SSD1306 常见 128×64 模块。
+pub const WIDTH: u8 = 128
+/// 显存页数：64 行 / 每页 8 行。
+pub const PAGES: u8 = 8
+
+// ── 常用命令（SSD1306 数据手册 Table 9-1）──
+pub const CMD_DISPLAY_OFF: u8 = 0xAE
+pub const CMD_DISPLAY_ON: u8 = 0xAF
+pub const CMD_SET_CONTRAST: u8 = 0x81
+pub const CMD_ENTIRE_DISPLAY_ON: u8 = 0xA5
+pub const CMD_ENTIRE_DISPLAY_RAM: u8 = 0xA4
+pub const CMD_SET_MUX: u8 = 0xA8
+pub const CMD_SET_OFFSET: u8 = 0xD3
+pub const CMD_SET_START_LINE: u8 = 0x40
+pub const CMD_SET_SEGMENT_REMAP: u8 = 0xA1
+pub const CMD_SET_COM_SCAN_DEC: u8 = 0xC8
+pub const CMD_SET_COM_PINS: u8 = 0xDA
+pub const CMD_SET_CLOCK_DIV: u8 = 0xD5
+pub const CMD_SET_PRECHARGE: u8 = 0xD9
+pub const CMD_SET_VCOM_DETECT: u8 = 0xDB
+pub const CMD_CHARGE_PUMP: u8 = 0x8D
+pub const CMD_SET_ADDR_MODE: u8 = 0x20
+pub const CMD_SET_COL_ADDR: u8 = 0x21
+pub const CMD_SET_PAGE_ADDR: u8 = 0x22
+
+/// 电荷泵开（0x14）/ 关（0x10）。
+pub const CHARGE_PUMP_ON: u8 = 0x14
+pub const CHARGE_PUMP_OFF: u8 = 0x10
+/// 水平寻址模式。
+pub const ADDR_MODE_HORIZONTAL: u8 = 0x00
+
+/// 像素 (x, y) 落在哪一个页（每页 8 行）。
+///
+/// 128×64 的 `y` 取 0..=63；越界由调用方保证（这里是纯函数，不读硬件）。
+pub fn page_of(y: u8) -> u8 {
+  y / 8u8
+}
+
+/// 像素 (x, y) 在该页字节里的位号（第 0 位在最上）。
+pub fn bit_of(y: u8) -> u8 {
+  1u8 << (y % 8u8)
+}
+
+/// 像素 (x, y) 在显存里的线性字节下标（页优先排布）。
+pub fn index_of(x: u8, y: u8) -> u16 {
+  (page_of(y) as u16) *% (WIDTH as u16) +% (x as u16)
+}
+
+/// 把「某页里的某一位」点亮/熄灭后的**字节值**（纯函数）。
+///
+/// 为什么不让本函数直接写缓冲区：zhul目前不支持**数组形参**
+/// （`E8002 数组形参（需要指针与别名分析）`），所以驱动包只能
+/// 「收一个字节、返回一个字节」，写回由调用方在根模块里做。
+pub fn with_pixel(page_byte: u8, y: u8, lit: bool) -> u8 {
+  let m: u8 = bit_of(y)
+  if lit {
+    page_byte or m
+  } else {
+    page_byte and (m xor 0xFFu8)
+  }
+}
+
+/// 该像素当前是否点亮（读一个页字节）。
+pub fn is_lit(page_byte: u8, y: u8) -> bool {
+  (page_byte and bit_of(y)) != 0u8
+}

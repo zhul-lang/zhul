@@ -1,0 +1,29 @@
+// GD32VF103CBT6 真板 **P2 二分灯塔**（第二档）：芯片包里临时插了"里程碑脉冲 + 直接寄存器版
+// USART0"，本文件本身只做一件无关紧要的事 —— 保持 PA9 在 main 之后有个已知状态。
+//
+// 为什么本文件这么空：真正要测的东西（时钟初始化走没走到、SysTimer 自检过没过、
+// USART0 用**字面量寄存器**能不能发字节）都在芯片包 `registers.c` 的临时诊断段里，
+// 而 ZL 语言**没有**裸寄存器写（文法里没有指针/地址操作）⇒ "在 fn main 里直接写寄存器"
+// 表达不出来，只能写在 C 侧。诊断段的判读表见同目录 README。
+//
+// 一次烧写能同时回答三个问题（省掉用户按两次 BOOT0+RST）：
+//   ① 程序有没有进 `zl_main`（里程碑 n=1 出现在 `zl_chip_clock_init` 的第一行）
+//   ② 没进的话停在哪一段（n=1..7 逐段编码）
+//   ③ USART0 用**照手册字面量写的**寄存器能不能发出 `DIRECT\r\n`（n=8/9/10 报结果）
+import "gigadevice/gd32vf103cbt6_core" as board
+import "gigadevice/gd32vf103cbt6" as chip
+
+// 只有一根脚：等诊断段跑完之后，`fn main` 把它拉低 3 秒再拉高，作为"fn main 真的到了"的
+// 第二个独立标记（诊断段在 fn main **之前**跑；这一段在之后）。
+periph mark: Gpio.Output on chip.pa9
+
+fn main() {
+  // 诊断段若把 PA9 留给了 USART0（AF 模式），这里的 BOP 写不会改引脚电平 —— 因此
+  // 这一行使否成立本身就是一条信息（见 README 的判读表最后一行）。
+  mark.set(false)
+  let i: u32 = 0
+  loop {
+    i = i + 1u32
+    mark.set((i and 0x0001_0000u32) != 0u32)
+  }
+}

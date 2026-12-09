@@ -1,0 +1,35 @@
+# 板级包：合宙 AirM2M 「CORE ESP32-C3」核心板（`air2m_core_esp32c3`）
+#
+# 本包只写**有来源的板级事实**（逐条见 SOURCE；来源是合宙官方 LuatOS wiki 的这个页面：
+# https://wiki-zh.luatos.org/chips/esp32c3/board.html ，入库副本 vendor/luatos-esp32c3-core.html）：
+#   D4 = GPIO12、D5 = GPIO13 —— **两颗板载 LED，高电平有效**（wiki 表 4-1）
+#   BOOT = GPIO9（按下为低，进下载模式），RST = 芯片复位（低电平有效）（wiki 表 4-2）
+#   UART0：U0_TX = GPIO21、U0_RX = GPIO20（wiki 表 3 的管脚定义）
+#   USB-C 直连芯片内置 USB Serial/JTAG（D-/D+ = GPIO18/GPIO19）⇒ 免驱、一根线烧写+日志
+#   板载 4MB SPI Flash（wiki「硬件资源」第 1 条；"支持最高 16MB"是同一句里的上限）
+#
+# **故意不写 `[clock]`**：ESP32-C3 的 CPU 时钟树配置序列没有来源（要 TRM 的 SYSTEM/RTC_CNTL
+# 章节）；系统时基（SYSTIMER）走 XTAL 40MHz ÷ 固定 2.5 分频 = 16MHz，**与 CPU 主频无关**，
+# 所以节拍不需要 `[clock]`。写了会得到"看起来配了时钟、其实没配"的假事实（非 Arm 目标声明
+# `[clock]` 会要求芯片包实现 `zl_chip_clock_init`）。与 `espressif/esp32c3_supermini` 同一条理由。
+[package]
+name        = "air2m/core_esp32c3"
+version     = "0.1.0"
+kind        = "board"
+description = "合宙 AirM2M CORE ESP32-C3 核心板（板载 4MB Flash、USB-C 直连内置 USB Serial/JTAG、两颗 LED 在 GPIO12/GPIO13、BOOT=GPIO9）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords        = ["airm2m", "luatos", "esp32c3", "riscv", "board"]
+repository  = "https://wiki-zh.luatos.org/chips/esp32c3/board.html"
+target      = "zhul/rv32imc"
+
+# 板级 Flash **器件**容量（`spec/packages.md` §3 的 `[flash]`）—— **不是**芯片映射窗口：
+# ESP32-C3 裸片里没有 Flash，Flash 在模组/板子上。来源：合宙官方 wiki「二、硬件资源」第 1 条
+# "1路SPI FLASH，板载4MB，支持最高16MB"。
+[flash]
+len    = 0x400000
+source = "合宙官方 LuatOS wiki《ESP32C3-CORE开发板》二、硬件资源：1路SPI FLASH，板载4MB，支持最高16MB（vendor/luatos-esp32c3-core.html；另与 platformio/platform-espressif32@ac95e7aa 的 boards/airm2m_core_esp32c3.json 的 upload.flash_size = \"4MB\" 交叉一致）"
+
+[dependencies]
+"espressif/esp32c3" = { path = "../../../chip/espressif/esp32c3" }

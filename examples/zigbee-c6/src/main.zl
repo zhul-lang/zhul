@@ -1,0 +1,62 @@
+// ESP32-C6 真机：**Zigbee 协调器（ZC）自建网络** —— 单板自成一网。
+//
+// 这条示例要证明的是一条**能看见结果**的链：
+//   ① 芯片包 `espressif/esp32c6` 的 `vendor/idf/` 把同一 commit 的三份 Zigbee 归档
+//      （`libesp_zb_api_zczr.a` = `esp_zb_*` API、`libzboss_stack.zczr.a` = ZBOSS 协议栈、
+//      `libzboss_port.a` = ESP 平台移植层）链进固件（出处 / commit / 每份 SHA-256 见该包
+//      `vendor/idf/SOURCE.md` §2.3）；
+//   ② 语言层的 `Zigbee.start_coordinator` 真的把协议栈起起来了
+//      （`spec/stdlib.json` 的模板 → 芯片包 `zigbee.c` 的 `zl_zigbee_start_coordinator`）；
+//   ③ 协议栈自己挑了信道、形成了网络：串口打印的 `pan=0x…` / `channel=…` / `short=0x0000`
+//      三个值都是**从协议栈读回**的（`esp_zb_get_pan_id` / `esp_zb_get_current_channel` /
+//      `esp_zb_get_short_address`），不是我们编的常数。
+//
+// ## 为什么"单板也算验证"
+//
+// Zigbee 的协调器**不需要对端**就能完成 network formation：它自己扫描 11..26 找一个空闲信道、
+// 随机取一个 PAN ID、把短地址定成 0x0000（规范里协调器的固定短地址）。所以"网形成了"这件事
+// 在本机就能完整验到；**没验的是**"另一个节点加进来"（那需要第二块板或一个 Zigbee 网关）。
+//
+// ## 为什么用 `busy_wait_us` 而不是 `every`
+//
+// 与 `examples/ble-advertise-c6` 同一条理由：这里不需要定时器 —— 建网与协议栈心跳都在
+// 芯片包起的那个 FreeRTOS 任务里，主循环只要偶尔把状态取回来。少一个依赖少一处风险。
+import "espressif/esp32c6" as chip
+
+// Zigbee 栈单实例（一颗芯片一个 ZBOSS）⇒ `periph` **不写 `on`**（不是一根脚）。
+periph zig: Zigbee
+
+state S = {
+  // `start_coordinator` 的具名状态码：0 = 栈起来了。release 档没有 dbg 输出，所以状态码
+  // 进 state：失败时主循环停在原地（不重试成死循环、也不假装建了网）。
+  rc: u32 = 0,
+  // 最近一次读到的角色（芯片包 drivers.h 的 ZL_ZIGBEE_ROLE_*：1 = 协调器）。
+  role: u32 = 0,
+  // 形成网络后的 PAN ID；还没形成 ⇒ 0。
+  pan: u32 = 0,
+  // 形成网络后的信道（11..26）；还没形成 ⇒ 0。
+  ch: u32 = 0,
+  // 主循环轮数（每 2 s +1）—— 串口上看到它就不再增长，说明程序卡住了。
+  round: u32 = 0
+}
+
+fn main() {
+  // ① 起协调器：初始化 ZBOSS → 注册端点（Basic + Identify）→ 起栈 → 发 BDB 建网请求。
+  //    **立刻返回**（协议栈心跳在它自己的任务里跑）；建网是异步的，所以下面主循环里
+  //    一直把 role/pan/ch 取回来。
+  state.rc = zig.start_coordinator()
+  // 起不来就**停在原地**并把状态码留在 state：不重试成死循环、也不假装成功。
+  if state.rc != 0u32 {
+    loop {
+      busy_wait_us(1_000_000u32)
+    }
+  }
+  // ② 守着：建网完成后 role 变成 1（协调器）、pan/ch 变成非 0。
+  loop {
+    state.role = zig.role()
+    state.pan = zig.pan_id()
+    state.ch = zig.channel()
+    state.round = state.round +% 1u32
+    busy_wait_us(2_000_000u32)
+  }
+}

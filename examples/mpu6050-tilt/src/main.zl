@@ -1,0 +1,35 @@
+// invensense/mpu6050 的最小示例：认器件（WHO_AM_I = 0x68）→ 设量程 → 每 100ms 读一组原始值。
+import "invensense/mpu6050" as imu
+import "st/stm32f103c8t6" as chip
+
+periph bus: I2c.Master(speed = Fast) on chip.pb6
+
+state S = {
+  reg: u8[1] = [0x75u8],
+  id: u8[1] = [0u8],
+  raw: u8[14] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+  ax_mg: i32 = 0,
+  code: u8 = 0
+}
+
+fn bring_up() -> u8 {
+  state.reg[0] = imu.REG_WHO_AM_I
+  let rc: u8 = imu.verify_id(bus, imu.ADDR_LOW, state.reg, state.id)
+  if rc == imu.OK {
+    imu.set_range(bus, imu.ADDR_LOW, 0u8, 0u8)     // ±2g / ±250 º/s
+  } else {
+    rc
+  }
+}
+
+every 100ms {
+  if state.id[0] == 0u8 {
+    state.code = bring_up()          // 第一次先认器件 + 设量程
+  } else {
+    state.reg[0] = imu.REG_ACCEL_XOUT_H
+    state.code = imu.read_raw(bus, imu.ADDR_LOW, state.reg, state.raw)
+    if state.code == imu.OK {
+      state.ax_mg = imu.accel_mg(imu.axis(state.raw, 0u8), 0u8)
+    } else { }
+  }
+}

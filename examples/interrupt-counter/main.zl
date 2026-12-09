@@ -1,0 +1,26 @@
+// 中断计数（文档里的第三个示例）：EXTI0 在临界区里累加，周期任务据此驱动 LED / PWM。
+// 宿主档跑法（中断按脚本注入，每 250ms 一次）：
+//   zl build --run --irq EXTI0@250ms examples/interrupt-counter/main.zy
+import "zhul/bluepill" as board
+
+periph led:  Gpio.Output on board.led1
+periph lamp: Pwm(hz = 1_000) on board.pwm1
+
+state Counter = {
+  presses: u16 = 0
+  seen: u16 = 0
+  level: u8 = 0
+}
+
+interrupt EXTI0 priority 2 {
+  critical {
+    state.presses = state.presses +% 1
+  }
+}
+
+every 100ms {
+  state.seen = state.presses
+  state.level = if state.presses % 2 == 0 { 100 } else { 0 }
+  led.set(state.presses % 2 == 0)
+  lamp.set(state.level)
+}

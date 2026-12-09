@@ -1,0 +1,514 @@
+// solomon/ssd1306 —— SSD1306（128×64 单色 OLED 控制器）的**纯协议驱动**
+//
+// 分工（与 atmel/at24c02c 同一套）：
+//   · 本包只描述**器件协议**：7 位地址 0x3C/0x3D、控制字节（命令/数据）、初始化序列、
+//     寻址模式与窗口、GDDRAM 页布局、清屏、写字（含 5×7 字库）、具名错误码。
+//   · 不认识任何芯片包/板级包：每条函数收一个 `I2c.Master` 句柄（句柄形参机制）。
+//
+// 器件事实（出处：同目录 vendor/SSD1306-Rev1.1.pdf = Solomon Systech SSD1306 Rev 1.1 Apr 2008）：
+//   · 7 位从地址 `0111100` = 0x3C / `0111101` = 0x3D（SA0 由 D/C 引脚决定）
+//       §8.1.5.2「Write mode for I²C」（p.20：「the slave address is either “b0111100” or “b0111101”」）
+//   · I²C 每次传输的第一个字节是**控制字节**：Co(bit7) + D/C#(bit6) + 六个 0
+//       §8.1.5.2 第 5 条（p.20）⇒ 命令流 = 0x00、数据流 = 0x40（Co = 0）
+//   · 命令表：Table 9-1（p.30-32）—— 每个命令的十六进制码与参数位都在那张表里
+//   · GDDRAM：128 列 × 8 页，每页 8 行，**字节的 bit0 在最上面**
+//       §8.1「GDDRAM」（p.18「Figure 8-4」+ p.19 的页/列寻址说明）
+//   · 水平寻址模式（0x20, 0x00）下写完一列列地址自动 +1，一行结束跳到下一页：§10.1.3（p.35）
+//
+// 字库的出处（**不是自造字形**）：
+//   · 5×7 经典点阵字库，来自 Adafruit-GFX-Library 的 `glcdfont.c`
+//     URL：https://github.com/adafruit/Adafruit-GFX-Library/blob/master/glcdfont.c
+//     ref：master（取回日期 2026-10-17）
+//     许可证：BSD（该仓库 license.txt：「Software License Agreement (BSD License)
+//             Copyright (c) 2012 Adafruit Industries. All rights reserved.」）
+//     字节数：1280 = 256 个字形 × 5 字节；本包只用 ASCII 0x20..0x7E 这 95 个。
+//   · 每个字形 5 个字节 = 5 列、每列 8 位（bit0 = 最上一行）⇒ 可直接写进 SSD1306 的 GDDRAM
+//   · `glyph()` 里 95 条分支是**脚本从 glcdfont.c 原样生成的**（每字形打包成一个 u64 常量，
+//     低 5 字节 = 5 列）。没有改字形、没有补笔画。生成方式见 SOURCE §四。
+//
+// 为什么返回 `u8` **具名错误码**：`Nack`（面板没应答）/`Timeout`/`ArbitrationLost`/
+// `ERR_BAD_ADDR`（地址拼错）/`ERR_BAD_ARG`（页/列越界）必须分得开。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 maxim/ds3231 的同一段注释）──
+periph bus: I2c.Master(speed = Fast)
+
+/// SA0 = 0 时的 7 位地址（`0111100`）—— §8.1.5.2
+pub const ADDR_3C: u8 = 0x3C
+/// SA0 = 1 时的 7 位地址（`0111101`）—— §8.1.5.2
+pub const ADDR_3D: u8 = 0x3D
+
+/// 控制字节：Co = 0、D/C# = 0 ⇒ 后面全是**命令**（§8.1.5.2 第 5 条）
+pub const CTRL_CMD: u8 = 0x00
+/// 控制字节：Co = 0、D/C# = 1 ⇒ 后面全是**显存数据**（同上）
+pub const CTRL_DATA: u8 = 0x40
+
+/// 面板宽度（列）
+pub const WIDTH: u8 = 128
+/// 面板高度（行）
+pub const HEIGHT: u8 = 64
+/// 页数：64 行 / 每页 8 行
+pub const PAGES: u8 = 8
+/// 整屏字节数：128 × 8 = 1024
+pub const SCREEN_BYTES: u16 = 1024
+/// 一次数据块的大小（I²C 事务不宜过长；1024 = 64 × 16）
+pub const CHUNK: u8 = 16
+/// 一个字符占的列数（5 列字形 + 1 列间距）
+pub const CHAR_COLS: u8 = 6
+
+// ── 命令码（Table 9-1；参数值见各表行）────────────────────────────────────
+/// 关显示（AEh）/ 开显示（AFh）：Table 9-1 第 1 张表
+pub const CMD_DISPLAY_OFF: u8 = 0xAE
+pub const CMD_DISPLAY_ON: u8 = 0xAF
+/// 对比度（81h + A[7:0]，复位值 7Fh）
+pub const CMD_CONTRAST: u8 = 0x81
+/// 全屏点亮（A5h）/ 按显存显示（A4h）
+pub const CMD_ENTIRE_ON: u8 = 0xA5
+pub const CMD_ENTIRE_RAM: u8 = 0xA4
+/// 反显（A7h）/ 正显（A6h）
+pub const CMD_INVERSE: u8 = 0xA7
+pub const CMD_NORMAL: u8 = 0xA6
+/// 复用率（A8h + N，N = 行数-1；64 行 ⇒ 3Fh）
+pub const CMD_MUX: u8 = 0xA8
+/// 显示偏移（D3h + A[5:0]，复位 00h）
+pub const CMD_OFFSET: u8 = 0xD3
+/// 起始行（40h + 行号 0..63）
+pub const CMD_START_LINE: u8 = 0x40
+/// 段重映射（A0h 复位 = 列 0 → SEG0；A1h 反向）
+pub const CMD_SEG_REMAP: u8 = 0xA1
+/// COM 扫描方向（C0h 复位 = COM0→COM63；C8h 反向）
+pub const CMD_COM_SCAN_DEC: u8 = 0xC8
+/// COM 引脚配置（DAh + A[5:4]；A[4]=1 为交替 COM，128×64 常用 12h）
+pub const CMD_COM_PINS: u8 = 0xDA
+/// 时钟分频/振荡频率（D5h + A[7:0]；高 4 位频率、低 4 位分频-1）
+pub const CMD_CLOCK_DIV: u8 = 0xD5
+/// 预充电周期（D9h + A[7:0]；高 4 位 phase2、低 4 位 phase1）
+pub const CMD_PRECHARGE: u8 = 0xD9
+/// VCOMH 去选电平（DBh + A[6:4]）
+pub const CMD_VCOMH: u8 = 0xDB
+/// 电荷泵（8Dh + A[2:0]：14h 开、10h 关）—— 手册 §10.1.14
+pub const CMD_CHARGE_PUMP: u8 = 0x8D
+/// 寻址模式（20h + A[1:0]：00 水平、01 垂直、10 页）
+pub const CMD_ADDR_MODE: u8 = 0x20
+/// 列地址窗口（21h + 起 + 止）
+pub const CMD_COL_ADDR: u8 = 0x21
+/// 页地址窗口（22h + 起 + 止）
+pub const CMD_PAGE_ADDR: u8 = 0x22
+
+/// 电荷泵开（A[2:0] = 100b）—— §10.1.14
+pub const CHARGE_PUMP_ON: u8 = 0x14
+/// 电荷泵关
+pub const CHARGE_PUMP_OFF: u8 = 0x10
+/// 水平寻址模式（A[1:0] = 00b）—— Table 9-1「Set Memory Addressing Mode」
+pub const ADDR_MODE_HORIZONTAL: u8 = 0x00
+
+/// 具名返回码（前三个对应 `I2c.Master` 的结果变体）
+pub const OK: u8 = 0
+pub const ERR_NACK: u8 = 0xE1
+pub const ERR_TIMEOUT: u8 = 0xE2
+pub const ERR_ARBITRATION_LOST: u8 = 0xE3
+pub const ERR_BAD_ADDR: u8 = 0xE4
+pub const ERR_BAD_ARG: u8 = 0xE5
+
+/// 一个字节
+pub type One = u8[1]
+/// 三字节（控制字节 + 命令 + 参数）
+pub type Three = u8[3]
+/// 命令 + 两个参数（4 字节）
+pub type Four = u8[4]
+/// 一次数据块：控制字节 + 16 字节 = 17
+pub type Chunk = u8[17]
+/// 一个字符的写事务：控制字节 + 6 列 = 7
+pub type CharBuf = u8[7]
+
+/// 地址是否合法（0x3C 或 0x3D）
+pub fn valid_addr(addr: u8) -> bool {
+  addr == ADDR_3C or addr == ADDR_3D
+}
+
+/// 像素 `y` 落在哪一页（每页 8 行）。
+pub fn page_of(y: u8) -> u8 {
+  y / 8u8
+}
+
+/// 像素 `y` 在该页字节里的位号（**bit0 在最上面**，§8.1 的 GDDRAM 图示）。
+pub fn bit_of(y: u8) -> u8 {
+  1u8 << (y % 8u8)
+}
+
+/// 把「某页字节里的某一位」点亮/熄灭后的**字节值**（纯函数，写回由调用方做）。
+pub fn with_pixel(page_byte: u8, y: u8, lit: bool) -> u8 {
+  let m: u8 = bit_of(y)
+  if lit {
+    page_byte or m
+  } else {
+    page_byte and (m xor 0xFFu8)
+  }
+}
+
+/// 该像素当前是否点亮（读一个页字节 + 行号）。
+pub fn is_lit(page_byte: u8, y: u8) -> bool {
+  (page_byte and bit_of(y)) != 0u8
+}
+
+/// 字形在打包常量里的第 `i` 列（`i` = 0..4，越界返回 0）。
+///
+/// 必须先 `and 0xFFu64` 再 `as u8`：`as` 窄化按 `spec/type-system.md §3` 是**运行期 trap**，
+/// 而 `g >> (i*8)` 在高位仍有数据（u64 → u8 会越界）。掩码后与"直接截断"字节完全一致。
+pub fn column(g: u64, i: u8) -> u8 {
+  if i > 4u8 { 0u8 } else { ((g >> (i * 8u8)) and 0xFFu64) as u8 }
+}
+
+/// 字库：**95 个字形 × 5 列 = 475 字节**，ASCII 0x20..0x7E 连续排列（下标 0 = 空格）。
+///
+/// 每个字符 5 个字节 = 5 列、每列 8 位（bit0 = 最上一行）⇒ 可直接写进 SSD1306 的 GDDRAM。
+/// 字库出处：Adafruit-GFX-Library `glcdfont.c`（BSD，见文件头与 SOURCE §四）——
+/// 字节是**脚本原样搬过来的**，没有改字形、没有补笔画。
+///
+/// 以前这里是 95 条 `if/else if`（每个字形一个 u64 常量），因为这个语言层当时的
+/// `const` 不支持数组。现在它是真正的 `const` 数组：放在 Flash 里（C 侧
+/// `static const u8`），**不占 RAM**，真机档能在 ELF 里按符号找到这 475 字节。
+pub const FONT_5X7: u8[475] = [
+  0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x5Fu8, 0x00u8, 0x00u8,
+  0x00u8, 0x07u8, 0x00u8, 0x07u8, 0x00u8, 0x14u8, 0x7Fu8, 0x14u8, 0x7Fu8, 0x14u8,
+  0x24u8, 0x2Au8, 0x7Fu8, 0x2Au8, 0x12u8, 0x23u8, 0x13u8, 0x08u8, 0x64u8, 0x62u8,
+  0x36u8, 0x49u8, 0x56u8, 0x20u8, 0x50u8, 0x00u8, 0x08u8, 0x07u8, 0x03u8, 0x00u8,
+  0x00u8, 0x1Cu8, 0x22u8, 0x41u8, 0x00u8, 0x00u8, 0x41u8, 0x22u8, 0x1Cu8, 0x00u8,
+  0x2Au8, 0x1Cu8, 0x7Fu8, 0x1Cu8, 0x2Au8, 0x08u8, 0x08u8, 0x3Eu8, 0x08u8, 0x08u8,
+  0x00u8, 0x80u8, 0x70u8, 0x30u8, 0x00u8, 0x08u8, 0x08u8, 0x08u8, 0x08u8, 0x08u8,
+  0x00u8, 0x00u8, 0x60u8, 0x60u8, 0x00u8, 0x20u8, 0x10u8, 0x08u8, 0x04u8, 0x02u8,
+  0x3Eu8, 0x51u8, 0x49u8, 0x45u8, 0x3Eu8, 0x00u8, 0x42u8, 0x7Fu8, 0x40u8, 0x00u8,
+  0x72u8, 0x49u8, 0x49u8, 0x49u8, 0x46u8, 0x21u8, 0x41u8, 0x49u8, 0x4Du8, 0x33u8,
+  0x18u8, 0x14u8, 0x12u8, 0x7Fu8, 0x10u8, 0x27u8, 0x45u8, 0x45u8, 0x45u8, 0x39u8,
+  0x3Cu8, 0x4Au8, 0x49u8, 0x49u8, 0x31u8, 0x41u8, 0x21u8, 0x11u8, 0x09u8, 0x07u8,
+  0x36u8, 0x49u8, 0x49u8, 0x49u8, 0x36u8, 0x46u8, 0x49u8, 0x49u8, 0x29u8, 0x1Eu8,
+  0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x40u8, 0x34u8, 0x00u8, 0x00u8,
+  0x00u8, 0x08u8, 0x14u8, 0x22u8, 0x41u8, 0x14u8, 0x14u8, 0x14u8, 0x14u8, 0x14u8,
+  0x00u8, 0x41u8, 0x22u8, 0x14u8, 0x08u8, 0x02u8, 0x01u8, 0x59u8, 0x09u8, 0x06u8,
+  0x3Eu8, 0x41u8, 0x5Du8, 0x59u8, 0x4Eu8, 0x7Cu8, 0x12u8, 0x11u8, 0x12u8, 0x7Cu8,
+  0x7Fu8, 0x49u8, 0x49u8, 0x49u8, 0x36u8, 0x3Eu8, 0x41u8, 0x41u8, 0x41u8, 0x22u8,
+  0x7Fu8, 0x41u8, 0x41u8, 0x41u8, 0x3Eu8, 0x7Fu8, 0x49u8, 0x49u8, 0x49u8, 0x41u8,
+  0x7Fu8, 0x09u8, 0x09u8, 0x09u8, 0x01u8, 0x3Eu8, 0x41u8, 0x41u8, 0x51u8, 0x73u8,
+  0x7Fu8, 0x08u8, 0x08u8, 0x08u8, 0x7Fu8, 0x00u8, 0x41u8, 0x7Fu8, 0x41u8, 0x00u8,
+  0x20u8, 0x40u8, 0x41u8, 0x3Fu8, 0x01u8, 0x7Fu8, 0x08u8, 0x14u8, 0x22u8, 0x41u8,
+  0x7Fu8, 0x40u8, 0x40u8, 0x40u8, 0x40u8, 0x7Fu8, 0x02u8, 0x1Cu8, 0x02u8, 0x7Fu8,
+  0x7Fu8, 0x04u8, 0x08u8, 0x10u8, 0x7Fu8, 0x3Eu8, 0x41u8, 0x41u8, 0x41u8, 0x3Eu8,
+  0x7Fu8, 0x09u8, 0x09u8, 0x09u8, 0x06u8, 0x3Eu8, 0x41u8, 0x51u8, 0x21u8, 0x5Eu8,
+  0x7Fu8, 0x09u8, 0x19u8, 0x29u8, 0x46u8, 0x26u8, 0x49u8, 0x49u8, 0x49u8, 0x32u8,
+  0x03u8, 0x01u8, 0x7Fu8, 0x01u8, 0x03u8, 0x3Fu8, 0x40u8, 0x40u8, 0x40u8, 0x3Fu8,
+  0x1Fu8, 0x20u8, 0x40u8, 0x20u8, 0x1Fu8, 0x3Fu8, 0x40u8, 0x38u8, 0x40u8, 0x3Fu8,
+  0x63u8, 0x14u8, 0x08u8, 0x14u8, 0x63u8, 0x03u8, 0x04u8, 0x78u8, 0x04u8, 0x03u8,
+  0x61u8, 0x59u8, 0x49u8, 0x4Du8, 0x43u8, 0x00u8, 0x7Fu8, 0x41u8, 0x41u8, 0x41u8,
+  0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x00u8, 0x41u8, 0x41u8, 0x41u8, 0x7Fu8,
+  0x04u8, 0x02u8, 0x01u8, 0x02u8, 0x04u8, 0x40u8, 0x40u8, 0x40u8, 0x40u8, 0x40u8,
+  0x00u8, 0x03u8, 0x07u8, 0x08u8, 0x00u8, 0x20u8, 0x54u8, 0x54u8, 0x78u8, 0x40u8,
+  0x7Fu8, 0x28u8, 0x44u8, 0x44u8, 0x38u8, 0x38u8, 0x44u8, 0x44u8, 0x44u8, 0x28u8,
+  0x38u8, 0x44u8, 0x44u8, 0x28u8, 0x7Fu8, 0x38u8, 0x54u8, 0x54u8, 0x54u8, 0x18u8,
+  0x00u8, 0x08u8, 0x7Eu8, 0x09u8, 0x02u8, 0x18u8, 0xA4u8, 0xA4u8, 0x9Cu8, 0x78u8,
+  0x7Fu8, 0x08u8, 0x04u8, 0x04u8, 0x78u8, 0x00u8, 0x44u8, 0x7Du8, 0x40u8, 0x00u8,
+  0x20u8, 0x40u8, 0x40u8, 0x3Du8, 0x00u8, 0x7Fu8, 0x10u8, 0x28u8, 0x44u8, 0x00u8,
+  0x00u8, 0x41u8, 0x7Fu8, 0x40u8, 0x00u8, 0x7Cu8, 0x04u8, 0x78u8, 0x04u8, 0x78u8,
+  0x7Cu8, 0x08u8, 0x04u8, 0x04u8, 0x78u8, 0x38u8, 0x44u8, 0x44u8, 0x44u8, 0x38u8,
+  0xFCu8, 0x18u8, 0x24u8, 0x24u8, 0x18u8, 0x18u8, 0x24u8, 0x24u8, 0x18u8, 0xFCu8,
+  0x7Cu8, 0x08u8, 0x04u8, 0x04u8, 0x08u8, 0x48u8, 0x54u8, 0x54u8, 0x54u8, 0x24u8,
+  0x04u8, 0x04u8, 0x3Fu8, 0x44u8, 0x24u8, 0x3Cu8, 0x40u8, 0x40u8, 0x20u8, 0x7Cu8,
+  0x1Cu8, 0x20u8, 0x40u8, 0x20u8, 0x1Cu8, 0x3Cu8, 0x40u8, 0x30u8, 0x40u8, 0x3Cu8,
+  0x44u8, 0x28u8, 0x10u8, 0x28u8, 0x44u8, 0x4Cu8, 0x90u8, 0x90u8, 0x90u8, 0x7Cu8,
+  0x44u8, 0x64u8, 0x54u8, 0x4Cu8, 0x44u8, 0x00u8, 0x08u8, 0x36u8, 0x41u8, 0x00u8,
+  0x00u8, 0x00u8, 0x77u8, 0x00u8, 0x00u8, 0x00u8, 0x41u8, 0x36u8, 0x08u8, 0x00u8,
+  0x02u8, 0x01u8, 0x02u8, 0x04u8, 0x02u8,
+]
+
+/// 一个字形在 [`FONT_5X7`] 里的起始下标 = `(ch - 0x20) * 5`。
+pub fn glyph_base(ch: u8) -> u16 {
+  ((ch - 0x20u8) as u16) * 5u16
+}
+
+/// 取一个字符的 5×7 字形（打包成 u64，低 5 字节 = 5 列；bit0 = 最上一行）。
+///
+/// 字形字节来自 [`FONT_5X7`]（点阵字库原文），本函数只负责**打包**：
+/// 这样 `putc` 与既有断言（`glyph(0x41) == 0x7C1211127C`、`column(...)`）
+/// 一个字都不用改，字库却从 95 条分支变成了一张表。
+/// 可打印 ASCII 0x20..0x7E 之外一律返回 0（不猜、不自造字形）。
+pub fn glyph(ch: u8) -> u64 {
+  if ch < 0x20u8 or ch > 0x7Eu8 {
+    0u64
+  } else {
+    let base: u16 = glyph_base(ch)
+    let g: u64 = 0u64
+    let i: u8 = 0u8
+    while i < 5u8 {
+      g = g or ((FONT_5X7[(base + (i as u16))] as u64) << (i * 8u8))
+      i = i + 1u8
+    }
+    g
+  }
+}
+
+/// 发一条命令：`S <addr>+W <0x00> <cmd> P`（控制字节 0x00 = 命令流）
+pub fn cmd(dev: I2c.Master, addr: u8, c: u8) -> u8 {
+  if valid_addr(addr) {
+    let buf: u8[2] = [CTRL_CMD, c]
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 发一条带 1 个参数的命令：`S <addr>+W <0x00> <cmd> <arg> P`
+pub fn cmd_arg(dev: I2c.Master, addr: u8, c: u8, a: u8) -> u8 {
+  if valid_addr(addr) {
+    let buf: Three = [CTRL_CMD, c, a]
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 发一条带 2 个参数的命令（列/页窗口）：`S <addr>+W <0x00> <cmd> <a> <b> P`
+pub fn cmd_arg2(dev: I2c.Master, addr: u8, c: u8, a: u8, b: u8) -> u8 {
+  if valid_addr(addr) {
+    let buf: Four = [CTRL_CMD, c, a, b]
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 初始化序列（128×64 模块；每一步都是 Table 9-1 里的命令）：
+/// 关显示 → 时钟 0x80 → 复用率 0x3F → 偏移 0x00 → 起始行 0 → 电荷泵开 →
+/// 水平寻址 → 段重映射 A1 → COM 反向扫描 C8 → COM 引脚 0x12 → 对比度 0xCF →
+/// 预充电 0xF1 → VCOMH 0x40 → 按显存显示 → 正显 → 开显示
+///
+/// 除了「A1 + C8」（面板常见的上下翻转，1.3 寸 128×64 模块的标准接法）之外，
+/// 所有参数值都取手册的复位值或手册表格里的推荐值；0x80/0xCF/0xF1/0x40 是**复位值**
+/// 与本仓库示例板常用值的交集，换面板只影响观感、不影响协议。
+pub fn init(dev: I2c.Master, addr: u8) -> u8 {
+  let e: u8 = cmd(dev, addr, CMD_DISPLAY_OFF)
+  if e == OK { e = cmd_arg(dev, addr, CMD_CLOCK_DIV, 0x80u8) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_MUX, 0x3Fu8) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_OFFSET, 0x00u8) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_START_LINE) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_CHARGE_PUMP, CHARGE_PUMP_ON) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_ADDR_MODE, ADDR_MODE_HORIZONTAL) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_SEG_REMAP) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_COM_SCAN_DEC) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_COM_PINS, 0x12u8) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_CONTRAST, 0xCFu8) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_PRECHARGE, 0xF1u8) } else { }
+  if e == OK { e = cmd_arg(dev, addr, CMD_VCOMH, 0x40u8) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_ENTIRE_RAM) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_NORMAL) } else { }
+  if e == OK { e = cmd(dev, addr, CMD_DISPLAY_ON) } else { }
+  e
+}
+
+/// 返回第一个非 OK 的码（`a` 优先）。**必须定义在使用它的函数之前**（ZL 不支持前向引用）。
+pub fn first_error(a: u8, b: u8) -> u8 {
+  if a == OK { b } else { a }
+}
+
+/// 设整屏窗口（列 0..127、页 0..7）：`21h 00 7F` + `22h 00 07`
+pub fn set_full_window(dev: I2c.Master, addr: u8) -> u8 {
+  let e: u8 = cmd_arg2(dev, addr, CMD_COL_ADDR, 0x00u8, 0x7Fu8)
+  if e == OK { e = cmd_arg2(dev, addr, CMD_PAGE_ADDR, 0x00u8, 0x07u8) } else { }
+  e
+}
+
+/// 写一块 16 字节显存数据：`S <addr>+W <0x40> <16 字节> P`
+pub fn data16(dev: I2c.Master, addr: u8, in bytes: u8[16]) -> u8 {
+  if valid_addr(addr) {
+    let buf: Chunk = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    buf[0] = CTRL_DATA
+    let i: u8 = 0
+    while i < 16u8 {
+      buf[(i + 1u8)] = bytes[i]
+      i = i + 1u8
+    }
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 清屏：先设整屏窗口，再把 1024 个 0 分 **64 块 × 16 字节** 写下去。
+///
+/// `buf` 由本函数自己清零（`inout`），调用方给一块 16 字节的草稿区即可。
+/// 返回第一个出错的码；`transactions` 应该是 2（窗口）+ 64（数据）= 66，
+/// 字节数 = 4 + 4 + 64 × 17 = 1096。
+pub fn clear(dev: I2c.Master, addr: u8, inout buf: u8[16]) -> u8 {
+  let i: u8 = 0
+  while i < 16u8 {
+    buf[i] = 0x00u8
+    i = i + 1u8
+  }
+  let w: u8 = set_full_window(dev, addr)
+  if w == OK {
+    let n: u8 = 0
+    let rc: u8 = 0
+    while n < 64u8 {
+      let c: u8 = data16(dev, addr, buf)
+      if c != OK and rc == OK { rc = c } else { }
+      n = n + 1u8
+    }
+    rc
+  } else {
+    w
+  }
+}
+
+/// 写一个字符（5 列字形 + 1 列空白）：`S <addr>+W <0x40> <5 列> <0x00> P`
+///
+/// 水平寻址模式下写 6 字节就自动前进 6 列（跨页由面板硬件接管，§10.1.3）。
+pub fn putc(dev: I2c.Master, addr: u8, ch: u8) -> u8 {
+  if valid_addr(addr) {
+    let g: u64 = glyph(ch)
+    let buf: CharBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    buf[0] = CTRL_DATA
+    let i: u8 = 0
+    while i < 5u8 {
+      buf[(i + 1u8)] = column(g, i)
+      i = i + 1u8
+    }
+    buf[6] = 0x00u8
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 全部宿主档：`bind bus = FakeI2c(...)` 逐字节对账。字形的期望值来自 glcdfont.c 原字节。
+
+test "命令：控制字节 0x00 + 命令码（AEh = 关显示）" {
+  bind bus = FakeI2c()
+  assert cmd(bus, ADDR_3C, CMD_DISPLAY_OFF) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 2u32
+}
+
+test "带参数命令：D5h 80h（时钟分频/振荡频率）与 8Dh 14h（电荷泵开）" {
+  bind bus = FakeI2c()
+  assert cmd_arg(bus, ADDR_3C, CMD_CLOCK_DIV, 0x80u8) == OK
+  assert cmd_arg(bus, ADDR_3C, CMD_CHARGE_PUMP, CHARGE_PUMP_ON) == OK
+  assert bus.transactions() == 2u32
+  assert bus.bytes() == 6u32
+}
+
+test "窗口命令：21h 00 7F + 22h 00 07（整屏列/页窗口）" {
+  bind bus = FakeI2c()
+  assert set_full_window(bus, ADDR_3C) == OK
+  assert bus.transactions() == 2u32
+  assert bus.bytes() == 8u32
+}
+
+test "初始化：16 条命令，全部控制字节 0x00（逐条对账；最后一条是 AFh 开显示）" {
+  bind bus = FakeI2c()
+  assert init(bus, ADDR_3C) == OK
+  assert bus.transactions() == 16u32
+  // 字节数 = 每条命令的控制字节 + 命令 + 参数：7 条单字节命令 ×2 + 9 条带参命令 ×3 = 41
+  assert bus.bytes() == 41u32
+}
+
+test "写数据块：控制字节 0x40 + 16 字节（逐字节）" {
+  bind bus = FakeI2c()
+  let d: u8[16] = [0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8, 0x10u8]
+  assert data16(bus, ADDR_3C, d) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 17u32
+}
+
+test "写字符 'A'：5 列字形 7C 12 11 12 7C + 1 列空白（字库原字节）" {
+  bind bus = FakeI2c()
+  assert putc(bus, ADDR_3C, 0x41u8) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 7u32
+  assert glyph(0x41u8) == 0x7C1211127Cu64
+  assert column(glyph(0x41u8), 0u8) == 0x7Cu8
+  assert column(glyph(0x41u8), 2u8) == 0x11u8
+  assert column(glyph(0x41u8), 4u8) == 0x7Cu8
+  assert column(glyph(0x41u8), 5u8) == 0x00u8
+}
+
+test "写字符 '0'：3E 51 49 45 3E（字库原字节）" {
+  bind bus = FakeI2c()
+  assert putc(bus, ADDR_3D, 0x30u8) == OK
+  assert column(glyph(0x30u8), 0u8) == 0x3Eu8
+  assert column(glyph(0x30u8), 1u8) == 0x51u8
+  assert column(glyph(0x30u8), 2u8) == 0x49u8
+  assert column(glyph(0x30u8), 3u8) == 0x45u8
+  assert column(glyph(0x30u8), 4u8) == 0x3Eu8
+}
+
+test "字库边界：空格全 0；0x1F 与 0x7F 不在字库里 ⇒ 0（不猜、不自造字形）" {
+  assert glyph(0x20u8) == 0u64
+  assert glyph(0x1Fu8) == 0u64
+  assert glyph(0x7Fu8) == 0u64
+  assert glyph(0xFFu8) == 0u64
+  assert column(0xFFFFFFFFFFFFFFFFu64, 9u8) == 0u8
+}
+
+test "清屏：2 条窗口命令 + 64 块 × 17 字节 = 1088 字节显存写" {
+  bind bus = FakeI2c()
+  let buf: u8[16] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+  assert clear(bus, ADDR_3C, buf) == OK
+  assert bus.transactions() == 66u32
+  // 2 条窗口命令 ×4 字节 + 64 块 × 17 字节 = 8 + 1088 = 1096
+  assert bus.bytes() == 1096u32
+  assert buf[0] == 0x00u8
+  assert buf[15] == 0x00u8
+}
+
+test "器件无应答：具名 NACK（0xE1）；应答脚本取完对写事务不适用（写不读应答流）" {
+  bind bus = FakeI2c()
+  bus.nak(ADDR_3C)
+  assert cmd(bus, ADDR_3C, CMD_DISPLAY_ON) == ERR_NACK
+  assert bus.bytes() == 0u32
+}
+
+test "地址拼错（0x3E）：ERR_BAD_ADDR，一次事务都不发" {
+  bind bus = FakeI2c()
+  assert cmd(bus, 0x3Eu8, CMD_DISPLAY_ON) == ERR_BAD_ADDR
+  assert putc(bus, 0x3Eu8, 0x41u8) == ERR_BAD_ADDR
+  assert data16(bus, 0x3Eu8, [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == ERR_BAD_ADDR
+  assert bus.transactions() == 0u32
+}
+
+test "页布局：page_of / bit_of（bit0 在最上面）/ with_pixel / is_lit" {
+  assert page_of(0u8) == 0u8
+  assert page_of(7u8) == 0u8
+  assert page_of(8u8) == 1u8
+  assert page_of(63u8) == 7u8
+  assert bit_of(0u8) == 1u8
+  assert bit_of(7u8) == 128u8
+  assert bit_of(8u8) == 1u8
+  assert with_pixel(0u8, 3u8, true) == 0x08u8
+  assert with_pixel(0x08u8, 3u8, false) == 0x00u8
+  assert with_pixel(0xFFu8, 0u8, true) == 0xFFu8
+  assert is_lit(0x08u8, 3u8) == true
+  assert is_lit(0x08u8, 4u8) == false
+}

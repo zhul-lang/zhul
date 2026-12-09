@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是"这个包是什么"，那里是"这颗芯片是什么"。
+[package]
+name        = "espressif/esp32c3"
+version     = "0.1.0"
+kind        = "chip"
+description = "ESP32-C3（RISC-V RV32IMC，160 MHz，400K 片上 SRAM，裸片无内置 Flash）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "riscv", "rv32imc", "chip"]
+target      = "zhul/rv32imc"

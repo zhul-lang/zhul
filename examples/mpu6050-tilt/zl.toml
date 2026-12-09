@@ -1,0 +1,11 @@
+[package]
+name        = "mpu6050-tilt"
+version     = "0.1.0"
+kind        = "app"
+description = "invensense/mpu6050 最小示例：校验 WHO_AM_I 后块读 14 字节，换算加速度毫 g"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"invensense/mpu6050" = { path = "../../packages/driver/invensense/mpu6050" }

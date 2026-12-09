@@ -1,0 +1,310 @@
+芯片：STM32H743V（CPU cortex-m7，优先级位宽 4）
+来源：packages/chip/st/stm32h743vit6/vendor/stm32h743v.svd
+许可证：ST SLA0044
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 型号级事实与出处（生成物里没有的数字一律来自这里；拿不到的**点名缺出处**）
+
+### 1 内存与最高主频（`flash_origin` / `flash_len` / `ram_origin` / `ram_len` / `max_sysclk_hz`）
+
+* 来源：Keil CMSIS-Pack「Keil.STM32H7xx_DFP」（厂商随包发布的器件库，ST 编写）
+  * URL：<https://www.keil.com/pack/Keil.STM32H7xx_DFP.pdsc>
+  * ref：<device Dname="STM32H743VITx"><memory name="FLASH_Bank1" start="0x08000000" size="0x200000"/>
+    与 <subFamily DsubFamily="STM32H743"><processor Dclock="480000000"/>
+  * SHA-256：c11ccd9f7f28bd9a90b9e48007d9cb5a4b8d15a30498203e5f85c28288f1e24b
+  * 取值：flash `0x08000000`/`2097152` 字节、ram（RAM_D1）`0x24000000`/`524288` 字节、`max_sysclk_hz` `480000000`
+* 交叉核对：ST 官方 open pin data 的**同一封装变体**文件
+  * URL：<https://raw.githubusercontent.com/STMicroelectronics/STM32_open_pin_data/master/mcu/STM32H743VITx.xml>
+  * ref：`<Mcu Package="LQFP100" RefName="STM32H743VITx"/>`、`<Frequency>480</Frequency>`、`<Flash>2048</Flash>`、`<Ram>864</Ram>`、`<IONb>82</IONb>`（与上表引脚数一致）
+  * SHA-256：3b84cd7e2366258d17e2b53775b684609342c3052a73f6f5cd1fa74d8ca05357（入库副本 `vendor/pinout.xml`）
+  * 两个来源对同一型号一致（内存与最高主频各自独立给出同一个数）
+
+### 2 引脚能力表（`[pin.*]`，本包 82 个 I/O 引脚）
+
+* 来源：同上 open pin data 文件（`<Pin Name="PA0" Position="…" Type="I/O">`）
+* 规则（机械映射，可复算）：
+  1. 引脚名以 `P<端口><位号>` 开头者进表（`PA0-WKUP` → `[pin.pa0]`）；`VBAT`/`NRST`/`BOOT0`/`VSS`/`VDD` 等非 I/O 不进表。
+  2. `caps` 由该引脚的 `<Signal IOModes="…">` 决定：含 `Output` → `Gpio.Output`；`Input` → `Gpio.Input`；`EXTI` → `Gpio.Exti`。
+  3. 备用功能信号名 → 能力：`ADC*_IN*` → `Adc`；`*_CH*` → `Pwm` + `Timer.Capture`；`USART*/UART*/LPUART*_(TX|RX)` → `Uart`；`SPI*_(SCK|MISO|MOSI|NSS)` → `Spi.Master`；`I2C*_(SCL|SDA)` → `I2c.Master`。
+  4. 本封装共 82 个 I/O（厂商文件 `IONb=82`，两者一致）。
+
+### 3 寄存器与中断表
+
+* 生成物，来源 `vendor/stm32h743v.svd`（SHA-256 bd59d941bda6b42a36d73f01b6225b1b83bdf8c749a604b747cb9b51c1319c55，许可证 ST SLA0044）
+  * 上游：tinygo-org/stm32-svd（ST 官方 SVD 的镜像；许可证文本见该仓库 `ST_SLA.pdf`）
+  * URL：<https://raw.githubusercontent.com/tinygo-org/stm32-svd/main/svd/stm32h743v.svd>
+
+## 未核实 / 未提供（点名，不静默）
+
+* `cpu_hz`：**不是芯片事实**，SVD 与厂商 pack 都不给「运行频率」。本包按该型号最高主频
+  写 `cpu_hz = max_sysclk_hz`（与 `st/stm32f103c8t6` 先例一致）；实际跑多少由板级包的
+  `[clock]` 决定。
+* `[pin.*]` 的 caps 只映射到 `Gpio.*` / `Adc` / `Pwm` / `Timer.Capture` / `Uart` /
+  `Spi.Master` / `I2c.Master`；厂商 pin data 里的 CAN / I2S / USB / SDIO / QUADSPI 等
+  备用功能**没有对应的 ZL 外设种类**，因此不写（不代表引脚没有该功能）。
+* 引脚表按**封装变体**取（见上）；同一颗芯片的其它封装引脚集不同，不要跨封装抄。
+* **已提供**：`drivers.h` / `registers.c` 的 **GPIO 输出/输入**实现（`zl_gpio_init_pin` /
+  `zl_gpio_write_pin` / `zl_gpio_init_input_pin` / `zl_gpio_read_pin`）。驱动里**一个地址、
+  一个位号都不手抄**：端口寄存器与时钟使能位全部来自生成的 `registers.h`（出自厂商 SVD）。
+* **未提供（用到就是链接期缺符号，不静默假成功）**：`Adc` / `Pwm` / `Timer.Capture` / `Uart` /
+  `Spi` / `I2c` 的驱动实现、`[boot.uart]`（系统存储器串口引导条件）、以及本芯片包的
+  `ZL_CHIP_OWNS_*` 接管（本包**故意不接管**节拍/临界区/复位，用运行时的 Arm 默认实现）。
+* **硅上未验证**：全部数字来自厂商电子数据（SVD / pack / pin data），驱动代码未上板核对。
+
+## GPIO 上下拉（2026-10-30）
+
+* 实现位置：`registers.c` 第 102 行注释 + `zl_gpio_init_input_pin()`（第 108–109 行）：
+  先把 MODER 该脚 2 位置 `00`（输入），再按 `pull` 写 `GPIOx_PUPDR` 该脚 2 位 ——
+  `(pull == ZL_PULL_UP) ? 1u : (pull == ZL_PULL_DOWN) ? 2u : 0u`，
+  即 **00=浮空 / 01=上拉 / 10=下拉**。
+* 出处：本包 `vendor/stm32h743v.svd`（SHA-256
+  `bd59d941bda6b42a36d73f01b6225b1b83bdf8c749a604b747cb9b51c1319c55`，许可证 ST SLA0044）的 GPIOA 块 ——
+  `PUPDR` 寄存器 `addressOffset 0xC`（svd:10944）；`PUPDR%s` 字段
+  `dim=16` / `bitOffset=0` / `bitWidth=2`（svd:10950、svd:10955–10956）；
+  `enumeratedValues` 名称 `Pull`：`Floating=0` / `PullUp=1` / `PullDown=2`
+  （svd:10958–10974）。
+  生成物 `registers.h` 里每个端口结构体都有 `PUPDR` 字段（如 registers.h:323），
+  其偏移 0xC 与 SVD 的 `addressOffset` 一致；SVD 里带枚举的 PUPDR 定义只此一份，
+  其余端口由 `GPIOA.PUPDR%s` 或整外设派生，布局相同。
+* ⇒ `chip.toml` 能力表同步：本包 82 个 I/O 引脚全部有 `Gpio.Input`，
+  本轮给这 82 只脚**同时**补 `Gpio.InputPullUp` 与 `Gpio.InputPullDown`
+  （同一组 2 位字段，能力表不许只标一半）。
+  这一条是上文 §2 规则 2 的补充：`Gpio.Input*` 由 pin data 的 `IOModes` 机械映射，
+  而上下拉档由 `GPIOx_PUPDR` 的每脚 2 位字段支撑。
+* **真板未验证 ✗**：下拉电阻的实际阻值/电平、以及弱上下拉在真实板上的表现没有硅上测量，
+  本项只到构建/代码生成级。
+
+## ADC 事实（2026-11-02）
+
+- 本节每个数都来自包内 `vendor/stm32h743v.svd`（SHA-256 见本文件 §3）；`chip.toml` 的 `[adc]` 段逐键对应。
+  **本包没有 ADC 驱动**（`registers.c` 只有 GPIO）⇒ `[adc]` 只写硬件事实，**不写**
+  `resolution_driver` / `continuous_driver`；cgen 必须对相关配置点名 `E8002`。
+- `resolution_bits = 16`：`ADC_CFGR.RES`（svd:25254，3 位）枚举 `SixteenBit=0 / FourteenBit=1 /
+  TwelveBit=2(legacy) / TenBit=3 / FourteenBitV=5 / TwelveBitV=6 / EightBit=7` ⇒ **硬件最高 16 位、
+  复位默认 16 位**（12/14 位还有 legacy 变体）。
+- `resolution_programmable = true`：同上字段可写多档。
+- `raw_align`：**未写** —— 本包 SVD 的 ADC 寄存器里**没有 ALIGN 字段**（H7 的 ADC 数据对齐由
+  DR 的读取方式决定，SVD 没给可引字段）⇒ 按"没有出处不写"跳过。
+- `continuous = true`：`ADC_CFGR.CONT`（svd:25069）枚举 `Single=0 / Continuous=1`。
+- **驱动缺口（本轮不实现，如实登记）**：软件触发可用 `ADC_CR.ADSTART`（svd:24748，字段原文
+  「Start conversion」）；但上电/校准时序（`ADC_CR.ADVREGEN` svd:24613、`ADC_CR.ADCAL` svd:24544、
+  `ADC_ISR.ADRDY` svd:24311）与 **ADCCLK 上限/异步时钟源**（`ADC_Common.CCR.PRESC` 有 /1../256
+  枚举、`RCC.D3CCIPR.ADCSEL` 有源码选择，但手册上限页号未入库）都没有包内可引依据 ⇒ 本轮**不写驱动**。
+- **真板未验证 ✗**：以上只是 SVD 的寄存器字段事实，没有任何硅上测量。
+
+## ADC 驱动（2026-11-03，task-57）
+
+- **接口**：`crates/zl-rt/runtime/zl_rt.h` 的 `_ex` 契约——`zl_adc_init_pin_ex(port, bit, resolution_bits, continuous)` +
+  `zl_adc_read_pin_ex(port, bit, resolution_bits)`；老接口 `zl_adc_init_pin`/`zl_adc_read_pin` = 满分辨率(16 位)+单次的包装。
+  语义：N==0/满分辨率 ⇒ 满分辨率；N<16 ⇒ 原始码右移 (16-N)（不缩放）；N>16 或不在 RES 枚举档位 ⇒ `zl_panic`；
+  `continuous != 0` ⇒ 写 CONT 并启动第一轮，read 只等 EOC、读 DR（最新一次）。
+- **SVD 出处（本包 `vendor/stm32h743v.svd`）**：
+  - 分辨率：CFGR.RES svd:25254（3 位：SixteenBit=0/FourteenBit=1/TwelveBit=2/TenBit=3/EightBit=4）；对齐：**SVD 无 ALIGN 字段**（按 DR.RDATA 右对齐读，登记为驱动假设）；连续：CFGR.CONT svd:25069；启动：CR.ADSTART svd:24748；使能：CR.ADEN svd:24823；
+    序列/通道：SQR1.L svd:25636-25638、SQR1.SQ1 svd:25624-25626；数据：DR.RDATA[15:0] svd:25723；状态：ISR.EOC svd:24249；
+    时钟使能：RCC.AHB1ENR.ADC12EN svd:31530。
+  - 其它：ISR.ADRDY svd:24311、CR.ADVREGEN svd:24613、CR.DEEPPWD svd:24594、ADC12_Common.CCR.CKMODE svd:26708（ADC12_Common derivedFrom ADC3_Common；SyncDiv1=1）。
+  - GPIO 模拟模式：MODER=11，出处 GPIO.MODER% svd:10832-10856（Analog=3）。
+- **通道映射**（`vendor/pinout.xml` 的 `ADC1_INx` 信号，逐脚）：PA0=IN16、PA1=IN17、PA2=IN14、PA3=IN15、PA4=IN18、PA5=IN19、PA6=IN3、PA7=IN7、PB0=IN9、PB1=IN5、PC0=IN10、PC1=IN11、PC4=IN4、PC5=IN8。
+- **实现/未做（如实登记）**：
+  - 已实现：单通道单次/连续、RES 档位映射、N<16 右移、越界/非法档位/无通道点名、GPIO 模拟模式、ADC 时钟使能、
+    ADC 电压调节器使能（G4/H7 的 ADVREGEN；G0 同）、G4/H7 退出 DEEPPWD、G4/H7 用 ADC12_Common.CCR.CKMODE=SyncDiv1（同步 AHB，不改异步时钟源）。
+    注：**task-73 起** H7 的同步时钟改为 `CKMODE=11（adc_hclk/4）`、并做了校准（含 LDORDY 等待）与 SMPR 最大档（见下「ADC 精度（task-73）」）。
+  - **task-57 时的未做项（仓库内没有参考手册 PDF）已在 task-73 补齐**：校准（ADCAL，含 LDORDY 等待）、
+    采样时间（SMPR 最大档）、同步时钟（CKMODE=/4）都已实现，手册入库与页号见本文件
+    「## ADC 精度（task-73，2026-11-06）」；仍未做的是 BOOST/线性度校准/ADCCLK 上限/异步时钟（datasheet 或板级时钟事实）。
+  - H7 的 `CFGR` **没有 ALIGN 字段**（SVD 可证）⇒ 驱动按 `DR.RDATA[15:0]` 右对齐读，登记为驱动假设。
+  - 通道映射：ADC1/ADC2/ADC3 三实例都已实现（task-61，见本文件「## ADC2/ADC3 实例（2026-11-03，task-61）」）。
+- **`[pin.*]` 能力表同步（2026-11-03，task-57）**：把 `vendor/pinout.xml` 里带 `ADC1_INx` 信号的 14 个脚
+  （PA0..PA7、PB0/PB1、PC0/PC1/PC4/PC5）的 caps 补上 `Adc`（本任务前 H743 的 pin caps **没有** `Adc`：
+  驱动存在但语言层绑不上）。通道映射见上一节的通道表，出处在 pinout.xml 的 `ADC1_INx` 信号。
+- **`[adc]` 事实同步**：`resolution_driver = true`、`continuous_driver = true`（硬件事实 resolution_bits/continuous 见上一节）。
+- **本轮证据** = `crates/zl/tests/hal_stm32h743vit6.rs` 的宿主夹具（真编 `registers.c`，假寄存器数组 + EOC/ADRDY 模型）逐寄存器断言 +
+  C 后端 e2e（`crates/zl/tests/adc_stm32_drivers.rs`）+ `chip_packages` 真产物构建。
+
+## ADC2/ADC3 实例（2026-11-03，task-61）
+
+- **接口不变**：`_ex` 只有引脚参数；实例由 `vendor/pinout.xml` 的 `ADCx_INy` 信号按引脚自动选
+  （同脚多实例取序号小 ⇒ ADC1 优先）。语言层/cgen 不改；`registers.c` 保留
+  `zl_adc_init_inst/zl_adc_read_inst` 供夹具覆盖 ADC2/3。
+- **SVD 出处**：ADC1 `@svd:26295` base 0x40022000、ADC2 `@svd:26304` base 0x40022100、
+  ADC3 `@svd:24034` base 0x58026000（ADC1/2 `derivedFrom="ADC3"`）。时钟：
+  `RCC.AHB1ENR.ADC12EN @svd:31530(bit5)`（ADC1/2）、`RCC.AHB4ENR.ADC3EN @svd:31982(bit24)`（ADC3）。
+  公共寄存器 `ADC12_Common @svd:26899`（0x40022300）、`ADC3_Common @svd:26308`（0x58026300），
+  `CKMODE @svd:26708`（定义在 ADC3_Common，ADC12_Common derivedFrom 它；SyncDiv1=1）。
+- **只接 ADC3 的脚**：PC2=IN0、PC3=IN1（`vendor/pinout.xml` 的 `ADC3_IN0/IN1`）——
+  task-57 时这两个脚**连 `Adc` 能力都没有**；本任务补上 caps（见 chip.toml）并自动走 ADC3。
+  PC0/PC1 同时属 ADC1/2/3 ⇒ 优先 ADC1；ADC2 的脚全部与 ADC1 重叠（优先 ADC1）。
+- **真板未验证 ✗**；校准/SMPR/ADCCLK 仍无手册出处（未做）。
+
+## ADC 精度（task-68，2026-11-03）
+
+- **手册获取结果**：本机 ST 站点反爬（HTTP 567），**RM0433 PDF 未取到**。只从公开仓库
+  （https://github.com/AliAkdenizz/stm32-doc-assistant 的 `data/extracted/rm0433/{outline,sections}.json`）拿到
+  **目录/页码清单**：ADC 章节 25 从 p.912 起、ADC clocks §25.4.3 从 p.917 起（这是从该 JSON 的章节→页码映射读到的；
+  正文文本未取到）。**没有正文/位定义/序列描述页号** ⇒ **不实现**校准/SMPR/ADCCLK（不编造）。
+- 现状保持：SVD 可证的 `CKMODE=SyncDiv1`；SMPR 保持复位值；无校准。等 RM0433 正文入库后补。**真板未验证 ✗**。
+
+## ADC 精度（task-73，2026-11-06）：**RM0433 页号级证据 + 手册入库 + 校准/采样/时钟真实现**
+
+- **来源/版本（本轮新取到，已入库摘录）**：`RM0433`，**Rev 9（October 2026）**，3329 页，
+  SHA256 `672a9433d6602da224e5215f571beed2be0e683cb025526f4afe9db61c26b6a0`。
+  整本 66,378,901 B 未入库；**ADC 章节摘录入库**：
+  `vendor/RM0433-ADC-ch25-p915-p1046.pdf`（132 页，SHA256
+  `adf29d533d86957d461b019982232670725dca21470813c5cd964681b481f19d`）。
+  URL：ST 原链被 567 反爬；用公开 GitHub 镜像
+  `https://raw.githubusercontent.com/toonst/terramod/main/reference/RM0433.pdf`。
+- **页号级事实**（页码指 RM0433 印刷页 = 摘录页）：
+  - ADC 章 **§25，p.915–1046**（p.1047 起是 DAC 章）。
+  - **ADC 时钟** §25.4.3 **p.920–922**：`CKMODE[1:0]`（ADCx_CCR）+ `PRESC[3:0]`；
+    同步模式 = sys/adc_hclk 经 /1、/2、/4；**`PRESC` 只在 CKMODE=00（异步）生效**；
+    §25.7 的 `ADC_CCR` 寄存器描述 **p.1038–1039**：`PRESC[3:0]` bits 21:18、
+    **`CKMODE[1:0]` bits 17:16**（Rev Y：`00=异步、01=adc_hclk/1`（**要求 AHB 预分频=1
+    且 50% 占空**）、`10=/2`、`11=/4`；Rev V：01/10/11 = adc_sclk/1,/2,/4）。
+  - **DEEPPWD/ADVREGEN** §25.4.6 **p.926**：先 `DEEPPWD=0` 再 `ADVREGEN=1`，等
+    `TADCVREG_STUP`（数值在 datasheet）；可用 **`LDORDY`（ADC_ISR bit12）** 判断 LDO 就绪
+    （`ADC_ISR` p.998 bit12："the ADC can be enabled or calibrated"）。
+  - **校准** §25.4.8 **p.927–931**：`ADCAL`（ADC_CR bit31，p.1008）置 1 启动，
+    **硬件完成时自清**（p.928 原文），**没有 `EOCAL` 完成标志** ⇒ 只能轮询 ADCAL；
+    `ADCALDIF`（bit30，p.1008）选单端/差分；`ADCALLIN`（bit16，p.1009）选线性度校准；
+    线性度校准读回流程 p.931（`CALFACT2`/`LINCALRDYW1..6`）。
+  - **ADEN/ADRDY** §25.4.9 **p.933**。
+  - **采样时间** §25.4.13 **p.936**：`SMP[2:0]` 编码 `000=1.5 / 001=2.5 / 010=8.5 / 011=16.5 /
+    100=32.5 / 101=64.5 / 110=387.5 / 111=810.5` 周期；每通道 3 位，**ch0–9 在 `ADC_SMPR1`
+    p.1019、ch10–19 在 `ADC_SMPR2` p.1020**；`TCONV = 采样 + 7.5`。取 `SMP=111`（最大档）。
+  - `ADC_CFGR`（`RES[2:0]` bits 4:2、`CONT` bit13）**p.1012–1013**。
+- **本包驱动实现（`registers.c`）**：① 校准（DEEPPWD=0 → ADVREGEN=1 → **等 LDORDY** →
+  `ADCALDIF=0` 单端、`ADCALLIN=0` 仅偏移校准 → ADCAL=1 → 等 ADCAL 硬件自清）② 采样时间
+  `SMP=111`（ch<10 写 SMPR1、ch≥10 写 SMPR2）③ 同步时钟从 `/1` 改为 **`/4`**（CKMODE=11；
+  `/1` 有 AHB 预分频=1 且 50% 占空的前提，AHB 分频未知 ⇒ 取最保守的同步档）。
+- **未做**：异步 ADCCLK（`RCC.D3CCIPR.ADCSEL` + `ADC_CCR.PRESC` 需要板级时钟树事实；
+  `PRESC` 只在 CKMODE=00 生效，p.1039）、`BOOST[1:0]`（p.1009 只说"按 ADC 时钟设置"，
+  档表在 datasheet）、线性度校准（`ADCALLIN=1` 的 `CALFACT2` 读回流程 p.931）、
+  ADCCLK 上限（datasheet）、多 ADC 同步模式。**真板未验证 ✗**。
+
+## ADC datasheet 电气特性（task-88，2026-11-06）：**DS12110 已取到并入库（含 BOOST 档表）**
+
+- **来源/版本（已入库摘录）**：ST **DS12110**（STM32H742xI/G、STM32H743xI/G 数据手册；PDF 封面
+  **DS12110 Rev 10，March 2023**，357 页，7,342,897 B，
+  SHA256 `9b27d1d993a8bc5b095125c85dd71b61f8d31f4556d0552623841d529b959f21`）。
+  整本未入库；**ADC 电气特性章节摘录入库**（两段硅版本表拼一份）：
+  `vendor/DS12110-ADC-electrical-p168-p171-and-p276-p283.pdf`（12 页，SHA256
+  `94d20f5e3795160219ed20989ddf48444a49a2622c1c099525addeb9699f07fb`）。
+  URL：ST 原链被反爬；用公开 GitHub 镜像（经 gh-proxy）
+  `https://raw.githubusercontent.com/Anatoliy-1978/STM32H7_CORE/main/stm32h743vi.pdf`。
+- **页号级事实**（DS12110 Rev 10 同时给 rev Y / rev V 两张表 —— **BOOST 档表拿到了**）：
+  - **rev Y**：Table 87「ADC characteristics」**p.168**：`fADC` 上限 **BOOST=1 ⇒ 36 MHz /
+    BOOST=0 ⇒ 20 MHz**（2 V ≤ VDDA ≤ 3.3 V）；p.169：**`tADCREG_STUP`（ADC LDO startup）
+    typ 5 / max 10 µs**、**`tSTAB` = 1 个转换周期**、**`tCAL`（偏移+线性度校准）max 165010 个
+    1/fADC 周期**、`tOFF_CAL` max 1280、`tS` 1.5–810.5 周期、`tCONV = tS + 0.5 + N/2`。
+  - **rev V**：**p.276**：`fADC` 上限 **BOOST[1:0]=11 ⇒ 50 / 10 ⇒ 25 / 01 ⇒ 12.5 /
+    00 ⇒ 6.25 MHz**（1.62 V ≤ VDDA ≤ 3.6 V）；**p.277**：`tADCVREG_STUP` typ 5 / max 10 µs、
+    `tSTAB` 1 个转换周期。
+- **实现/约束**：驱动仍 `CKMODE=11（adc_hclk/4）+ SMP=111（810.5 周期）+ 校准（等 LDORDY 后
+  ADCAL 自清轮询）`，**行为/产物不变**。
+  - **为什么 BOOST 保持复位（0）不自动设**：① H7 的 **HCLK 运行值没有事实**（`chip.toml` 的
+    `cpu_hz/max_sysclk_hz=480 MHz` 只是芯片上限；`drivers.h` 无 `ZL_HCLK*`；无 H743 板级
+    `[clock]`）⇒ 算不出 fADC；② **BOOST 档表随硅版本不同**（rev Y 是 1 位 BOOST=0/1，
+    rev V 是 2 位 BOOST[1:0] 四档），芯片包不掌握硅版本。
+  - **为什么 CKMODE 仍是 /4**：同上（无 HCLK 事实）。粗算：HCLK=480 MHz ⇒ /4=120 MHz，
+    远超任一 fADC 档 ⇒ 该组合只在低主频下合法。
+  - **`tADCVREG_STUP` 已用状态位覆盖**：RM0433 p.926 要求等它，DS12110 p.169/p.277 给
+    **max 10 µs**；本驱动等 **LDORDY（ADC_ISR bit12，RM0433 p.998）** 而不是定时等待 ——
+    不依赖时钟、比定时稳（但没有校准这 10 µs 的绝对时间）。
+  - **校准时间**：DS12110 p.169 给 `tCAL` max 165010 个 ADC 周期（rev Y）；本驱动轮询 ADCAL
+    硬件自清（RM0433 p.928），超时用 `ZL_HW_TIMEOUT` 轮询次数，没有换算成 µs。
+- **未做**：按 fADC 自动设 BOOST[1:0] 与 CKMODE（缺 HCLK + 硅版本事实）、异步 ADCCLK
+  （`D3CCIPR.ADCSEL` + `ADC_CCR.PRESC` 需板级时钟树）、线性度校准（`ADCALLIN=1` 的
+  `CALFACT2` 读回，RM0433 p.931）、真板实测。**真板未验证 ✗**。
+
+## ADC 时钟事实与自动分频（task-91，2026-11-06）
+
+- **schema/注入路径（调研结论）**：`[clock]` 是**板级**事实（`BoardClock{hse_hz,sysclk_hz,
+  pll_input_div}`）；`zl_pkg::Chip` 无时钟字段；板级 `[clock]` 经 `zl build` 给**每个编译单元**
+  （含芯片包 `registers.c`）注入 `-DZL_CLOCK_SYSCLK_HZ`（`crates/zl/src/main.rs:3168`）。
+  **不改 schema**：芯片级只补**已有**字段 `[adc] max_clock_hz` + `drivers.h` 关系事实。
+- **本包新增事实**：
+  - `chip.toml [adc] max_clock_hz = 36_000_000`（DS12110 Rev 10）：
+    **rev Y p.168** `fADC` BOOST=1 ⇒ 36 MHz（BOOST=0 ⇒ 20 MHz）；
+    **rev V p.276** BOOST[1:0]=11 ⇒ 50 MHz。取 36 MHz 作为两版硅都满足的档。
+  - `drivers.h`：`ZL_ADC_FADC_MAX_HZ=36000000u`、`ZL_ADC_HCLK_DIV=1u`
+    （adc_hclk = HCLK = SYSCLK/1：RM0433 §7.5.2 **p.395** RCC_D1CFGR.HPRE=0000 复位 /1；
+    H7 若 SYSCLK=480 MHz 需 HPRE=/2 才不超 240 MHz —— 那种板级配置本驱动不猜，会走"无解"编译期点名。
+    **不写板级晶振频率**）。
+- **算法**：有 `-DZL_CLOCK_SYSCLK_HZ` ⇒ `CKMODE=ceil(adc_hclk/36MHz)` 在 `adc_hclk(01)、
+  /2(10)、/4(11)` 里取最小满足档（RM0433 §25.7 p.1039），并设 `ADC_CR.BOOST[1:0]=11`
+  （RM0433 **p.1009** bits 9:8；DS12110 p.168 BOOST=1→36 MHz / p.276 BOOST=11→50 MHz）；
+  无事实 ⇒ `CKMODE=11（/4）`+ BOOST 复位 0（旧值）；连 /4 都超 ⇒ 编译期 `#error E8002`
+  （典型：SYSCLK=480 MHz ⇒ /4=120 MHz 超所有档）。
+- **产物/验证**：旧路径汇编逐字节相同（5 颗验证过）；事实路径由
+  `hal_stm32h743vit6.rs` 的 `adc_driver_with_board_clock_fact_…`
+  （`-DZL_CLOCK_SYSCLK_HZ=64000000u` ⇒ CKMODE=10（/2，32 MHz）+ BOOST=11）断言；
+  无解用例（`-DZL_CLOCK_SYSCLK_HZ=480000000u`）由
+  `adc_clock_fact_with_no_valid_divider_is_rejected_at_compile_time` 断言 `#error E8002`。
+- **未做**：异步 ADCCLK（`D3CCIPR.ADCSEL`+`ADC_CCR.PRESC`，需板级时钟源事实）、HPRE 非 /1 的板级
+  组合（缺事实，留给"无解"点名）、真板实测（**真板未验证 ✗**）。
+
+## µs 延时 `zl_delay_us`（task-106，2026-11-06）：DWT 周期计数器
+
+- **契约**（`crates/zl-rt/runtime/zl_rt.h` 的 `busy_wait_us`，spec/stdlib.md §1）：`zl_delay_us(n)`
+  忙等**至少** n 微秒；`n = 0` 立即返回；不推进调度时基、不依赖中断、不改 SysTick 中断配置。
+  cgen 在程序真的用 `busy_wait_us` 时把语言层调用转发到本函数（判据 = drivers.h 有此声明；
+  见 `crates/zl-cgen/src/lib.rs` 的 `emit_busy_wait_glue`：只转发、不做算术）。
+- **实现**：Cortex-M7 的 **DWT 周期计数器**：`DEMCR.TRCENA=1`、`DWT_CTRL.CYCCNTENA=1`
+  （RMW，不动其它位），懒初始化并**验证计数器真的在走**（读两次不同，否则 `zl_panic` 点名）；
+  延时 = 等 `us × (ZL_DELAY_CPU_HZ/1e6)` 个 CYCCNT 周期，每块 ≤1000µs（u32 不溢出、回绕安全）。
+- **主频依赖（重要）**：`ZL_DELAY_CPU_HZ` 优先取板级 `[clock]` 注入的 `ZL_CLOCK_SYSCLK_HZ`
+  （每个编译单元都有）；**没有板级事实时取复位后的 HSI 频率 64 MHz**（@HSIEV@）
+  —— 无 `[clock]` 时运行时不配时钟、CPU 就是 HSI，所以无事实时也**准确**；若实际时钟更高
+  （只可能来自板级 `[clock]`，那时宏已被注入）延时只会偏长，方向安全。**不存在"没事实就不延时"**。
+- **页号（实抽）**：SysTick **RM0433 p.752-753**；复位后 HSI 64 MHz **RM0433 p.385/p.337**；DWT 寄存器地址 **RM0433 p.3202-3203**（0xE0001000/0xE0001004）与 M7_DWT_CTRL 的 CYCCNTENA **p.3215**；SysTick 寄存器地址/位定义可对照 **PM0214 p.246**（ARMv7-M 通用布局）。
+- **寄存器地址证据等级**：DWT 的寄存器地址 `0xE0001000`（DWT_CTRL）/`0xE0001004`（DWT_CYCCNT）/
+  `0xE000EDFC`（DEMCR，TRCENA=bit24）来自 **ARMv7-M 架构参考手册的 DWT 章 + CMSIS 符号名**，
+  与既有 F103 包**同一出处**（本仓库未入库该文档 ⇒ 与 F103 同源，不另编页号）；
+  SysTick 三个寄存器地址/位定义见 **PM0214 Rev 10 p.246**。
+- **夹具/产物**：`hal_stm32*.rs` 的夹具用 `#ifndef` 测试缝把 DWT 三个宏换成假计数器；
+  `crates/zl/tests/busy_wait_stm32.rs` 真构建（`zhul/cortex-m7`）断言生成的 C 里有
+  `void zl_busy_wait_us(u32 us) { zl_delay_us(us); }` 且 ELF 链接成功。
+- **未做**：真板实测延时精度（**真板未验证 ✗**）；`us_now()`（`zl_chip_us_now`）尚未在本包实现
+  （用 `us_now` 的程序仍会在 cgen 编译期点名）；低功耗模式下的 DWT 行为未验证。
+
+## 微秒时基 `zl_chip_us_now`（task-110，2026-11-06）：DWT CYCCNT 累计
+
+- **契约**：`crates/zl-rt/runtime/zl_rt.h` 的 `us_now()`/`us_since()`：返回**单调递增的 32 位
+  微秒计数**（无符号回绕，差值一律用 `(u32)(now - t)`）；**不推进**调度时基。cgen 在程序真的用
+  `us_now()`/`us_since()`/`Timer.Capture` 时生成 `u32 zl_us_now(void) { return zl_chip_us_now(); }`
+  （判据 = drivers.h 声明 `zl_chip_us_now`；缺了是编译期 `#error` 点名）。
+- **实现**：与 `zl_delay_us` **同一个 DWT CYCCNT** 与同一份懒初始化（`zl_delay_init()`，含
+  "计数器真的在走"的验证）。每次调用把 `(u32)(CYCCNT - 上次)` 累加进 64 位总周期
+  （差值按 u32 回绕安全），再除以 `ZL_DELAY_CPU_HZ/1e6` ⇒ µs 计数每 **2^32 µs ≈ 4294.97 秒**
+  回绕一次（不是 CYCCNT 在 72MHz 的 59.6 秒 —— 那个只影响单次采样差值）。
+- **主频依赖**：与 `zl_delay_us` 相同 —— `ZL_DELAY_CPU_HZ` 优先板级 `[clock]` 的
+  `ZL_CLOCK_SYSCLK_HZ`，无事实时取复位 HSI（页号见本文件 `zl_delay_us` 段）。
+- **页号**：DWT 计数器/CYCCNTENA 与 HSI 复位频率的页号见本文件「µs 延时 `zl_delay_us`」段的
+  逐条引用（RM0368 p.92/p.46/p.813-814；RM0440 p.436-437/p.104/p.2103-2104；
+  RM0433 p.752-753/p.3202-3203/p.3215/p.385；PM0214 Rev 10 p.246）。
+- **夹具/产物**：`hal_stm32*.rs` 夹具用假 DWT 计数器断言"1000µs 周期数→1000µs"、`us_since`
+  差值、CYCCNT 回绕安全；`crates/zl/tests/us_now_stm32.rs` 真构建并断言生成的 C 有 glue、
+  ELF 里有 `zl_chip_us_now` 符号。**真板未验证 ✗**。
+- **未做**：真板精度/回绕实测；`us_now` 在低功耗（DWT 停走）下的行为。
+
+## 双 ADC 常规同步（task-168）：ADC1 master + ADC2 slave、单次、软件触发
+
+- **做什么**：`uint32_t zl_adc_read_dual(port_a, bit_a, port_b, bit_b, resolution_bits)` ——
+  一次读出两路：返回 `(slave << 16) | master`（按请求分辨率右移），**只做** ADC1/ADC2 的
+  regular simultaneous + 单次 + 软件触发。
+- **事实（RM0433 Rev 9 第 25 章 ADC，仓库内 vendor PDF 实抽）**：
+  · ADC1 与 ADC2 可一起做 dual mode（**ADC1 是 master**）；`DUAL[4:0]` 在公共寄存器
+    `ADCx_CCR`（`ADC12_Common`，offset **0x08** = 0x40022308，§25.7.2 **p.1038**；寄存器映射
+    **p.1046** 有 `0x08 ADCx_CCR`、`0x0C ADCx_CDR`）。
+  · `DUAL[4:0]` = **0b00110** = Regular simultaneous mode only（**p.1040**）。
+  · 触发只配 master（slave 的 EXTEN/JEXTEN 无效，**p.979**）；`EXTEN[1:0]=00` = 硬件触发关、
+    软件启动（CFGR bits 11:10，**p.1015**；EXTSEL bits 9:5，p.1016）。
+  · regular simultaneous：写 master 的 **ADSTART 自动同置 slave 的 ADSTART**（**p.979**）；
+    数据从 `ADCx_CDR`（offset **0x0C**，**p.1042**）读：`RDATA_SLV[31:16]`/`RDATA_MST[15:0]`。
+  · 标志：`ADCx_ISR` 的 EOC=bit2 / EOS=bit3 / OVR=bit4，写 1 清（**p.999-1000**）。
+- **实现**：先按单通道路径分别初始化/校准 ADC1/ADC2（校准时 DUAL 必须为 0，p.1040 注）→
+  清两个 ADSTART → CFGR.EXTEN=00/EXTSEL=0 → `ADCx_CCR.DUAL=0b00110` → 只写 master ADSTART →
+  等两个 EOC → 读一次 `ADCx_CDR` → 清 EOC/EOS/OVR、恢复 independent。
+- **未做 ✗**：triple（ADC1+2+3）/ADC3 参与、injected/alternate/interleaved、DMA、AUTDLY、
+  过采样；板级 `-DZL_ADC_SIMULTANEOUS`（多个独立 ADC 各自连续采样）仍 E8002 点名。
+- **真板未验证 ✗**：只做构建级/契约级验证（寄存器序列按 RM 推演，未上板）。

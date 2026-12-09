@@ -1,0 +1,83 @@
+# zhul（Zhul）平台 —— Rust 单栈：编译器 + 工具链 + LSP + 仿真 + 硬件产出
+# 设计依据：docs/。依赖方向严格单向，见 docs/02-总体架构与工程结构.md。
+[workspace]
+resolver = "3"
+members = [
+    "crates/zl-swd",
+"crates/zl-text",
+"crates/zl-json",
+"crates/zl-syntax",
+"crates/zl-spec",
+"crates/zl-diag",
+"crates/zl-hir",
+"crates/zl-mir",
+"crates/zl-arm",
+"crates/zl-avr-sim",
+"crates/zl-cgen",
+"crates/zl-cgen-8051",
+"crates/zl-cgen-avr",
+"crates/zl-cgen-xtensa",
+"crates/zl-rt",
+"crates/zl-link",
+"crates/zl-esp-image",
+"crates/zl-rp-boot",
+"crates/zl-pkg",
+"crates/zl-probe-core",
+"crates/zl-uf2",
+"crates/zl-esp-rom",
+"crates/zl-wch-isp",
+"crates/zl-stc-isp",
+"crates/zl-stc-usb",
+"crates/zl-probe",
+"crates/zl-svd",
+"crates/zl-sim",
+"crates/zl-hw",
+"crates/zl-lsp",
+"crates/zl",
+]
+
+[workspace.package]
+version      = "0.3.0"
+edition      = "2024"
+license      = "MIT OR Apache-2.0"
+repository   = "https://example.invalid/zhul"
+rust-version = "1.85"
+publish      = false
+
+[workspace.dependencies]
+zl-text = { path = "crates/zl-text" }
+zl-json = { path = "crates/zl-json" }
+zl-syntax = { path = "crates/zl-syntax" }
+zl-diag = { path = "crates/zl-diag" }
+zl-spec = { path = "crates/zl-spec" }
+zl-hir = { path = "crates/zl-hir" }
+zl-mir = { path = "crates/zl-mir" }
+zl-arm = { path = "crates/zl-arm" }
+zl-cgen = { path = "crates/zl-cgen" }
+zl-cgen-8051 = { path = "crates/zl-cgen-8051" }
+zl-cgen-avr = { path = "crates/zl-cgen-avr" }
+zl-cgen-xtensa = { path = "crates/zl-cgen-xtensa" }
+zl-rt = { path = "crates/zl-rt" }
+zl-link = { path = "crates/zl-link" }
+zl-esp-image = { path = "crates/zl-esp-image" }
+zl-rp-boot = { path = "crates/zl-rp-boot" }
+zl-pkg = { path = "crates/zl-pkg" }
+zl-probe-core = { path = "crates/zl-probe-core" }
+zl-uf2 = { path = "crates/zl-uf2" }
+zl-esp-rom = { path = "crates/zl-esp-rom" }
+zl-wch-isp = { path = "crates/zl-wch-isp" }
+zl-stc-isp = { path = "crates/zl-stc-isp" }
+zl-stc-usb = { path = "crates/zl-stc-usb" }
+zl-probe = { path = "crates/zl-probe" }
+zl-svd = { path = "crates/zl-svd" }
+zl-sim = { path = "crates/zl-sim" }
+zl-swd = { path = "crates/zl-swd" }
+zl-hw = { path = "crates/zl-hw" }
+zl-lsp = { path = "crates/zl-lsp" }
+
+[workspace.lints.rust]
+missing_docs = "deny"
+unsafe_code  = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

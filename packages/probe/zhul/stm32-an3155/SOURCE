@@ -1,0 +1,31 @@
+# 事实来源
+
+- 协议：ST **AN3155 Rev 22**《USART protocol used in the STM32 bootloader》—— 随包提供
+  `vendor/an3155.md`（官方 PDF 抽取文本，51 页）。每一条命令/应答/校验和都以此为准，
+  实现（`crates/zl-probe-core/src/serial_bootloader.rs`）里**每个函数都标了页码**：
+
+  | 事实 | 页码 |
+  | --- | --- |
+  | 同步帧 `0x7F`（8 位、偶校验、1 停止位），设备回 `0x79` | §1 Figure 1，p.5 |
+  | 每帧 `XOR` 校验和（整体必须为 `0x00`）；命令码 + 反码；`ACK=0x79` / `NACK=0x1F` | §Protection / Communication safety，p.8 |
+  | 波特率 1200…115200（实测上下限） | §2.1 / §2.2，p.6 |
+  | `Get` `00 FF` / `Get Version` `01 FE` / `Get ID` `02 FD` | §3.1 p.9、§3.2 p.12、§3.3 p.14 |
+  | `Read Memory` `11 EE` / `Go` `21 DE` / `Write Memory` `31 CE` | §3.4 p.15、§3.5 p.18、§3.6 p.20 |
+  | 写块 ≤ 256 B；`N+1` 必须是 4 的倍数 | §3.6 p.20 与 Figure 12 脚注 2，p.21 |
+  | `Erase` `43 BC` / `Extended Erase` `44 BB`（**互斥**，设备只认一个） | §3.7 p.23 / §3.8 p.26；Table 2 脚注 4，p.7 |
+
+- 引导条件（哪条 USART、哪两个引脚、帧格式、BOOT 怎么拉、PID）：ST **AN2606 Rev 70** ——
+  随包提供 `vendor/an2606.md`（553 页）。这些是**每型号**事实，写在各芯片包的 `[boot.uart]`：
+
+  | 事实 | 页码 |
+  | --- | --- |
+  | STM32F10xxx 引导走 `USART1`；`PA10`=USART1_RX、`PA9`=USART1_TX；8 位偶校验 1 停止位 | §21.1 Table 45，p.116 |
+  | 激活条件 `Boot0(pin)=1 且 Boot1(pin)=0`（Pattern 1） | Table 2，p.34 |
+  | STM32F10xxx 的引导程序版本 V2.2（⇒ 命令表里是 `Erase 0x43`） | §21.3 Table 46，p.117 |
+  | STM32F10xxx Medium-density 的 PID = `0x410` | Table 226，p.518 |
+
+- **不猜**：拿不到某个型号的引导条件时（芯片包没有 `[boot.uart]` 或字段不全），
+  后端**点名报错**（`E9320` + `missing=boot.uart`），绝不套用别的型号的串口/引脚。
+- **`vendor/` 不随内置物化**：`zl pkg install --builtin` 出来的包里只有
+  `zl.toml` / `probe.toml` / `README.md` / `SOURCE`（这两份大文本运行时用不到，共约 900 KB）；
+  逐帧依据始终在仓库的同名目录 `packages/probe/zhul/stm32-an3155/vendor/`。

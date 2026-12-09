@@ -1,0 +1,21 @@
+# GD32VF103CBT6 真板 P0 二分固件（只有 GPIO 忙等翻转；没有 UART、没有 `every`）。
+#
+# 与 `examples/gd32vf103-hello` 同一套依赖：
+#   · 板级包 `gigadevice/gd32vf103cbt6_core` 只提供 `[clock]`（8 MHz 晶振 → HXTAL 直连
+#     8 MHz）。芯片包声明了 `ZL_CHIP_REQUIRES_BOARD_CLOCK`（SysTimer 计数 = 核心时钟/4），
+#     没有板级 `[clock]` 时 `zl build` 会在构建期报 `E9104`。
+#   · 芯片包要**显式**再声明一次：`main.zl` 里 `import "gigadevice/gd32vf103cbt6" as chip`
+#     来写 `on chip.pa9`。与板级包指向的是**同一颗**芯片包 ⇒ 不触发 E9132。
+[package]
+name        = "examples/gd32vf103-ladder"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6 真板二分灯塔：芯片包里临时插的里程碑脉冲 + 直接寄存器版 USART0（诊断完删除）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gd32vf103", "riscv", "bringup", "gpio", "bisect"]
+
+[dependencies]
+"gigadevice/gd32vf103cbt6_core" = { path = "../../packages/board/gigadevice/gd32vf103cbt6_core" }
+"gigadevice/gd32vf103cbt6" = { path = "../../packages/chip/gigadevice/gd32vf103cbt6" }

@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "author": "Zhul (zl)",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-stm32-bluepill",
+      "id": "mcu",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r1",
+      "top": -62,
+      "left": 120,
+      "rotate": 90,
+      "attrs": {
+        "value": "330"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led2",
+      "top": -108,
+      "left": 104,
+      "attrs": {
+        "color": "green",
+        "label": "PB12"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn1",
+      "top": -62,
+      "left": -100,
+      "attrs": {
+        "color": "blue",
+        "label": "PA0 / BTN"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "mcu:A9",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "mcu:A10",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "mcu:B12",
+      "r1:1",
+      "green",
+      []
+    ],
+    [
+      "r1:2",
+      "led2:A",
+      "green",
+      []
+    ],
+    [
+      "led2:C",
+      "mcu:GND.1",
+      "black",
+      []
+    ],
+    [
+      "mcu:A0",
+      "btn1:1",
+      "blue",
+      []
+    ],
+    [
+      "btn1:2",
+      "mcu:GND.2",
+      "black",
+      []
+    ]
+  ],
+  "serialMonitor": {
+    "display": "always"
+  }
+}

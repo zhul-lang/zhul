@@ -1,0 +1,9 @@
+import "./driver/xxx.zl" as xxx
+
+state S = {
+  n: u16 = xxx.LIMIT
+}
+
+every 100ms {
+  state.n = xxx.twice(state.n)
+}

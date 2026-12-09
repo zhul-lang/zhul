@@ -1,0 +1,31 @@
+// CH32V003（RISC-V 真机档，青稞 V2A / RV32EC）最小示例。
+//
+// 跑法：
+//   zl build --target zhul/rv32ec --cc /opt/homebrew/opt/llvm/bin/clang \
+//     examples/blink-v003/main.zl
+//
+// 这条路要三样东西同时到位，缺一样都编不出产物：
+//   ① 板级包的 `[clock]`：这颗核的系统时基（STK）**以 HCLK 计数**，重装值只能由
+//      板级声明的频率算出来（缺了构建期就点名报错 E9104）；
+//   ② 芯片包的 `zl_chip_clock_init`：按厂商 `SetSysClockTo_24MHz_HSE()` 把 HCLK 切到 HSE；
+//   ③ 芯片包的 GPIO 驱动：`led.set(...)` 落到 GPIOD 的 CFGLR/BSHR/BCR。
+//
+// **注意**：这里用 `not` 翻转，不用 `% 2u32` —— RV32EC **没有 M 扩展**（没有硬件除法），
+// 而运行时的取模检查 `zl_urem_chk` 会拉 `__umodsi3`；`-nostdlib` 下没有 libgcc，
+// 于是链接期报 `undefined symbol: __umodsi3`。见 docs/15 的「RV32EC 无软除法」待办。
+import "wch/ch32v003f4p6_evt" as board
+
+periph led: Gpio.Output on board.led1
+
+state Blink = {
+  // 初值非零：它会让 .data **非空**，于是"烧进 Flash 的镜像必须带初值"这条
+  // 能被产物断言真的验证到（见 crates/zl/tests/riscv_bare.rs）。
+  n: u32 = 1
+  lit: bool = false
+}
+
+every 500ms {
+  state.n = state.n +% 1u32
+  state.lit = not state.lit
+  led.set(state.lit)
+}

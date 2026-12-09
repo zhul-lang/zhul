@@ -1,0 +1,27 @@
+// ESP32-C3（RISC-V 真机档）最小示例。
+//
+// 跑法：
+//   zl build --release --target zhul/rv32imc \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-c3/main.zl
+//
+// 走**板级包** `espressif/esp32c3_devkitm_1`（就像 Arm 那边走 `zhul/bluepill`）：
+// 芯片引脚绑定与板级说明都在板级包里，示例只写业务逻辑。
+//
+// 板载 RGB LED（GPIO8）是 **WS2812 单总线器件**：本示例把它的数据线绑成普通
+// `Gpio.Output` 并跟着节拍翻转 —— 这样"引脚能力链 + GPIO 驱动"是真的被编进去、被调用；
+// 但**不会得到可控的颜色**（WS2812 协议驱动未实现，见板级包 SOURCE）。
+import "espressif/esp32c3_devkitm_1" as board
+
+periph rgb: Gpio.Output on board.led1
+
+state Beat = {
+  // 一闪一闪的计数：每 100ms 一拍，由 SYSTIMER 的周期告警中断推进
+  n: u32 = 1
+  lit: bool = false
+}
+
+every 100ms {
+  state.n = state.n +% 1
+  state.lit = state.n % 2u32 == 0u32
+  rgb.set(state.lit)
+}

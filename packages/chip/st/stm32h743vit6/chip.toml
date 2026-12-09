@@ -1,0 +1,455 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "st/stm32h743vit6"
+target = "zhul/cortex-m7"
+cpu = "cortex-m7"
+has_thumb2 = true
+has_hw_divide = true
+has_fpu = true
+has_bitband = true
+flash_origin = 0x08000000
+flash_len = 2097152
+ram_origin = 0x24000000
+ram_len = 524288
+cpu_hz = 480000000
+max_sysclk_hz = 480000000
+
+# ── ADC 事实（硬件能力；2026-11-02 从厂商 SVD 逐条取证；本包**还没有** ADC 驱动）──
+# 键的语义（C 后端消费约定）：
+#   resolution_bits         = 硬件满分辨率（原始码有效位数）
+#   resolution_programmable = 硬件有分辨率字段（可编程）；false/缺 = 固定位宽
+#   raw_align               = 原始码对齐：「right」= 有效位在寄存器低位
+#   continuous              = 硬件是否支持连续转换（CONT）
+#   resolution_driver / continuous_driver = **本包驱动是否已实现**（本包没有 ADC 驱动 ⇒ 两个键都不写）
+# **缺键 = 没有可引出处 / 驱动没实现**：消费方必须点名 E8002，不许拿别的型号的数值顶上。
+[adc]
+resolution_bits = 16      # 硬件满分辨率：@CFGR.RES（svd:25254，3 位：SixteenBit=0…EightBit=7；**最大/默认 16 位**）
+resolution_programmable = true  # 分辨率字段可编程（见上）
+# raw_align：**未写** —— 本包 SVD 的 ADC 没有 ALIGN 字段（H7 ADC 的 DR 对齐方式无厂商字段可引）。
+continuous = true         # 连续转换：@CFGR.CONT（svd:25069，Single=0/Continuous=1）
+resolution_driver = true        # C 驱动已实现 `zl_adc_init_pin_ex`（RES 写档位、N<16 右移；见 SOURCE「ADC 驱动」）
+continuous_driver = true        # C 驱动已实现连续转换（CONT + 启动一次，read 读最新 DR）
+max_clock_hz = 36_000_000  # ADC 时钟上限 fADC（task-91，事实消费方=驱动自动选分频 + cgen 登记）：DS12110 Rev 10 p.168 rev Y BOOST=1→36MHz（BOOST=0→20MHz）/ p.276 rev V BOOST[1:0]=11→50MHz；事实路径同时设 BOOST=11
+# ADC 时钟树事实（task-91 调研结论）：本 schema 的 `Chip` 没有 pclk2_hz/pclk_hz/hclk_hz 字段，
+# 且板级 `[clock]`（hse_hz/sysclk_hz）按定义是**板级**事实、不能写进芯片包 ⇒ 芯片级只登记
+# `max_clock_hz`（fADC 上限）与 drivers.h 里的「PCLK2/PCLK/HCLK 由 SYSCLK 分频」关系事实；
+# 运行频率由板级 [clock] 经 `zl build` 注入 `-DZL_CLOCK_SYSCLK_HZ`，驱动据此自动选档（详见 SOURCE）。
+# 实例覆盖（2026-11-03，task-61）：ADC1/ADC2/ADC3（SVD；只接 ADC3 的脚 PC2/PC3 见 SOURCE「ADC2/ADC3 实例」）
+
+# ADC 电气上限（task-88，datasheet 入库 `vendor/DS12110-ADC-electrical-p168-p171-and-p276-p283.pdf`）：
+# rev Y：fADC max 36MHz(BOOST=1)/20MHz(BOOST=0)（DS12110 p.168）；rev V：BOOST[1:0]=11/10/01/00 ⇒
+# 50/25/12.5/6.25MHz（p.276）；tADCREG_STUP max 10µs（p.169/p.277）。驱动保持 CKMODE=/4、BOOST=复位0
+# （缺 HCLK 运行值与硅版本事实，不能自动选；SOURCE 已登记风险）。
+[pin.pa0]
+port = "A"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Adc"]
+
+[pin.pa1]
+port = "A"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Adc"]
+
+[pin.pa2]
+port = "A"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Adc"]
+
+[pin.pa3]
+port = "A"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Adc"]
+
+[pin.pa4]
+port = "A"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master", "Adc"]
+
+[pin.pa5]
+port = "A"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master", "Adc"]
+
+[pin.pa6]
+port = "A"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master", "Adc"]
+
+[pin.pa7]
+port = "A"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master", "Adc"]
+
+[pin.pa8]
+port = "A"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "I2c.Master"]
+
+[pin.pa9]
+port = "A"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pa10]
+port = "A"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart"]
+
+[pin.pa11]
+port = "A"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pa12]
+port = "A"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pa13]
+port = "A"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pa14]
+port = "A"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pa15]
+port = "A"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb0]
+port = "B"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Adc"]
+
+[pin.pb1]
+port = "B"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Adc"]
+
+[pin.pb2]
+port = "B"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master"]
+
+[pin.pb3]
+port = "B"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb4]
+port = "B"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb5]
+port = "B"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb6]
+port = "B"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "I2c.Master"]
+
+[pin.pb7]
+port = "B"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "I2c.Master"]
+
+[pin.pb8]
+port = "B"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "I2c.Master"]
+
+[pin.pb9]
+port = "B"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master", "I2c.Master"]
+
+[pin.pb10]
+port = "B"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master", "I2c.Master"]
+
+[pin.pb11]
+port = "B"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "I2c.Master"]
+
+[pin.pb12]
+port = "B"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pb13]
+port = "B"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb14]
+port = "B"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pb15]
+port = "B"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart", "Spi.Master"]
+
+[pin.pc0]
+port = "C"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Adc"]
+
+[pin.pc1]
+port = "C"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master", "Adc"]
+
+[pin.pc2]
+port = "C"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master", "Adc"]
+
+[pin.pc3]
+port = "C"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master", "Adc"]
+
+[pin.pc4]
+port = "C"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Adc"]
+
+[pin.pc5]
+port = "C"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Adc"]
+
+[pin.pc6]
+port = "C"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart"]
+
+[pin.pc7]
+port = "C"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart"]
+
+[pin.pc8]
+port = "C"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture"]
+
+[pin.pc9]
+port = "C"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "I2c.Master"]
+
+[pin.pc10]
+port = "C"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pc11]
+port = "C"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pc12]
+port = "C"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pc13]
+port = "C"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pc14]
+port = "C"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pc15]
+port = "C"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pd0]
+port = "D"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd1]
+port = "D"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd2]
+port = "D"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd3]
+port = "D"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master"]
+
+[pin.pd4]
+port = "D"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pd5]
+port = "D"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd6]
+port = "D"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart", "Spi.Master"]
+
+[pin.pd7]
+port = "D"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master"]
+
+[pin.pd8]
+port = "D"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd9]
+port = "D"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pd10]
+port = "D"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pd11]
+port = "D"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pd12]
+port = "D"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "I2c.Master"]
+
+[pin.pd13]
+port = "D"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "I2c.Master"]
+
+[pin.pd14]
+port = "D"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture"]
+
+[pin.pd15]
+port = "D"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture"]
+
+[pin.pe0]
+port = "E"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pe1]
+port = "E"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pe2]
+port = "E"
+bit = 2
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Spi.Master"]
+
+[pin.pe3]
+port = "E"
+bit = 3
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.pe4]
+port = "E"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe5]
+port = "E"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe6]
+port = "E"
+bit = 6
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe7]
+port = "E"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Uart"]
+
+[pin.pe8]
+port = "E"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Uart"]
+
+[pin.pe9]
+port = "E"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture"]
+
+[pin.pe10]
+port = "E"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture"]
+
+[pin.pe11]
+port = "E"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe12]
+port = "E"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe13]
+port = "E"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe14]
+port = "E"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pe15]
+port = "E"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.ph0]
+port = "H"
+bit = 0
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+[pin.ph1]
+port = "H"
+bit = 1
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Exti"]
+
+# ── 上面 [pin.*] 的出处与映射规则：见同目录 SOURCE（型号级事实逐条带 URL + ref + SHA-256）。
+#    这一行之后的内容才是「手写段」，`zl svd` 重新生成时原样保留（--check 因此能过）。

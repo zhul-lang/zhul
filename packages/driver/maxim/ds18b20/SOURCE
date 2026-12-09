@@ -1,0 +1,88 @@
+包：maxim/ds18b20（DS18B20 —— 1-Wire 数字温度计）
+
+一、来源（器件事实逐条核对数据手册）
+    标题：DS18B20 — Programmable Resolution 1-Wire Digital Thermometer
+    厂商：Maxim Integrated（现 Analog Devices）
+    URL：https://www.analog.com/media/en/technical-documentation/data-sheets/DS18B20.pdf
+    ref：19-7487; Rev 6; 7/19
+    SHA-256：066c8a3c7e9222c49e84488840d5cfe9dd109cf0da6ab4a55480cebac8f97f76
+    体积：392186 字节
+    入库原件：vendor/DS18B20.pdf（**原件**，未改一个字节）
+    取回日期：2026-10-17
+    许可证：厂商公开数据手册，本仓库只引用数值事实并标章节/页码，不复制正文/图表。
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+    CRC 算法的外部锚点（**不是**本仓库自说自话）：
+      · 数据手册 §「CRC Generation」（p.9）给出多项式 X^8+X^5+X^4+1、LSB first、初值 0、
+        并指向 Application Note 27；
+      · 公开的 CRC 参数目录 CRC-8/MAXIM（poly 0x31 reflected、init 0、refin/refout、
+        xorout 0）的 check 值是 **0xA1**（对字符串 "123456789"）：
+        https://reveng.sourceforge.io/crc-catalogue/1-15.htm#crc.cat.crc-8-maxim
+      · 本包的 `test` 块就用这 9 个字节逐字节累加断言 0xA1 —— 算法对不对有外部判据。
+
+二、协议事实 → 数据手册位置（代码注释里也逐条标了）
+    · 单总线（1-Wire）：一条数据线 + 外部上拉；寄生供电时总线需要强上拉
+        p.1「Features」/ §「Parasite Power」
+    · ROM 命令（p.10-12）：Search ROM [F0h]、Read ROM [33h]、Match ROM [55h]、
+      Skip ROM [CCh]、Alarm Search [ECh]
+    · 功能命令（Table 3「DS18B20 Function Command Set」，p.13-14）：
+      Convert T [44h]、Write Scratchpad [4Eh]、Read Scratchpad [BEh]、
+      Copy Scratchpad [48h]、Recall E2 [B8h]、Read Power Supply [B4h]
+    · 暂存器布局（§「Memory」，p.5-6）：byte0 温度 LSB、byte1 MSB、byte2 TH、byte3 TL、
+      byte4 配置寄存器、byte5..7 保留、**byte8 = CRC**
+    · 温度格式（Figure 4，p.6）：16 位二进制补码、分辨率 **1/16 °C**（低 4 位是小数）
+    · Table 1「Temperature/Data Relationship」（p.6）：+125 = 07D0h、+85 = 0550h（**上电默认**）、
+      +25.0625 = 0191h、+10.125 = 00A2h、+0.5 = 0008h、0 = 0000h、-0.5 = FFF8h、
+      -10.125 = FF5Eh、-25.0625 = FE6Fh、-55 = FC90h
+    · CRC：多项式 X^8+X^5+X^4+1，从最低位移入，初值 0；校验通过时把 CRC 再移进去应为 0
+        §「CRC Generation」（p.9）
+    · 位时序（AC Electrical Characteristics，p.4）：tRSTL ≥ 480 µs、tRSTH ≥ 480 µs、
+      tPDHIGH 15–60 µs、tPDLOW 60–240 µs、tSLOT 60–120 µs、tREC ≥ 1 µs、
+      tLOW0 60–120 µs、tLOW1 1–15 µs、tRDV ≤ 15 µs
+    · 转换时间（Table 2，p.9）：9 位 93.75 ms、10 位 187.5 ms、11 位 375 ms、12 位 750 ms
+    · 族码 0x28、ROM 8 字节（族码 + 48 位序列号 + CRC）：§「64-BIT Lasered ROM」（p.9-10）
+
+三、**位时序：2026-10-18 补上（语言层这一版有了 `busy_wait_us`）**
+    背景：本轮开工时 `busy_wait_us()` 只是 `spec/stdlib.json` 里登记的 builtin，
+    **未实现** —— `zl test` 实测报 `E8002 后端尚不支持该构造：调用 busy_wait_us`，
+    `us_now()` / `us_since()` 同样只登记未实现。于是上一版只能做"协议纯函数"那一半。
+    现在 `busy_wait_us(n)` 真的有了：
+      · 宿主档 = **记录型假微秒时钟**（不真的 sleep；`fake_wait_us(i)` / `fake_waited_us()` /
+        `fake_clock_us()` / `fake_clock_advance_us(n)` / `fake_clock_reset()` 都在
+        `spec/stdlib.md` §1.2）；
+      · 真机档 = cgen 生成的**只转发** glue `zl_busy_wait_us(us) { zl_delay_us(us); }`，
+        实现归芯片包（`st/stm32f103c8t6` 的 `zl_delay_us` 走 **DWT 周期计数器**，分块 ≤1ms）；
+        芯片包没有该实现 ⇒ **C 编译期 `#error` 点名**（不是链接期缺符号）。
+    于是本包实现：`reset()`（tRSTL + 存在脉冲**实测**）、`write_bit` / `read_bit` /
+    `write_byte` / `read_byte`（LSB first）。时序参数全部来自 AC 表 p.4 的常量（`T_*_US`），
+    断言是**逐微秒的等待序列**（`fake_wait_us(i)`）+ **假 1-Wire 从机模型**
+    （`FakeGpio.onewire([...])` / `onewire_presence(high, low)`）：
+    复位迹 480 + 30×1 + 120×1 + 1 = 631µs、写 1 低 2µs、写 0 低 60µs、读采样点 12µs。
+    **未验证**：真板（本机没有 DS18B20、没有逻辑分析仪）；外部上拉与边沿没有硅上数据。
+
+四、电气形态：`Gpio.OpenDrain`（2026-10-18 改）
+    · 位时序函数的形参从 `Gpio.Output` 改成 **`Gpio.OpenDrain`**（一个句柄既驱动又读 IDR）。
+    · 芯片包 `st/stm32f103c8t6` 的 `zl_gpio_init_pin_od` 按 RM0008 §9.1.4 Table 20 配
+      **CNF=01、MODE=10**（CRL/CRH 的 4 位 = 0x6；推挽是 0x2）；`[pin.*].caps` 增加了
+      `Gpio.OpenDrain`（只给有 `Gpio.Output` 的脚）。
+    · 宿主夹具 `crates/zl/tests/fixtures/hal_stm32f103_fake.c` 直接断言 PB12 的 4 位是
+      0x6、PB13 对照是 0x2；`crates/zl/tests/gpio_open_drain.rs` 断言 cgen 的
+      `zl_pin_od[]` 与启动调用。**没有**"退推挽"的静默分支。
+    · 如实登记：真板仍未验证（外部上拉阻值、边沿、从机时序分布）。
+
+五、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/maxim/ds18b20/src/lib.zl` —— **7 个 `test` 块**：
+      ① CRC8 的公共 check 值（"123456789" → 0xA1）与三个 8 字节向量；
+      ② 两组暂存器向量（CRC 0x14 / 0x70）+ 故意改错一位必须被拒；
+      ③ Table 1 的**九个温度点**（含负温度与 -55 °C）；
+      ④ 分辨率/转换时间四种配置；
+      ⑤ 位时序窗口判据的边界（59/60/240/241、14/15/60/61、479/480、120/121、15/16 µs）；
+      ⑥ 11 个命令字节与 ROM/暂存器布局；⑦ 族码与上电默认 +85 °C。
+    · `cargo test -p zl --test driver_batch1` —— 把这条断言搬进 CI，并做真机档 ELF 的未定义符号检查
+      （本包不绑定任何外设，所以真机档只是"能编进固件"这一条，见 README）。
+
+六、未验证（**点名，不模糊**）
+    · **真器件未验证**：没有 DS18B20，也没有逻辑分析仪；外部上拉的阻值、上拉下的边沿、
+      从机实际的 tPDHIGH/tPDLOW 分布都没有硅上数据。
+    · 微秒延时（DWT）的**实际精度**未验证；寄生供电的强上拉时序未验证。
+    · 温度解码只在"数据手册 Table 1 的九个点"上验证过，没有长时间漂移/自热数据。

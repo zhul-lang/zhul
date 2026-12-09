@@ -1,0 +1,45 @@
+// BME280（RP2040 / Pico 1）—— 每 2 秒读一次芯片 ID 与三路原始值，并打印。
+//
+// 构建（在**本目录**下跑；产物落在 `target/zl-build/…`）：
+//   zl build --release --target zhul/cortex-m0plus src/main.zl
+// 需要串口输出时把 `dbg` 那两行接上，并把 UART 的脚按板级包绑好（本包**没有** UART 驱动，
+// 见 packages/chip/raspberrypi/rp2040/drivers.h 末尾的"未实现"一节）。
+//
+// 接线（**真板未验证**）：BME280 的 SCL→GPIO1、SDA→GPIO0、VCC→3V3、GND→GND；
+// I²C 需要 4.7kΩ 上拉（芯片内部上拉很弱，400kHz 下不可靠）。
+import "raspberrypi/rp2040" as chip
+import "bosch/bme280" as bme
+
+// 语言层只写一个脚：这一根是 **SCL**（SDA = 同一实例的 GPIO0，由芯片包按功能表推导）。
+// 本示例**不**依赖板级包（这样也能在 RP2350 上换一行就编）：脚名直接用芯片包的 `chip.gpioN`。
+periph bus: I2c.Master(speed = Fast) on chip.gpio1
+periph led: Gpio.Output on chip.gpio25
+// 顺手读一路 ADC（GPIO26 = AINSEL 0）：验证 `Adc` 与 I²C 在同一条总线工程里共存。
+periph knob: Adc on chip.gpio26
+
+state Bus = {
+  reg: u8[1] = [bme.REG_ID]
+  id: u8[1] = [0u8]
+  data: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  ok: bool = false
+  code: u8 = 0
+  knob: u32 = 0
+}
+
+every 2s {
+  // 先确认"总线上有没有这个地址"（probe 的返回是 bool，不产生错误码）
+  state.ok = bus.probe(bme.ADDR_GND)
+  // 读 0xD0（ID 寄存器）：写 1 字节寄存器地址 → 重复起始 → 读 1 字节
+  state.reg[0] = bme.REG_ID
+  state.code = bme.verify_id(bus, bme.ADDR_GND, state.reg, state.id)
+  // 读 0xF7..0xFE（press/ temp/ hum 的原始 8 字节）
+  state.code = match bus.write_read(bme.ADDR_GND, state.reg, inout state.data) {
+    Ok => 0u8
+    Nack => 1u8
+    Timeout => 2u8
+    ArbitrationLost => 3u8
+  }
+  // ADC：单次转换、12 位原始码（**未校准**，换算成电压用 zl_rp_adc_mv 的口径）
+  state.knob = knob.read()
+  led.set(state.ok)
+}

@@ -1,0 +1,212 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "gigadevice/gd32vf103cbt6"
+target = "zhul/rv32imac"
+cpu = "rv32imac"
+has_thumb2 = false
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+flash_origin = 0x08000000
+flash_len = 131072
+ram_origin = 0x20000000
+ram_len = 32768
+cpu_hz = 108000000
+max_sysclk_hz = 108000000
+
+# ── 引脚能力（`caps`）的两条硬件事实 ────────────────────────────────────────────
+# 1. **每个 GPIO 都能配成推挽或开漏**：GD32VF103 User Manual Rev1.5 §7.1 印刷 p.101
+#    「Each of the GPIO pins can be configured by software as output (push-pull or
+#    open-drain), input, peripheral alternate function or analog mode.」—— 所以
+#    `Gpio.OpenDrain` 是**每根脚**都有的能力，不是某几根的特例（与 st/stm32f103c8t6
+#    的 `caps` 写法同一条取向）。
+#    实现侧见 `registers.c` 的 `zl_gpio_init_pin_od`（CTL=01 + MD=10，UM §7.5.1 p.112-113）。
+# 2. `Gpio.Output` / `Gpio.Input` 的集合来自 Datasheet Rev2.3 Table 2-6（见 SOURCE §3）。
+# 3. **上拉/下拉输入**（2026-10-30）：UM Rev1.5 §7.1 印刷 p.101 说每根 GPIO 都能配成输入；
+#    §7.5.1 印刷 p.111–113 的 4 位编码里 CTL=10 是"上/下拉输入"，由 **OCTL** 位选上拉(1)/下拉(0)
+#    ⇒ 凡 `Gpio.Input` 的脚同时标 `Gpio.InputPullUp` 与 `Gpio.InputPullDown`（实现见 `registers.c`
+#    的 `zl_gpio_init_input_pin`：BOP 置位 = 上拉、BOP 复位 = 下拉）。
+[pin.pa0]
+port = "A"
+bit = 0
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa3]
+port = "A"
+bit = 3
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa4]
+port = "A"
+bit = 4
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa5]
+port = "A"
+bit = 5
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa6]
+port = "A"
+bit = 6
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa7]
+port = "A"
+bit = 7
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa8]
+port = "A"
+bit = 8
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa9]
+port = "A"
+bit = 9
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Uart"]
+
+[pin.pa10]
+port = "A"
+bit = 10
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Uart"]
+
+[pin.pa11]
+port = "A"
+bit = 11
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa12]
+port = "A"
+bit = 12
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa14]
+port = "A"
+bit = 14
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pa15]
+port = "A"
+bit = 15
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb0]
+port = "B"
+bit = 0
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb1]
+port = "B"
+bit = 1
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb2]
+port = "B"
+bit = 2
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb3]
+port = "B"
+bit = 3
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb4]
+port = "B"
+bit = 4
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb5]
+port = "B"
+bit = 5
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb6]
+port = "B"
+bit = 6
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb8]
+port = "B"
+bit = 8
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb10]
+port = "B"
+bit = 10
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb12]
+port = "B"
+bit = 12
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb13]
+port = "B"
+bit = 13
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb14]
+port = "B"
+bit = 14
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb15]
+port = "B"
+bit = 15
+caps = ["Gpio.InputPullUp", "Gpio.InputPullDown", "Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+# ── 上面 [pin.*] 的出处与映射规则：见同目录 SOURCE（型号级事实逐条带 URL + ref + SHA-256）。
+#    这一行之后的内容才是「手写段」，`zl svd` 重新生成时原样保留（--check 因此能过）。
+
+# USART0 的两根脚（2026-10-19 补 `Uart` 能力；只加**有手册依据**的两根）：
+#   PA9 = USART0_TX、PA10 = USART0_RX
+#   出处：GD32VF103 User Manual Rev1.5 **Table 7-6 p.108** 的 `USART0_REMAP = 0` 行
+#        （USART0 的默认映射），以及 GD32VF103 Datasheet Rev2.3 **Table 2-6 印刷 p.30**
+#        （LQFP48 第 30 脚 = PA9、第 31 脚 = PA10）。
+#   驱动见 drivers.h / registers.c §3（USART0 基址 0x4001 3800、RCU_APB2EN bit14、
+#   BAUD 的 INTDIV[15:4]+FRADIV[3:0] 编码与 8N1 帧格式，逐条带 UM 页码）。
+#   **不写** `Rs485`：USART0 有 RTS/CTS 硬件流控（UM §16.4.6 p.331），但 RS-485 的 DE/RE
+#   方向控制是**板级收发器**的接线事实，本包没有那块板的原理图 ⇒ 不声明。
+#   **不写 USART1/2**：UM p.108-109 有它们的重映射表，但本包引脚表还没有 PD5/PD6 等脚
+#   （SOURCE §3 的「未进表」）⇒ 先不扩，不猜。
+
+# 时钟（运行时行为，不在 [clock] 里）：本颗**默认 HXTAL 直连**；HXTAL 未起振时**失败回退 IRC8M
+# (HSI, 固定 8 MHz)**，两路都失败才 `zl_panic`；用的是哪一路可从 `zl_chip_clock_source()`
+# 读（`ZL_CHIP_CLOCK_HXTAL` / `ZL_CHIP_CLOCK_IRC8M`，不 printf）。
+# 出处：GD32VF103 User Manual Rev1.5 §5.2.3 p.65（IRC8M 8 MHz、上电默认）、p.66（复位后
+#   CK_SYS=IRC8M；改 SCS 前要等目标源稳定）、§5.3.1 p.68（RCU_CTL 复位值 0x0000xx83 ⇒
+#   IRC8MEN/IRC8MSTB 复位为 1）、p.70（IRC8MEN=bit0、IRC8MSTB=bit1）、§5.3.2 p.73
+#   （SCS/SCSS：00=IRC8M / 01=HXTAL / 10=PLL，切换后读 SCSS 确认）。
+# 同一份 PDF 的 SHA-256：7605cbe335812d8310bd146da220ce2d57ca67fe4db5d6e3ed3590e3ca98f4f5
+
+# 系统存储器（ROM）串口引导条件：**每型号**硬件事实，来源逐条注在 source 里。
+# 手写段（与 [pin.*] / [clock] 一样）在 `zl svd` 重新生成时**原样保留**。
+# 拿不到这段的型号，串口引导后端会**点名报错**（不套用别的型号的引脚/串口）。
+
+[boot.uart]
+peripheral = "USART0"        # UM Rev1.5 §1.4（p.29）：引导可由 USART0 的 PA9/PA10 激活
+rx_pin     = "PA10"          # Datasheet Rev2.3 §2.6.3 Table 2-6（印刷 p.30）：PA10 = USART0_RX，LQFP48 第 31 脚
+tx_pin     = "PA9"           # 同上：PA9 = USART0_TX，LQFP48 第 30 脚
+activation = "BOOT0=1, BOOT1=0（复位后 CK_SYS 第 4 个上升沿采样）"   # UM Rev1.5 §1.4 Table 1-3，p.29
+frame      = "8E1"           # 实测可用（2026-10-19 全链）；AN027 的官方例程：偶校验 + 含校验位的 9 位字长（AN027 Table 3-1，p.7）
+                             # 注意：8E1 来自 AN027 的做法，**不是这颗手册的原话**（见 source 的缺口说明）
+id         = 0x0410         # **本机实测**（2026-10-19，`/dev/cu.usbserial-1110`）：`Get ID 02 FD`
+                             # 的应答 = `79 01 04 10 79` ⇒ PID 0x0410（与 STM32F103 medium-density
+                             # 报的值相同；这不是抄 AN2606，是这台设备的实测）。厂商文档没有给出这颗的
+                             # ISP PID（UM p.45 的 FMC_PID 不是它），所以**出处是实测，不是手册**。
+# baud_min / baud_max 不写：厂商没有公开这颗的波特率可接受范围。**本机实测 115200 可用**
+#           （2026-10-19 全链：握手 + 擦 + 写 2436 B + 读回 `mismatches = 0` + Go），所以缺省的
+#           115200 就是实测过的档；AN027 的例程用的是 57600（那是一个做法、不是范围表）。
+source     = "GD32VF103 User Manual Rev1.5 §1.4 Table 1-3 p.29（Boot1=0 且 Boot0=1 ⇒ Boot loader；引脚在复位后 CK_SYS 第 4 个上升沿采样；引导可由 USART0 的 PA9/PA10 激活）、§1.4 p.28（latched on the 4th rising edge of CK_SYS）；GD32VF103 Datasheet Rev2.3 §2.6.3 Table 2-6 印刷 p.30（PA9 = USART0_TX 第 30 脚、PA10 = USART0_RX 第 31 脚）；GD 应用笔记 AN027 Rev1.0 §3.1 Table 3-1 p.7（USART_PM_EVEN + USART_WL_9BIT ⇒ 线上 8E1；例程波特率 57600）；缺口：这颗的 ISP PID 与波特率范围厂商未公开（不写、不猜）"

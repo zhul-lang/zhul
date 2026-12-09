@@ -1,0 +1,12 @@
+# CH32V003（RISC-V / RV32EC）示例的清单：板级包以 path 依赖提供。
+[package]
+name        = "examples/blink-v003"
+version     = "0.1.0"
+kind        = "app"
+description = "CH32V003F4P6-EVT-R0（RISC-V 真机档）示例：板级 [clock] + 系统时基节拍 + GPIO 点灯"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"wch/ch32v003f4p6_evt" = { path = "../../packages/board/wch/ch32v003f4p6_evt" }

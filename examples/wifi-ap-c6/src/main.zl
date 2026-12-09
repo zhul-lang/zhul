@@ -1,0 +1,85 @@
+// ESP32-C6 真机：**手机连热点 → 浏览器看网页**（AP + 一条阻塞式 HTTP 应答）。
+//
+// 这条示例要证明的是**整条链**，不只是"打个日志"：
+//   ① 芯片包 `espressif/esp32c6` 的 `vendor/idf/` 把 esp-idf v5.1.4 的 WiFi 栈
+//      （esp_wifi / lwIP / FreeRTOS / 闭源射频 blob）链进固件；
+//   ② 语言层的 `Wifi.ap_start` / `Wifi.http_serve` 真的发出来（落到 `wifi.c` 的
+//      `zl_wifi_ap_start` / `zl_wifi_http_serve`，模板见 `spec/stdlib.json`）；
+//   ③ 手机连上 `ZL-C6` 后打开 `http://192.168.4.1/` 能看到这一页（页面上有芯片名、
+//      热点名、**本次被请求的次数**，以及一个切 GPIO4 的按钮）。
+//
+// ## 凭据：**不进仓库**
+//
+// `ap_start("ZL-C6", "")` 的两个实参是"热点名"和"空密码"：
+//   · **SSID**：`ZL_WIFI_SSID` 环境变量注入时**以注入为准**（可以盖掉 `ZL-C6`）；
+//   · **密码**：`ZL_WIFI_PASS` 注入时以注入为准；**没注入 ⇒ 开放热点**（无密码）。
+// 所以仓库里**没有任何密码**；要加密热点就在构建时给 `ZL_WIFI_PASS`（8..63 字节）：
+//
+//   ZL_WIFI_PASS='换成你的密码' zl build --release ... examples/wifi-ap-c6/src/main.zl
+//
+// ## 为什么 `http_serve` 是**阻塞**的（不是 `every`）
+//
+// 这条链里的 `main` 跑在 IDF 的 main task 里；`http_serve` 阻塞在 lwIP 的 `accept` 上，
+// 一次服务一个客户端（`listen(1)` + `Connection: close`）—— 手机浏览器对这种响应最省事。
+// 计数用 `state.count` 自增（不用 `every`：C6 的裸机档没有节拍源；IDF 档虽然有节拍了，
+// 但这里根本不需要定时器，少一个依赖少一处风险）。
+import "espressif/esp32c6" as chip
+
+// WiFi 单实例硬件 ⇒ `periph` **不写 `on`**（WiFi 不是一根脚，见 `spec/stdlib.md` §2.6）。
+periph wifi: Wifi
+
+// 页面本身：`const str` 的 `++` 在**编译期**折成一个静态数组（一份 `.rodata`，
+// 没有运行期拼接；见 `examples/str-demo`）。`%count%` 是 `http_serve` 唯一的动态替换点
+// （7 字节标记 → 计数的十进制），其它字节原样发出去。
+const PAGE: str = "<!DOCTYPE html>\r\n" ++
+  "<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\r\n" ++
+  "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\r\n" ++
+  "<title>ZL-C6</title>\r\n" ++
+  "<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;" ++
+  "background:#0f172a;color:#e2e8f0}h1{font-size:22px;margin:0 0 4px}" ++
+  ".sub{color:#94a3b8;font-size:13px;margin-bottom:18px}" ++
+  "table{border-collapse:collapse;margin:12px 0 18px}td{padding:6px 10px;border-bottom:1px solid #1e293b;" ++
+  "font-size:14px}td.k{color:#94a3b8}" ++
+  "b{color:#38bdf8;font-size:20px}" ++
+  "a.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;" ++
+  "text-decoration:none;font-size:15px}a.btn:active{background:#1d4ed8}" ++
+  "footer{margin-top:22px;color:#64748b;font-size:12px}</style></head>\r\n" ++
+  "<body>\r\n" ++
+  "<h1>zhul ZL · ESP32-C6</h1>\r\n" ++
+  "<div class=\"sub\">RISC-V RV32IMAC · Wi-Fi 6 · 16 MiB Flash · CH343 串口</div>\r\n" ++
+  "<table>\r\n" ++
+  "<tr><td class=\"k\">芯片</td><td>ESP32-C6-N16</td></tr>\r\n" ++
+  "<tr><td class=\"k\">热点</td><td>ZL-C6（本机 AP，192.168.4.1）</td></tr>\r\n" ++
+  "<tr><td class=\"k\">固件</td><td>esp-idf v5.1.4 WiFi 栈 + ZL 语言层</td></tr>\r\n" ++
+  "</table>\r\n" ++
+  "<div>本页第 <b>%count%</b> 次被请求</div>\r\n" ++
+  "<p><a class=\"btn\" href=\"/led\">切换 GPIO4</a></p>\r\n" ++
+  "<footer>每次刷新 +1；按钮走 /led（先切 GPIO4 再回这一页）。</footer>\r\n" ++
+  "</body></html>\r\n"
+
+state S = {
+  // 页面被请求的次数（每次 `http_serve` 返回后 +1）。页面上看到的就是它。
+  count: u32 = 0,
+  // `ap_start` 的具名状态码：0 = 成功。release 档没有 dbg 输出，所以状态码进 state，
+  // 失败时主循环仍然停在原地（不静默退出、也不假装热点起来了）。
+  rc: u32 = 0,
+  // `http_serve` 每次的返回码（0 = 服务完一次）。留着便于调试器/后续串口输出。
+  served: u32 = 0
+}
+
+fn main() {
+  // ① 开热点。凭据优先级见文件头（注入 > 实参；密码空 = 开放热点）。
+  state.rc = wifi.ap_start("ZL-C6", "")
+  // 起不来就**停在原地**并把状态码留在 state：不重试成死循环刷日志、也不假装成功。
+  if state.rc != 0u32 {
+    loop {
+      busy_wait_us(1_000_000u32)
+    }
+  }
+  // ② 阻塞服务：accept → GET → 回页面 → 关连接。一次一个客户端。
+  state.count = 0
+  loop {
+    state.count = state.count +% 1u32
+    state.served = wifi.http_serve(PAGE, state.count)
+  }
+}

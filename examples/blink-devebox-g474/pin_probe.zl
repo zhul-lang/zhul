@@ -1,0 +1,25 @@
+// DEV EBOX G474RET6：按键/引脚探测器（LED = PC13 当"显示器"）
+// 设计：每根候选脚对应一个【闪烁速度】—— 你按住某个键，看 D1 闪的节奏就知道它是哪根脚。
+//   50ms  = 最快（约 10Hz）   → PA0
+//   100ms                    → PA1
+//   150ms                    → PA2
+//   200ms                    → PB0
+//   250ms                    → PB1
+//   400ms                    → PC0（最慢，约 1.2Hz）
+// 用法：按住一个键别松 → 看 D1 闪的节奏 → 告诉我是"最快/第二快/…/最慢"
+import "st/stm32g474ret6" as chip
+
+periph led: Gpio.Output on chip.pc13
+periph i0: Gpio.InputPullUp on chip.pa0
+periph i1: Gpio.InputPullUp on chip.pa1
+periph i2: Gpio.InputPullUp on chip.pa2
+periph i3: Gpio.InputPullUp on chip.pb0
+periph i4: Gpio.InputPullUp on chip.pb1
+periph i5: Gpio.InputPullUp on chip.pa3
+
+every 50ms  { if i0.is_low() { led.toggle() } }
+every 100ms { if i1.is_low() { led.toggle() } }
+every 150ms { if i2.is_low() { led.toggle() } }
+every 200ms { if i3.is_low() { led.toggle() } }
+every 250ms { if i4.is_low() { led.toggle() } }
+every 400ms { if i5.is_low() { led.toggle() } }

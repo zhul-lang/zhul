@@ -1,0 +1,41 @@
+// examples/dht22-read —— aosong/dht 的最小示例（DHT22 / AM2302，接 PA1）。
+//
+// 接线（数据手册的典型电路都要求开漏/三态 + 外部上拉）：
+//   · DHT22 1 脚 VDD → 3.3V（3.3–6V，中文版 p.2/p.6）
+//   · DHT22 2 脚 DATA → PA1（本示例；芯片包 `[pin.pa1].caps` 有 Gpio.OpenDrain）
+//   · DHT22 4 脚 GND → GND（3 脚 NC 悬空；中文版 p.6/p.7）
+//   · DATA 与 VDD 之间接 4.7kΩ–5.1kΩ 上拉（中文版 p.2 注 3：短线 5K 上拉）
+//
+// `read` 返回具名状态：OK / NO_RESPONSE / BUS_TIMEOUT / BAD_CHECKSUM /
+// TOO_SOON / BAD_MODEL。`TOO_SOON` 不阻塞（采样间隔 ≥2s，中文版 p.5）；
+// 失败时 `out` 不会被改写。`out[OUT_RH]` 是毫 %RH、`out[OUT_T]` 是毫 ℃。
+//
+// **未验证**：真器件（本机没有 DHT22，也没有逻辑分析仪）。宿主档的 14 个测试用
+// 假微秒时钟 + 假波形回放把起始/响应/40 位/校验和逐微秒断言；真机档只证明能编进固件。
+import "st/stm32f103c8t6" as chip
+import "aosong/dht" as dht
+
+// DATA 线：开漏 + 外部上拉（不是推挽）。
+periph line: Gpio.OpenDrain on chip.pa1
+
+state S = {
+  // 驱动状态仓（u32[2]：上次通信时刻 + 是否读过；包静态 RAM 0）
+  st: dht.St = 0
+  // 毫 %RH / 毫 ℃（成功才写）
+  out: dht.Out = [0i32, 0i32]
+  // 最近一次具名状态与两个计数
+  last: u8 = 0
+  ok: u16 = 0
+  bad: u16 = 0
+}
+
+// 采样间隔 ≥2s（手册），所以 `every 2s` 与驱动里的 TOO_SOON 判据一致。
+every 2s {
+  let rc: u8 = dht.read(line, dht.MODEL_DHT22, inout state.st, inout state.out)
+  state.last = rc
+  if rc == dht.OK {
+    state.ok = state.ok +% 1u16
+  } else {
+    state.bad = state.bad +% 1u16
+  }
+}

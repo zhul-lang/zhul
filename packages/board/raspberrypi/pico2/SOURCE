@@ -1,0 +1,43 @@
+板级包：raspberrypi/pico2（Raspberry Pi Pico 2 —— RP2350A 开发板）
+来源：
+  ① Raspberry Pi 官方 **Pico 2 数据手册**（PDF，`curl -L
+     https://datasheets.raspberrypi.com/pico/pico-2-datasheet.pdf`，整份 SHA-256
+     `cbcfaf881018c686495a2e53c7bd281e7e0a8217d79447d73eda7c8f74b7f675`）
+     §1（p.4）：`RP2350A microcontroller with 4 MB flash`；`flash (Winbond W25Q32RV),
+     crystal (Abracon ABM8-272-T3)`；§5.1（p.15）：BOOTSEL 拖盘烧录步骤逐字
+     （`hold the BOOTSEL button down during board power-up ... Dragging a special .uf2
+     file onto the disk will write this file to the flash and restart the Pico 2`）。
+  ② `raspberrypi/pico-sdk`（ref `079c6f39023649b154152db30f1d781e884879bc`）的
+     `src/boards/include/boards/pico2.h`（入库副本
+     `packages/probe/zhul/uf2/vendor/pico-sdk/rp2350/inc/boards/pico2.h`，
+     SHA-256 `6d32916eea833abcef7e7d10321853a5c23eb7366b893aba4d5354d6ddc6b76c`）：
+     `PICO_DEFAULT_LED_PIN 25`、`PICO_FLASH_SIZE_BYTES (4 * 1024 * 1024)`、
+     `PICO_BOOT_STAGE2_CHOOSE_W25Q080 1`、`PICO_FLASH_SPI_CLKDIV 2`。
+许可证：本包自身 MIT OR Apache-2.0；pico-sdk 原文 BSD-3-Clause（文件头保留 SPDX，未改动）；
+  数据手册为 Raspberry Pi Ltd 的文档，本包**只摘录事实数值**（引脚/容量/晶振/烧录步骤）。
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处（逐条）
+
+- **LED = GPIO25、高电平点亮**：`booleans/pico2.h` 的 `PICO_DEFAULT_LED_PIN 25`；
+  Pico 2 上 LED 经电阻接 GPIO25、另一端到 GND ⇒ `set(true)` 就是点亮 ⇒ **不声明 `active_low`**。
+- **板载 Flash = 4 MB**：Pico 2 数据手册 §1（`RP2350A microcontroller with 4 MB flash`）。
+  写在这里（而不是芯片包）：芯片只说"最多 16 MB"（RP2350 数据手册 §1），**焊多大是板级事实**。
+- **晶振 = 12 MHz**：Pico 2 数据手册 §1 的 `crystal (Abracon ABM8-272-T3)`（ABM8-272-T3 是 12 MHz）。
+- **BOOTSEL = QSPI CSn**：Pico 2 数据手册 §5.1 与 RP2350 数据手册 §5.2.8 —— 复位时把 CSn 拉低即进
+  USB 大容量盘模式。**它不是可编程 GPIO**，所以板级包不声明它，只写在 README / 本文件里。
+- **`[clock] hse_hz = 12 MHz`**：同上。
+- **`[clock] sysclk_hz = 144 MHz`**：**这不是数据手册的 150 MHz**（缺口见下）。
+
+## 点名缺口（不许猜）
+
+1. **150 MHz 配不出来**：RP2350 数据手册 §1 写 `Dual Cortex-M33 or Hazard3 processors at 150 MHz`，
+   但 12 MHz × 12.5 = 150 MHz 不是整数倍，而本仓库的 PLL 模型只支持 2…16 的**整数**倍频
+   （`zl build` 的 `E9104`）⇒ 板级包取 **12 × 12 = 144 MHz**（最接近 150 的可用值）。
+   要 150 MHz 得先在 PLL 模型里支持小数分频（另一个改动）。
+2. **其余外设没绑**：芯片包的 UART/I2C/SPI/PWM/ADC 驱动**还没实现**，绑上去会是链接期缺符号
+   （"声明了却不能用"比没有更糟）⇒ 本包目前只绑 GPIO。pico-sdk 的默认绑定是
+   UART0 = GPIO0/1、I2C0 = GPIO4/5、SPI0 = GPIO18/19/16/17、VSYS = GPIO29（ADC）——
+   将来补驱动时按这些绑。
+3. **真板未验证**：以上烧录步骤**没有在真板上跑过**（本机没有 Pico 2）。文件层面的断言在
+   `crates/zl/tests/rp_boot_images.rs`。

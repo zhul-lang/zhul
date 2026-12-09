@@ -1,0 +1,1033 @@
+{
+  "schemaVersion": "1.0",
+  "tool": "zl",
+  "language": "zhul",
+  "generatedFrom": "docs/08-诊断接口与编辑器.md §1.6",
+  "notes": [
+    "本文件是错误码的唯一来源；docs/08 的表与 zl explain、LSP 诊断均由此生成。",
+    "message 中的 {name} 是占位符，运行时由具体上下文填充。",
+    "fixable=true 表示编译器能够给出机器可应用的修复（diagnostics[].fixes[].edits）。"
+  ],
+  "categories": [
+    "concurrency",
+    "hardware",
+    "lexical",
+    "literal",
+    "memory",
+    "name",
+    "numeric",
+    "package",
+    "peripheral",
+    "pin",
+    "state",
+    "syntax",
+    "time",
+    "toolchain",
+    "type"
+  ],
+  "severityLevels": [
+    "error",
+    "warning"
+  ],
+  "codes": [
+    {
+      "code": "E1000",
+      "severity": "error",
+      "category": "syntax",
+      "message": "语法错误：此处的写法不符合文法",
+      "messageEn": "Syntax error: unexpected token",
+      "definedIn": "spec/syntax.md",
+      "fixable": false
+    },
+    {
+      "code": "E1001",
+      "severity": "error",
+      "category": "lexical",
+      "message": "块注释未闭合",
+      "messageEn": "Unterminated block comment",
+      "definedIn": "03 §2",
+      "fixable": true
+    },
+    {
+      "code": "E1002",
+      "severity": "error",
+      "category": "lexical",
+      "message": "数字分隔符 `_` 只能出现在数字之间",
+      "messageEn": "Digit separator `_` must sit between digits",
+      "definedIn": "03 §2",
+      "fixable": true
+    },
+    {
+      "code": "E1003",
+      "severity": "error",
+      "category": "lexical",
+      "message": "无法识别的数字后缀（只允许类型后缀或时间单位）",
+      "messageEn": "Unrecognized numeric suffix (type suffix or time unit expected)",
+      "definedIn": "03 §2",
+      "fixable": true
+    },
+    {
+      "code": "E1004",
+      "severity": "error",
+      "category": "type",
+      "message": "整数缺少类型：请加类型标注或后缀（如 30u16）",
+      "messageEn": "Integer literal has no type: add an annotation or suffix (e.g. 30u16)",
+      "definedIn": "03 §2",
+      "fixable": true
+    },
+    {
+      "code": "E1005",
+      "severity": "error",
+      "category": "lexical",
+      "message": "未识别的转义序列",
+      "messageEn": "Unrecognized escape sequence",
+      "definedIn": "03 §2",
+      "fixable": true
+    },
+    {
+      "code": "E1006",
+      "severity": "error",
+      "category": "syntax",
+      "message": "赋值不是表达式，不能嵌套使用",
+      "messageEn": "Assignment is not an expression and cannot be nested",
+      "definedIn": "04 §9",
+      "fixable": false
+    },
+    {
+      "code": "E2001",
+      "severity": "error",
+      "category": "name",
+      "message": "未解析的引用",
+      "messageEn": "Unresolved reference",
+      "definedIn": "06 §1",
+      "fixable": false
+    },
+    {
+      "code": "E2002",
+      "severity": "error",
+      "category": "name",
+      "message": "重复定义：{name}",
+      "messageEn": "Duplicate definition: {name}",
+      "definedIn": "03 §4",
+      "fixable": false
+    },
+    {
+      "code": "E2003",
+      "severity": "error",
+      "category": "name",
+      "message": "不可见：这个声明没有标记为 `pub`",
+      "messageEn": "Not visible",
+      "definedIn": "spec/syntax.md §7",
+      "fixable": false
+    },
+    {
+      "code": "E2004",
+      "severity": "error",
+      "category": "name",
+      "message": "`state` 只能声明在应用（根）模块",
+      "messageEn": "`state` may only be declared in the application (root) module",
+      "definedIn": "07 §2",
+      "fixable": false
+    },
+    {
+      "code": "E2005",
+      "severity": "error",
+      "category": "language",
+      "message": "该构造只允许在 `test` 块里",
+      "messageEn": "This construct is only allowed inside a test block",
+      "definedIn": "04 §4",
+      "fixable": false
+    },
+    {
+      "code": "E3001",
+      "severity": "error",
+      "category": "type",
+      "message": "类型不匹配：期望 {expected}，实际 {actual}",
+      "messageEn": "Type mismatch: expected {expected}, found {actual}",
+      "definedIn": "spec/type-system.md §3",
+      "fixable": true
+    },
+    {
+      "code": "E3002",
+      "severity": "error",
+      "category": "type",
+      "message": "未知类型",
+      "messageEn": "Unknown type",
+      "definedIn": "spec/type-system.md §1",
+      "fixable": false
+    },
+    {
+      "code": "E3004",
+      "severity": "error",
+      "category": "type",
+      "message": "实参取值不合法",
+      "messageEn": "Invalid argument value",
+      "definedIn": "03 §7",
+      "fixable": false
+    },
+    {
+      "code": "E3007",
+      "severity": "error",
+      "category": "type",
+      "message": "`match` 分支不穷尽，缺少：{missing}",
+      "messageEn": "Non-exhaustive `match`; missing: {missing}",
+      "definedIn": "04 §8",
+      "fixable": true
+    },
+    {
+      "code": "E3010",
+      "severity": "error",
+      "category": "type",
+      "message": "数组长度必须是编译期常量表达式",
+      "messageEn": "Array length must be a compile-time constant expression",
+      "definedIn": "03 §4",
+      "fixable": false
+    },
+    {
+      "code": "E3020",
+      "severity": "error",
+      "category": "state",
+      "message": "状态变量缺少初始值",
+      "messageEn": "State variable has no initial value",
+      "definedIn": "04 §8",
+      "fixable": true
+    },
+    {
+      "code": "E3021",
+      "severity": "error",
+      "category": "state",
+      "message": "记录字段的默认值必须是编译期常量",
+      "messageEn": "Record field default must be a compile-time constant",
+      "definedIn": "03 §4",
+      "fixable": false
+    },
+    {
+      "code": "E3030",
+      "severity": "error",
+      "category": "state",
+      "message": "不变式无法在编译期证明",
+      "messageEn": "Invariant cannot be proven at compile time",
+      "definedIn": "04 §8",
+      "fixable": false
+    },
+    {
+      "code": "E3031",
+      "severity": "error",
+      "category": "state",
+      "message": "触及了被禁止的状态组合",
+      "messageEn": "Forbidden state combination reached",
+      "definedIn": "04 §8",
+      "fixable": false
+    },
+    {
+      "code": "E4001",
+      "severity": "error",
+      "category": "numeric",
+      "message": "字面量超出目标类型范围",
+      "messageEn": "Literal is out of range for the target type",
+      "definedIn": "04 §3",
+      "fixable": true
+    },
+    {
+      "code": "E4002",
+      "severity": "error",
+      "category": "literal",
+      "message": "数组下标越界",
+      "messageEn": "Array index out of bounds",
+      "definedIn": "spec/type-system.md §5",
+      "fixable": false
+    },
+    {
+      "code": "E5012",
+      "severity": "error",
+      "category": "time",
+      "message": "周期无法用 tick 表示（偏差超过 5%）",
+      "messageEn": "Period cannot be represented by the tick (deviation > 5%); nearest feasible",
+      "definedIn": "04 §4",
+      "fixable": true
+    },
+    {
+      "code": "E6001",
+      "severity": "error",
+      "category": "concurrency",
+      "message": "跨上下文访问非原子数据，需要 `critical`",
+      "messageEn": "Non-atomic access across contexts; wrap it in `critical`",
+      "definedIn": "04 §5",
+      "fixable": true
+    },
+    {
+      "code": "E7001",
+      "severity": "error",
+      "category": "memory",
+      "message": "检测到递归调用，本语言禁止递归",
+      "messageEn": "Recursion detected; recursion is not allowed",
+      "definedIn": "04 §2",
+      "fixable": false
+    },
+    {
+      "code": "E7002",
+      "severity": "error",
+      "category": "memory",
+      "message": "同一次调用中两个 `inout` 实参互为别名",
+      "messageEn": "Two `inout` arguments of the same call alias each other",
+      "definedIn": "04 §2",
+      "fixable": false
+    },
+    {
+      "code": "E8001",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "工具链缺失或版本过低",
+      "messageEn": "Toolchain missing or too old",
+      "definedIn": "06 §2",
+      "fixable": false
+    },
+    {
+      "code": "E8002",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "后端尚不支持该构造：{what}",
+      "messageEn": "Backend does not support this construct yet: {what}",
+      "definedIn": "06 §1",
+      "fixable": false
+    },
+    {
+      "code": "E8003",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "不支持的后端：{name}",
+      "messageEn": "Unsupported backend: {name}",
+      "definedIn": "07 §3",
+      "fixable": false
+    },
+    {
+      "code": "E8004",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "引导链编不出来",
+      "messageEn": "Cannot assemble the boot chain",
+      "definedIn": "spec/packages.md §4.5.1",
+      "fixable": false
+    },
+    {
+      "code": "W8001",
+      "severity": "warning",
+      "category": "toolchain",
+      "message": "该核没有真机档入口：产物不会执行任何语言层函数（固件上电后只会空转）",
+      "messageEn": "No firmware entry point: the image never calls any language-level function",
+      "definedIn": "06 §2",
+      "fixable": false
+    },
+    {
+      "code": "E9010",
+      "severity": "error",
+      "category": "pin",
+      "message": "引脚能力不符",
+      "messageEn": "Pin capability mismatch",
+      "definedIn": "13 §3",
+      "fixable": true
+    },
+    {
+      "code": "E9011",
+      "severity": "error",
+      "category": "pin",
+      "message": "同一物理引脚被重复绑定",
+      "messageEn": "Physical pin is bound more than once",
+      "definedIn": "05 §2",
+      "fixable": false
+    },
+    {
+      "code": "E9101",
+      "severity": "error",
+      "category": "package",
+      "message": "同一中断向量被两个包声明",
+      "messageEn": "Same interrupt vector declared by two packages",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9102",
+      "severity": "error",
+      "category": "package",
+      "message": "同一 DMA 通道被两个包占用",
+      "messageEn": "Same DMA channel claimed by two packages",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9103",
+      "severity": "error",
+      "category": "package",
+      "message": "两个包要求互斥的时钟配置",
+      "messageEn": "Two packages require conflicting clock configurations",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9104",
+      "severity": "error",
+      "category": "package",
+      "message": "时钟配置超出芯片能力：{detail}",
+      "messageEn": "Clock configuration exceeds chip capability: {detail}",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9110",
+      "severity": "error",
+      "category": "package",
+      "message": "外设与引脚复用冲突",
+      "messageEn": "Peripheral/pin alternate-function conflict",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9120",
+      "severity": "error",
+      "category": "package",
+      "message": "依赖组合的资源估算超过芯片容量",
+      "messageEn": "Estimated resource use exceeds chip capacity",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9130",
+      "severity": "error",
+      "category": "package",
+      "message": "依赖版本无法求解（同一包只能有一个版本）",
+      "messageEn": "Dependency versions cannot be resolved (one version per package)",
+      "definedIn": "07 §3",
+      "fixable": true
+    },
+    {
+      "code": "E9131",
+      "severity": "error",
+      "category": "package",
+      "message": "`zl.lock` 与 `zl.toml` 不一致",
+      "messageEn": "`zl.lock` is out of sync with `zl.toml`",
+      "definedIn": "07 §3",
+      "fixable": true
+    },
+    {
+      "code": "E9132",
+      "severity": "error",
+      "category": "package",
+      "message": "一次构建至多一个 chip 包与一个 board 包",
+      "messageEn": "At most one chip and one board package per build",
+      "definedIn": "07 §3",
+      "fixable": false
+    },
+    {
+      "code": "E9133",
+      "severity": "error",
+      "category": "package",
+      "message": "依赖图存在环",
+      "messageEn": "Dependency graph contains a cycle",
+      "definedIn": "07 §1",
+      "fixable": false
+    },
+    {
+      "code": "E9134",
+      "severity": "error",
+      "category": "package",
+      "message": "导入路径不合法：{detail}",
+      "messageEn": "Invalid import path: {detail}",
+      "definedIn": "07 §5",
+      "fixable": false
+    },
+    {
+      "code": "E9140",
+      "severity": "error",
+      "category": "package",
+      "message": "清单缺少必填字段：{field}",
+      "messageEn": "Manifest is missing a required field: {field}",
+      "definedIn": "spec/packages.md §3",
+      "fixable": true
+    },
+    {
+      "code": "E9141",
+      "severity": "error",
+      "category": "package",
+      "message": "包名不合规：{detail}",
+      "messageEn": "Package name is not compliant: {detail}",
+      "definedIn": "spec/packages.md §2",
+      "fixable": true
+    },
+    {
+      "code": "E9142",
+      "severity": "error",
+      "category": "package",
+      "message": "版本不是合法的语义化版本：{version}",
+      "messageEn": "Version is not valid semver: {version}",
+      "definedIn": "spec/packages.md §6",
+      "fixable": true
+    },
+    {
+      "code": "E9143",
+      "severity": "error",
+      "category": "package",
+      "message": "未知的包种类：{kind}",
+      "messageEn": "Unknown package kind: {kind}",
+      "definedIn": "spec/packages.md §1",
+      "fixable": true
+    },
+    {
+      "code": "E9144",
+      "severity": "error",
+      "category": "package",
+      "message": "该种类的必备文件缺失：{path}",
+      "messageEn": "Required file for this kind is missing: {path}",
+      "definedIn": "spec/packages.md §2",
+      "fixable": true
+    },
+    {
+      "code": "E9145",
+      "severity": "error",
+      "category": "package",
+      "message": "`chip.toml` 缺少关键字段：{field}",
+      "messageEn": "`chip.toml` is missing a key field: {field}",
+      "definedIn": "spec/packages.md §4",
+      "fixable": true
+    },
+    {
+      "code": "E9146",
+      "severity": "error",
+      "category": "package",
+      "message": "依赖声明非法：{detail}",
+      "messageEn": "Invalid dependency declaration: {detail}",
+      "definedIn": "spec/packages.md §3",
+      "fixable": true
+    },
+    {
+      "code": "E9147",
+      "severity": "error",
+      "category": "package",
+      "message": "工具链版本不满足本包要求",
+      "messageEn": "This package requires zl {required}, current toolchain is {current}",
+      "definedIn": "spec/packages.md §6",
+      "fixable": false
+    },
+    {
+      "code": "E9148",
+      "severity": "error",
+      "category": "package",
+      "message": "`SOURCE` 缺少来源或许可证信息",
+      "messageEn": "`SOURCE` lacks provenance or license information",
+      "definedIn": "spec/packages.md §5",
+      "fixable": true
+    },
+    {
+      "code": "E9149",
+      "severity": "error",
+      "category": "package",
+      "message": "包名使用了保留名字：{name}",
+      "messageEn": "Package name uses a reserved name: {name}",
+      "definedIn": "spec/packages.md §2",
+      "fixable": true
+    },
+    {
+      "code": "E9201",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "RS-485 方向控制缺失：需要 DE 引脚与 TC 能力",
+      "messageEn": "RS-485 direction control missing: DE pin and TC capability required",
+      "definedIn": "05 §6.1",
+      "fixable": false
+    },
+    {
+      "code": "E9202",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "半双工冲突：接收处理器中不能发送",
+      "messageEn": "Half-duplex conflict: cannot transmit inside an RX handler",
+      "definedIn": "05 §6.1",
+      "fixable": false
+    },
+    {
+      "code": "E9203",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "波特率误差超过 2%",
+      "messageEn": "Baud rate error exceeds 2%; suggestion",
+      "definedIn": "05 §6.3",
+      "fixable": true
+    },
+    {
+      "code": "E9204",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "定时器资源冲突（同定时器频率必须一致，或该芯片不支持请求的能力）",
+      "messageEn": "Timer resource conflict (one timer shares its frequency; or capability unsupported)",
+      "definedIn": "05 §6.5",
+      "fixable": false
+    },
+    {
+      "code": "E9205",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "`I2c.Master` 必须声明 `timeout`",
+      "messageEn": "`I2c.Master` requires an explicit `timeout`",
+      "definedIn": "05 §6.2",
+      "fixable": true
+    },
+    {
+      "code": "E9206",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "缓冲容量未声明或不满足对齐与预算",
+      "messageEn": "Buffer capacity not declared, or alignment/budget unsatisfied",
+      "definedIn": "05 §4",
+      "fixable": true
+    },
+    {
+      "code": "E9207",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "事件处理器不满足有界约束",
+      "messageEn": "Event handler violates the bounded-work rule",
+      "definedIn": "05 §4",
+      "fixable": false
+    },
+    {
+      "code": "E9208",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "未定义的外设种类",
+      "messageEn": "Unknown peripheral kind",
+      "definedIn": "05 §2",
+      "fixable": false
+    },
+    {
+      "code": "E9209",
+      "severity": "error",
+      "category": "peripheral",
+      "message": "缺少所需定时资源（微秒时间服务或状态超时）",
+      "messageEn": "Required timer resource unavailable (µs service or stall)",
+      "definedIn": "05 §6.6",
+      "fixable": false
+    },
+    {
+      "code": "E9210",
+      "severity": "error",
+      "category": "periph",
+      "message": "外设配置参数不合法",
+      "messageEn": "Invalid peripheral config parameter {name} for {kind}",
+      "definedIn": "05 §2",
+      "fixable": false
+    },
+    {
+      "code": "E9211",
+      "severity": "error",
+      "category": "periph",
+      "message": "外设配置参数取值不合法",
+      "messageEn": "Invalid value for peripheral config parameter {kind}.{name}",
+      "definedIn": "05 §2.1",
+      "fixable": false
+    },
+    {
+      "code": "E9301",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "烧写工具缺失或版本不符",
+      "messageEn": "Programmer tool missing or version mismatch",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9302",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "探针命令模板不合法",
+      "messageEn": "Invalid probe command template",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9303",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "产物与探针要求的格式不符",
+      "messageEn": "Artifact format does not match the probe",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9304",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "产物超出芯片 Flash 范围",
+      "messageEn": "Artifact falls outside the chip flash range",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9305",
+      "severity": "error",
+      "category": "package",
+      "message": "找不到探针包：清单里没有默认探针，也没有 --probe",
+      "messageEn": "No probe package: the manifest declares no default probe and --probe was not given",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9306",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "烧写失败",
+      "messageEn": "Flashing failed",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9307",
+      "severity": "error",
+      "category": "package",
+      "message": "探针包字段缺失或非法",
+      "messageEn": "Probe package field missing or invalid",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9308",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "探针不具备该能力",
+      "messageEn": "Probe does not provide this capability",
+      "definedIn": "07 §4.1",
+      "fixable": false
+    },
+    {
+      "code": "E9309",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "探针命令用法错误：{what}",
+      "messageEn": "Probe command usage error: {what}",
+      "definedIn": "15 §6.2",
+      "fixable": false
+    },
+    {
+      "code": "E9320",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "该探针后端不支持这个动作：{what}",
+      "messageEn": "This probe backend does not support this action: {what}",
+      "definedIn": "15 §6.2",
+      "fixable": false
+    },
+    {
+      "code": "E9321",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "探针不在（没有可用的设备）",
+      "messageEn": "No probe present (no usable device)",
+      "definedIn": "15 §6.2",
+      "fixable": false
+    },
+    {
+      "code": "E9322",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "探针操作失败：{what}",
+      "messageEn": "Probe operation failed: {what}",
+      "definedIn": "15 §6.2",
+      "fixable": false
+    },
+    {
+      "code": "E9310",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "找不到指令集包",
+      "messageEn": "Instruction-set package not found",
+      "definedIn": "07 §4.2",
+      "fixable": false
+    },
+    {
+      "code": "E9311",
+      "severity": "error",
+      "category": "package",
+      "message": "指令集包字段缺失或非法",
+      "messageEn": "Instruction-set package field missing or invalid",
+      "definedIn": "07 §4.2",
+      "fixable": false
+    },
+    {
+      "code": "E9312",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "该目标不支持浮点：{what}",
+      "messageEn": "This target has no FPU: {what}",
+      "definedIn": "07 §4.2",
+      "fixable": false
+    },
+    {
+      "code": "E9313",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "该目标没有可用的整数除法：{target}",
+      "messageEn": "This target has no usable integer division: {target}",
+      "definedIn": "07 §4.2",
+      "fixable": false
+    },
+    {
+      "code": "H1001",
+      "severity": "error",
+      "category": "hardware",
+      "message": "开漏总线缺上拉声明",
+      "messageEn": "Open-drain bus lacks a declared pull-up",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1002",
+      "severity": "error",
+      "category": "hardware",
+      "message": "同一网络存在多个输出驱动",
+      "messageEn": "Multiple output drivers on one net",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1003",
+      "severity": "error",
+      "category": "hardware",
+      "message": "引脚指派冲突",
+      "messageEn": "Pin assignment conflict",
+      "definedIn": "13 §3",
+      "fixable": true
+    },
+    {
+      "code": "H1004",
+      "severity": "error",
+      "category": "hardware",
+      "message": "电平不兼容",
+      "messageEn": "Incompatible logic levels",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1010",
+      "severity": "error",
+      "category": "hardware",
+      "message": "LED 无限流声明或超出 IO 驱动能力",
+      "messageEn": "LED lacks a series resistor, or exceeds IO drive strength",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1011",
+      "severity": "warning",
+      "category": "hardware",
+      "message": "按键无上拉/下拉，且未启用内部上拉",
+      "messageEn": "Button has no pull-up/pull-down and internal pull-up is off",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1012",
+      "severity": "error",
+      "category": "hardware",
+      "message": "晶振缺负载电容声明",
+      "messageEn": "Crystal lacks a load-capacitor declaration",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1013",
+      "severity": "error",
+      "category": "hardware",
+      "message": "复位或 BOOT 引脚配置不当",
+      "messageEn": "Reset or BOOT pin misconfigured",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1020",
+      "severity": "error",
+      "category": "hardware",
+      "message": "RS-485 缺收发器或缺终端声明",
+      "messageEn": "RS-485 lacks transceiver or termination declaration",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1021",
+      "severity": "error",
+      "category": "hardware",
+      "message": "CAN 缺收发器或缺终端声明",
+      "messageEn": "CAN lacks transceiver or termination declaration",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1030",
+      "severity": "error",
+      "category": "hardware",
+      "message": "电源电流汇总超过电源轨能力",
+      "messageEn": "Aggregate current exceeds the rail capability",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1031",
+      "severity": "warning",
+      "category": "hardware",
+      "message": "板级包要求去耦但未声明",
+      "messageEn": "Decoupling required by the board package but not declared",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1040",
+      "severity": "error",
+      "category": "hardware",
+      "message": "芯片必需引脚未处理（VDDA / VCAP 等）",
+      "messageEn": "Required chip pin is unhandled (VDDA / VCAP …)",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1050",
+      "severity": "error",
+      "category": "hardware",
+      "message": "声明的外部时钟源与实际器件不符",
+      "messageEn": "Declared external clock source does not match the part",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "H1090",
+      "severity": "error",
+      "category": "hardware",
+      "message": "声明要求无法满足（缺元件库、封装或手册参数）",
+      "messageEn": "Declaration cannot be satisfied (missing library, package or datasheet parameter)",
+      "definedIn": "13 §5",
+      "fixable": false
+    },
+    {
+      "code": "W1005",
+      "severity": "warning",
+      "category": "syntax",
+      "message": "混用不同类运算符，建议加括号",
+      "messageEn": "Mixed operator classes; add parentheses",
+      "definedIn": "03 §5",
+      "fixable": true
+    },
+    {
+      "code": "W3008",
+      "severity": "warning",
+      "category": "state",
+      "message": "同一迁移中状态变量被多次赋值",
+      "messageEn": "State variable assigned more than once in one transition",
+      "definedIn": "04 §8",
+      "fixable": false
+    },
+    {
+      "code": "W3010",
+      "severity": "warning",
+      "category": "state",
+      "message": "不可达状态",
+      "messageEn": "Unreachable state",
+      "definedIn": "04 §8",
+      "fixable": true
+    },
+    {
+      "code": "W3011",
+      "severity": "warning",
+      "category": "state",
+      "message": "自锁状态：没有有效出边",
+      "messageEn": "Self-locked state: no effective outgoing transition",
+      "definedIn": "04 §8",
+      "fixable": false
+    },
+    {
+      "code": "W3021",
+      "severity": "warning",
+      "category": "state",
+      "message": "状态变量在某个任务中既未读也未写",
+      "messageEn": "State variable neither read nor written in a task",
+      "definedIn": "04 §8",
+      "fixable": false
+    },
+    {
+      "code": "W5010",
+      "severity": "warning",
+      "category": "time",
+      "message": "周期已量化到邻近 tick",
+      "messageEn": "Period quantized to the nearest tick (actual {actual})",
+      "definedIn": "04 §4",
+      "fixable": true
+    },
+    {
+      "code": "W9140",
+      "severity": "warning",
+      "category": "package",
+      "message": "未知 feature",
+      "messageEn": "Unknown feature",
+      "definedIn": "07 §3",
+      "fixable": true
+    },
+    {
+      "code": "E2006",
+      "severity": "error",
+      "category": "language",
+      "message": "`dbg` 必须显式绑定到一个已声明的 `Uart` 族外设",
+      "messageEn": "dbg must bind to a declared Uart peripheral",
+      "definedIn": "spec/stdlib.md",
+      "fixable": false
+    },
+    {
+      "code": "E9330",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "缺少固件清单文件：{path}",
+      "messageEn": "Firmware manifest file missing: {path}",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    },
+    {
+      "code": "E9331",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "固件清单字段缺失或非法：{field}",
+      "messageEn": "Firmware manifest field missing or invalid: {field}",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    },
+    {
+      "code": "E9332",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "签名块缺失、非法或与清单不符：{path}",
+      "messageEn": "Signature block missing, invalid, or inconsistent with the manifest: {path}",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    },
+    {
+      "code": "E9333",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "固件摘要不符（产物被改动或读回不一致）：{artifact}",
+      "messageEn": "Firmware digest mismatch (artifact changed or readback differs): {artifact}",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    },
+    {
+      "code": "E9334",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "拒绝版本回退：清单版本 {version} 比记录版本旧",
+      "messageEn": "Version rollback refused: manifest version {version} is older than the recorded version",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    },
+    {
+      "code": "E9335",
+      "severity": "error",
+      "category": "toolchain",
+      "message": "缺少或非法的签名输入：{what}",
+      "messageEn": "Missing or invalid signing input: {what}",
+      "definedIn": "15 §6.4",
+      "fixable": false
+    }
+  ]
+}

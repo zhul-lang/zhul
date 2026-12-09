@@ -1,0 +1,51 @@
+# 事实来源（zhul/esp32c6-serial）
+
+**协议实现不在这里**：`protocol = "esp-rom"` 的实现与它引用的每一行 esptool 原文都在
+`crates/zl-esp-rom/src/lib.rs`（模块头有完整的"事实 → 文件:行"表），
+`packages/probe/zhul/esp32c3-serial/vendor/` 里存着 esptool v4.8.1 的逐字节原文副本
+（`loader.py` / `reset.py` / `cmds.py` / `util.py` / `targets/esp32*.py` / `__init__.py`，
+URL + ref + SHA-256 见那份 `SOURCE`）。本包与 `zhul/esp32c3-serial` **共用同一份实现**。
+
+本包自己的两件事：**① 这是哪一种口 ② 复位序列走哪一套。**
+
+## 1 与 C3 探针的差别（都是数据，不是代码）
+
+| 项 | `zhul/esp32c3-serial` | `zhul/esp32c6-serial` | 依据 |
+| --- | --- | --- | --- |
+| `interface` | `usb-serial-jtag`（芯片内置） | `uart`（外置 **CH343**） | 真板实测：`/dev/cu.usbmodem5CCD0033801`，USB 设备名 `USB Single Serial`；`esptool chip_id` 打印的是 `Serial port`（不是 USB-JTAG 那条），且 `UARTDEV_BUF_NO = 0x00`（`zl flash` 的 `uartNo=0`、`usbJtagSerial=false`） |
+| 复位序列 | `USBJTAGSerialReset`（`reset.py:110-131`） | **`ClassicReset`（`reset.py:86-99`）** | 芯片包 `[boot.esp-rom].usb_serial_jtag = false` ⇒ `Rom::connect_with(false)` 走 `classic_reset()`（`crates/zl-esp-rom/src/lib.rs`）。**真板实测**：`DTR=0 → RTS=1 → 100 ms → DTR=1 → RTS=0 → 50 ms → DTR=0` 后第一轮 `SYNC` 就成功（`resetSteps` 在报告里） |
+| 每型号事实 | 芯片包 `espressif/esp32c3` 的 `[boot.esp-rom]` | 芯片包 `espressif/esp32c6` 的 `[boot.esp-rom]`（`app_offset=0x10000`、`magic=0x2CE0806F`、`chip_id=13`、`magic_reg=0x40001000`） | 见那份 SOURCE；**两个型号的数字不同**，实现按包取值（`Rom::identify_with(&boot.magic, boot.chip_id)`） |
+
+## 2 入库的 C6 专属原文
+
+| 入库路径 | 上游路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| `vendor/esptool-targets-esp32c6.py` | `esptool/targets/esp32c6.py`（esptool tag **v4.8.1**，commit `8567885ff1e8549439e55a188a3ee3cbdf1d495b`） | 7540 | `0db60a771d8439a24c8ae9d2e4b0409e2356e99e0e87e0cf757055560a73f854` |
+
+许可证：**GPL-2.0-or-later**（文件头 `SPDX-License-Identifier: GPL-2.0-or-later`，**未改动**）。
+只作事实核对入库，**不进任何二进制、不做构建依赖**。
+
+它给出的 C6 事实（本包/芯片包引用的都在里面）：
+`IMAGE_CHIP_ID = 13`（`:16`）、`IROM_MAP_START/END = 0x42000000/0x42800000`、
+`DROM_MAP_START/END = 0x42800000/0x43000000`（`:18-21`）、
+`BOOTLOADER_FLASH_OFFSET = 0x0`（`:23`）、`CHIP_DETECT_MAGIC_VALUE = [0x2CE0806F]`（`:26`）、
+`MEMORY_MAP`（`:96-108`）、LP_WDT 三个寄存器与钥匙（`:89-93`）、
+`UARTDEV_BUF_NO = 0x4087F580`（`:83`）、`get_crystal_freq() = 40`（`:131-134`）、
+"GPIO 12/13 是 USB-Serial/JTAG"（`:227-233`）。
+
+## 3 真板实测记录（2026-10-20）
+
+* **芯片**：`esptool 4.8.1 chip_id` → `Chip is ESP32-C6 (QFN40) (revision v0.2)`；
+  `Crystal is 40MHz`；`BASE MAC: e8:f6:0a:fc:cf:20`。
+* **Flash 布局**（`READ_FLASH` 原样读回）：`0x0` = 出厂 IDF v5.2-dev 二级引导
+  （扩展头 chip_id = 13）、`0x8000` = 分区表（`nvs 0x9000/0x6000`、`phy_init 0xF000/0x1000`、
+  `factory 0x10000/0x100000`）、`0x10000` = 出厂应用（`blink`）。**我们只写 0x10000**。
+* **烧写**：`zl flash … --probe zhul/esp32c6-serial --port /dev/cu.usbmodem5CCD0033801`
+  ⇒ `written=131120`、`mismatches=0`、`readbackChecked=true`，10 步全 ok
+  （`check-chip-facts` / `check-range` / `open-port` / `enter-download-mode` / `identify` /
+  `disable-watchdogs` / `spi-attach` / `flash` / `reenter-download-mode` / `readback`）。
+* **`disable-watchdogs` 这一步在本形态下是"没写"**：`UARTDEV_BUF_NO != 3`
+  （不是内置 USB-JTAG）⇒ 按 esptool 的 `disable_watchdogs` 只在 USB-JTAG 形态下写那些寄存器，
+  报告里 `watchdogsDisabled=false` + 一条说明。**这不是跳过安全检查**：应用自己在启动时关 RTC WDT。
+* **不覆盖 0x0 / 0x8000**：本探针只写 `app_offset`；出厂引导与分区表留着 —— 应用能起来
+  靠的正是它们（本机实测引导日志 `Loaded app from partition at offset 0x10000`）。

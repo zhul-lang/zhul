@@ -1,0 +1,12 @@
+[package]
+name        = "test-double"
+version     = "0.1.0"
+kind        = "app"
+description = "语言级测试替身示例：bind + FakeGpio/FakeAnalog，不需要硬件"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["test", "bind", "fake"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }

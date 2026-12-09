@@ -1,0 +1,426 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+#
+# 能力表说明：**上拉/下拉输入** —— 走 C6 的 ROM API（地址与出处见本包 SOURCE 的 ROM 符号表）：
+# `gpio_pad_pullup`（`0x400006fc`，`rom.ld:271`）与 **`gpio_pad_pulldown`（`0x400006f8`，`rom.ld:270`）**，
+# 原型见 `esp_rom/include/esp32c6/rom/gpio.h`；`registers.c` 的 `zl_gpio_init_input_pin()` 按 `pull`
+# 参数调用它们。⇒ 凡标 `Gpio.InputPullUp` 的脚同时标 `Gpio.InputPullDown`（2026-10-30）。
+#
+# ⚠ 本文件**不是** `zl svd` 生成的：本机没有 ESP32-C6 的厂商 SVD（`esp32c6.svd` 未入库、
+# 不在 `/tmp/esp-idf` 的 sparse checkout 里），所以 `[pin.*]` / `[chip]` / `[image.esp_app]`
+# / `[boot.esp-rom]` **全部手写**，每个数值都在 `SOURCE` 里逐条给了出处（文件:行）。
+# 缺失的项在 `SOURCE` 的「未取到 / 不实现」一节里点名列着，**不填默认值**。
+
+[chip]
+name = "espressif/esp32c6"
+target = "zhul/rv32imac"
+cpu = "rv32imac"
+has_thumb2 = false
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+# Flash 映射窗（IROM）：`0x42000000..0x42800000` = 8 MiB
+#   出处：esptool v4.8.1 `targets/esp32c6.py:18-19`（IROM_MAP_START/END）；
+#   esp-idf v5.1.4 `components/esp_system/ld/esp32c6/memory.ld.in:52-53` 的 `irom_seg`
+#   org = `0x42000020`（0x20 是应用镜像头/段表留位，见同文件 §"0x20 offset above is a
+#   convenience for the app binary image generation"）。
+flash_origin = 0x42000000
+flash_len = 0x800000
+# DRAM/IRAM 同址（C6：`SRAM_IRAM_START == SRAM_DRAM_START == 0x40800000`，`I_D_SRAM_OFFSET = 0`）
+#   出处：esp-idf v5.1.4 `components/esp_system/ld/esp32c6/memory.ld.in:23-27`；
+#   窗口上限 512 KiB 出处：esptool v4.8.1 `targets/esp32c6.py:96`（MEMORY_MAP 的
+#   `[0x40800000, 0x40880000, "DRAM"]` / `"IRAM"`）。
+#   **注意**：二级引导把自己的静态数据放在高地址（`memory.ld.in:27` 的
+#   `SRAM_DRAM_END = 0x4086E610`），应用可用到 0x40880000 —— 本节只写**硬件窗口**。
+ram_origin = 0x40800000
+ram_len = 0x80000
+# ROM（`IROM_MASK`，只读、不是 SRAM）：`0x40000000..0x4004AC00`
+#   出处：esptool v4.8.1 `targets/esp32c6.py:97-99`（MEMORY_MAP 的 IROM_MASK / DROM_MASK）。
+rom_origin = 0x40000000
+rom_len = 0x4AC00
+# CPU 160 MHz：**真实板实测**（本机 ESP32-C6 rev v0.2，2026-10-20 引导日志原文
+#   `I (169) cpu_start: cpu freq: 160000000 Hz`）＋ esp-idf v5.1.4
+#   `components/hal/esp32c6/include/hal/clk_tree_ll.h:31`（`CLK_LL_PLL_160M_FREQ_MHZ (160)`）。
+cpu_hz = 160000000
+max_sysclk_hz = 160000000
+image = "esp-app"
+
+# ── 应用镜像的段表打包规则（`zl build` 产 `app.espimage.bin` 时读这一段）──────────
+# 每颗芯片各不相同：`chip_id` / MMU 页大小 / flash 窗口（来源 esptool `targets/esp32c6.py`）。
+[image.esp_app]
+artifact        = "app.espimage.bin"
+# `IMAGE_CHIP_ID = 13`：esptool v4.8.1 `targets/esp32c6.py:16`。
+# **真实板交叉验证**：本机出厂固件（偏移 0x0 的二级引导、0x10000 的应用）的扩展头
+# 第 12..13 字节都是 `0d 00` = 13（2026-10-20 用 READ_FLASH 读回）。
+chip_id         = 13
+# 应用镜像头里的 SPI 两字节**不被二级引导使用**（引导从它自己的头取 SPI 参数）：
+# 本机出厂应用头是 `mode = 2 (dio)`、`size|freq = 0x10 (2MB|40MHz)`。
+# 这里照 IDF 的实际值写（`elf2image` 缺省是 qio+1MB，但 IDF 构建传的是 dio+2MB，
+# 见 esp-idf `components/esptool_py/project_include.cmake` 与出厂镜像头实测）。
+flash_mode      = 2
+flash_size_freq = 0x10
+append_digest   = true
+# flash 段的 MMU 页对齐 = 64 KiB（C6 的 flash MMU 页 64 KiB；esptool `bin_image.py` 的
+# `IROM_ALIGN = 65536`；二级引导的映射按 `MMU_FLASH_MASK` 页对齐，见 esp-idf v5.1.4
+# `components/bootloader_support/src/bootloader_utility.c:850-876`）。
+mmu_page_align  = 0x10000
+# flash 窗口（与 [chip] 的 flash_origin/flash_len 同源）：IROM `0x42000000..0x42800000`、
+# DROM `0x42800000..0x43000000`（esptool v4.8.1 `targets/esp32c6.py:18-21`）。
+# **注意 DROM 与 C3 不同**（C3 是 `0x3C000000`）—— 不许照抄 C3。
+irom_origin     = 0x42000000
+irom_len        = 0x800000
+drom_origin     = 0x42800000
+drom_len        = 0x800000
+source          = "espressif/esptool v4.8.1（本机 pip 副本 /tmp/esptool_venv，targets/esp32c6.py:16/18-21/96-99）；esp-idf v5.1.4（commit d7b0a45ddbddbac53afb4fc28168f9f9259dbb79）components/esp_system/ld/esp32c6/memory.ld.in、components/bootloader_support/src/bootloader_utility.c:850-876；应用镜像头两字节取自本机出厂应用（READ_FLASH 0x10000 实测）"
+
+[pin.gpio0]
+port = "A"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio3]
+port = "A"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio4]
+port = "A"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio5]
+port = "A"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio6]
+port = "A"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio7]
+port = "A"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio8]
+port = "A"
+bit = 8
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio9]
+port = "A"
+bit = 9
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio10]
+port = "A"
+bit = 10
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio11]
+port = "A"
+bit = 11
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio12]
+port = "A"
+bit = 12
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio13]
+port = "A"
+bit = 13
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio14]
+port = "A"
+bit = 14
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio15]
+port = "A"
+bit = 15
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio16]
+port = "A"
+bit = 16
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485"]
+
+# UART0 的 U0TXD：**真实板实测**（2026-10-20）—— 出厂 IDF v5.2 引导日志与
+#   应用日志都从这条 CH343 串口出来，而 `zl` 的 UART 挂钩走 ROM 控制台
+#   （`uart_tx_one_char2`），不重配引脚/波特率 ⇒ 这两个脚只是**声明**。
+
+[pin.gpio17]
+port = "A"
+bit = 17
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485"]
+
+# UART0 的 U0RXD：**真实板实测**（2026-10-20）—— 出厂 IDF v5.2 引导日志与
+#   应用日志都从这条 CH343 串口出来，而 `zl` 的 UART 挂钩走 ROM 控制台
+#   （`uart_tx_one_char2`），不重配引脚/波特率 ⇒ 这两个脚只是**声明**。
+
+[pin.gpio18]
+port = "A"
+bit = 18
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio19]
+port = "A"
+bit = 19
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio20]
+port = "A"
+bit = 20
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio21]
+port = "A"
+bit = 21
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio22]
+port = "A"
+bit = 22
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio23]
+port = "A"
+bit = 23
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio24]
+port = "A"
+bit = 24
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio25]
+port = "A"
+bit = 25
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio26]
+port = "A"
+bit = 26
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio27]
+port = "A"
+bit = 27
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio28]
+port = "A"
+bit = 28
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio29]
+port = "A"
+bit = 29
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio30]
+port = "A"
+bit = 30
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+# ESP32-C6 的 **ROM 下载协议**事实（每型号；来源 espressif/esptool v4.8.1 的原文，
+# 逐条文件:行 见本包 `SOURCE` 与 `crates/zl-esp-rom/src/lib.rs` 的模块头）。
+# 走 `protocol = "esp-rom"` 的探针（`zhul/esp32c6-serial`）读这一段。
+[boot.esp-rom]
+# 应用镜像的烧写偏移。**两个来源都指向 0x10000**：
+#   ① 本机这块板的**分区表实测**（READ_FLASH 0x8000 读回 3 条：
+#      nvs 0x9000/0x6000、phy_init 0xF000/0x1000、factory **0x10000**/0x100000，
+#      CSV 表头 magic 0xAA50）；
+#   ② esp-idf 默认单 app 表 `components/partition_table/partitions_singleapp.csv`（factory 0x10000）。
+# **不要覆盖 0x0 与 0x8000**：0x0 是这颗板子上**已经在跑**的 IDF v5.2 二级引导
+# （本机实测引导日志：`ESP-IDF v5.2-dev-2756`，`Loaded app from partition at offset 0x10000`），
+# 我们只把自己的应用镜像写进 factory 分区。
+app_offset      = 0x10000
+# 芯片识别魔数寄存器地址：esptool v4.8.1 `loader.py:275`（CHIP_DETECT_MAGIC_REG_ADDR = 0x40001000）
+magic_reg       = 0x40001000
+# ESP32-C6 的魔数：esptool v4.8.1 `targets/esp32c6.py:23`（CHIP_DETECT_MAGIC_VALUE = [0x2CE0806F]）
+magic           = [0x2CE0806F]
+# GET_SECURITY_INFO 的 chip_id = IMAGE_CHIP_ID：esptool v4.8.1 `targets/esp32c6.py:16`
+chip_id         = 13
+# **不是**内置 USB Serial/JTAG：这块板子是 CH343（USB 设备名 `USB Single Serial`），
+# 下载模式靠 DTR/RTS（esptool `reset.py` 的 ClassicReset：DTR→IO0、RTS→EN）。
+usb_serial_jtag = false
+activation      = "CH343 的 DTR/RTS 自动复位进下载（esptool ClassicReset：DTR=IO0、RTS=EN）；**本机实测 4.8.1 能自动进去**（chip_id 读成功、上传 stub 成功）。手动兜底：按住 BOOT → 点一下 RST → 松开 BOOT。"
+source          = "espressif/esptool v4.8.1：loader.py:275（CHIP_DETECT_MAGIC_REG_ADDR）、targets/esp32c6.py:16/23（IMAGE_CHIP_ID=13、CHIP_DETECT_MAGIC_VALUE）、targets/esp32c6.py:89-91（LP_WDT：RWDT_CONFIG0=+0x0、WPROTECT=+0x18、WKEY=0x50D83AA1）、reset.py 的 ClassicReset；板级事实（分区表/出厂引导版本/CH343）来自本机真板 READ_FLASH 与串口日志（2026-10-20）"
+
+# ── 分区表（`[boot.idf]`）：表在哪、条目怎么摆 ─────────────────────────────────
+#
+# **这一段只有两件事**（schema 与 C3 同名段相同，`spec/packages.md` §4.8）：
+#   ① 分区表在 Flash 里的位置（0x8000 / 一个扇区）；
+#   ② 表里的条目（`[boot.idf.partition.*]`，字段与 IDF 的 `partitions_*.csv` 一一对应：
+#      label / type / subtype / offset / size）。
+# 读它的有两处：`zl flash --partition-table auto`（**按本段打包**并烧到 `partition_table_offset`）
+# 与 `zl build --boot-chain`（C3 那条合并镜像链）。
+#
+# **故意不写 `bootloader_offset` / `bootloader_*`**：这颗板子的二级引导是**出厂固件**
+# （IDF v5.2-dev，`Loaded app from partition at offset 0x10000`，真板实测），本仓库**不收录**
+# 别人编的引导二进制（许可证理由见 `spec/packages.md` §4.5）。缺这几条 ⇒ `zl build --boot-chain`
+# 仍然点名 `E8004`（不静默产出一个"能烧但跑不起来"的镜像）；
+# 而 `zl probe flash` 的镜像形状判定（`classify_flash_image`）要 `bootloader_offset` **与**
+# `partition_table_offset` 同时在场才生效 ⇒ C6 的 `app.espimage.bin` 仍按裸应用烧到 0x10000，
+# 与加这一段之前**行为相同**（`examples/wifi-ap-c6` / `ble-advertise-c6` 的镜像 SHA-256 逐字节不变）。
+[boot.idf]
+# 分区表偏移 0x8000：esp-idf v5.1.4 `components/partition_table/Kconfig.projbuild`
+#   （`PARTITION_TABLE_OFFSET` 缺省 0x8000）+ 本机这块板的**出厂表实测**（READ_FLASH 0x8000
+#   读回 3 条：nvs 0x9000/0x6000、phy_init 0xF000/0x1000、factory 0x10000/0x100000，表头
+#   magic 0x50AA）—— 两个来源同一个数。
+partition_table_offset     = 0x8000
+# 分区表占的 Flash 空间 = 一个擦除扇区（`gen_esp32part.py` 的 `PARTITION_TABLE_SIZE = 0x1000`；
+# 表本身最多 `MAX_PARTITION_LENGTH = 0xC00` 字节，其余补 `0xFF`）。
+partition_table_flash_size = 0x1000
+# 偏移对齐（`gen_esp32part.py` 的 `ALIGNMENT[APP_TYPE] = 0x10000` / `[DATA_TYPE] = 0x1000`）。
+app_align                  = 0x10000
+data_align                 = 0x1000
+source                     = "esp-idf v5.1.4（commit d7b0a45ddbddbac53afb4fc28168f9f9259dbb79）：components/partition_table/Kconfig.projbuild（PARTITION_TABLE_OFFSET 缺省 0x8000）、components/partition_table/gen_esp32part.py（PARTITION_TABLE_SIZE / MAX_PARTITION_LENGTH / ALIGNMENT）、components/bootloader_support/src/flash_partitions.c（esp_partition_table_verify：魔数 0x50AA、MD5 条目、0xFFFF 结束标记）；出厂表三条条目与 offset 由本机真板 READ_FLASH 0x8000 实测复核（2026-10-20）；factory 扩到 3 MiB 的理由见下面那条注释（16 MiB 是板级包实测值）"
+
+# 条目：**前两条与出厂表逐字节相同**（nvs 0x9000/0x6000、phy_init 0xF000/0x1000），
+# 第三条 factory 从出厂的 1 MiB（0x100000）**扩到 0x1D0000**（= 0x200000 − 0x10000 − 0x1000
+# − 0x10000，装得下 1900544 B 的应用镜像）：
+#   · 为什么必须扩：BLE 镜像已经 1037840 B（离 1 MiB 只剩 7392 B），而 OpenThread 的
+#     `.text` 约 577 KB、ZBOSS 栈约 526+90 KB —— 1 MiB 装不下（数字与出处见
+#     `vendor/idf/SOURCE.md` §2.3）；
+#   · **为什么只扩到 2 MiB 边界**（现在 factory 到 0x1E0000、`zb_fct` 64 KiB、`zb_storage`
+#     顶到 0x200000；不是 3 MiB）：这颗板子的二级引导是**出厂固件**，
+#     它自己报的 Flash 容量是 **2 MB** —— 本机真板实测的引导日志原文（2026-10-21）：
+#       `I (37) boot.esp32c6: SPI Flash Size : 2MB`
+#       `I (73) boot:  2 factory          factory app      00 00 00010000 00100000`
+#     把 factory 写到 0x200000 之外（本轮先试过 3 MiB = 0x300000）时，引导起来**没有任何
+#     输出、应用不跑**（`esp_partition_table_verify()` 判表越界就停在引导里）；把表改回
+#     ≤ 0x200000 立刻恢复（同一条日志重新出现 `Loaded app from partition at offset 0x10000`）。
+#     ⇒ **2 MiB 是这块板子当前引导的硬上限**，不是 Flash 器件容量（器件是 16 MiB，
+#     板级包 `[flash] len = 0x1000000` 实测）。要突破得换一份 16 MB 的二级引导（本仓库不收录，
+#     见 `spec/packages.md` §4.5 的许可证理由），不在本轮范围；
+#   · 为什么不动 nvs 的 offset/size：PHY 校准数据存在 NVS 里（`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y`），
+#     挪它等于让每次上电做全量校准 —— 与本轮无关的副作用，不做。
+# 五条首尾相接、无洞无重叠：0x8000+0x1000 = 0x9000 ⇒ +0x6000 = 0xF000 ⇒ +0x1000 = 0x10000
+# ⇒ +0x1D0000 = 0x1E0000 ⇒ +0x1000 = 0x1F0000 ⇒ +0x10000 = 0x200000。
+# （`zb_storage` / `zb_fct` 是 2026-10-21 加的两条：Zigbee 的 ZBOSS 要它们，理由见各自那段的
+#   注释；加了它们之后 factory 从 0x1F0000 收到 **0x1D0000** —— 现有最大的镜像 1037840 B
+#   （BLE）仍然装得下，Zigbee 镜像 542608 B 更不成问题。）
+[boot.idf.partition.nvs]
+type    = "data"
+subtype = 0x02
+offset  = 0x9000
+size    = 0x6000
+
+[boot.idf.partition.phy_init]
+type    = "data"
+subtype = 0x01
+offset  = 0xF000
+size    = 0x1000
+
+[boot.idf.partition.factory]
+type    = "app"
+subtype = 0x00
+offset  = 0x10000
+# 从 0x1F0000 收到 0x1D0000：给下面的 `zb_fct` 与 `zb_storage` 各让出 64 KiB（共 128 KiB）。
+# 仍然远大于本仓库最大的镜像（BLE 1037840 B ≈ 0xFD6D0）。
+size    = 0x1D0000
+
+# ZBOSS 的 **产品配置（factory config，`zb_fct`）** 分区。
+#
+# **这一条是 2026-10-21 真板实测 + 反汇编定出来的根因**（不是猜）：
+#
+# `libzboss_port.a` 的 `zb_esp_nvram.c.obj` 里 `zb_osif_nvram_init()` 一共做**两次**查找：
+#
+#   lib/.../app.elf 反汇编（本机 `llvm-objdump -d` 的原文）：
+#     4206965e  call esp_partition_find_first(1, 0x81, "zb_storage")  ; a2 = 0x42072FB4
+#     4206966e  bnez a0, .LVL15
+#     42069670 <.L13>:  li a3,0; li a2,0; li a1,0; li a0,0
+#     4206967c  call __assert_func                                 ; ← RA = 0x42069680
+#     42069680 <.LVL15>:
+#     4206968e  call esp_partition_find_first(1, 0x81, "zb_fct")     ; a2 = 0x42076C14
+#     4206969e  beqz a0, .L13                                       ; ← **同一个 assert 块**
+#
+# 两次失败的**返回地址完全相同**（都是 `.L13` 的 `jalr` 的 RA = 0x42069680）⇒ 上一轮
+# "按 RA 反查成 `zb_storage`" 的结论不可判定。真板打点（`zigbee.c` 的 `zl_zb_probe`，
+# 在 `__assert_func` 里、失败那一刻、同一个任务的同一份堆状态）给出的原文是：
+#
+#   [probe:at-assert] heap_free=418508 m20=0x40819c4c by_name=0x4087cf18 by_type=0x4087cf18
+#   [probe:at-assert] entry type=1 sub=0x81 addr=0x1f0000 size=0x10000 label='zb_storage'
+#
+# —— 堆 418 KB 空、`malloc(0x14)` 成功、`zb_storage` 那次 `find_first` **返回非 NULL**。
+# ⇒ 失败的是第二次：`zb_fct` 在分区表里**根本没有这一条**，`esp_partition_find_first`
+#   返回 NULL ⇒ `__assert_func(0,0,0,0)` ⇒ `abort()`。
+#
+# 出处与形状：
+#   · `zb_fct` 是 ZBOSS 的"出厂配置"区（`esp_zigbee_core.h:437` 原文："read from `zb_fct`
+#     NVRAM zone if available … refer to tools/mfg_tool"）；
+#   · `zb_osif_prod_cfg_check_presence()` 只从**偏移 0 读 4 字节**（魔数）+ 偏移 4 再读 4
+#     字节（反汇编：`li a2, 0x4` 两次 `call zb_osif_addr_read`）⇒ 空白（0xFF）区就是
+#     "没写过出厂配置"，ZBOSS 会走"没有出厂配置"的分支，不影响建网；
+#   · **type = data（1）、subtype = 0x81（data/fat）**：与 `zb_storage` 同一个子类
+#     （ZBOSS 借这个子类标记自己的裸数据分区）；
+#   · **size = 0x10000（64 KiB）**：ZBOSS 只读前 8 字节，但**分区表要求条目首尾相接**
+#     （`zl build --boot-chain` 与 `crates/zl/tests/esp_partition_table.rs` 都按这条断言；
+#     留一个 0x1E1000 的洞会让 `zb_storage` 的偏移接不上）。所以这里取 64 KiB，正好从
+#     `factory` 的结尾（0x1E0000）接到 `zb_storage` 的起点（0x1F0000）；多出来的空间留给
+#     将来用 `tools/mfg_tool` 写真正的出厂配置。
+[boot.idf.partition.zb_fct]
+type    = "data"
+subtype = 0x81
+offset  = 0x1E0000
+size    = 0x10000
+
+# ZBOSS 的 NVRAM 分区（Zigbee 协议栈用它存网络参数）。
+#
+# **这一条是 Zigbee 真板跑出来的事实**（2026-10-21）：`libzboss_port.a` 的
+# `zb_esp_nvram.c.obj` 里 `zb_osif_nvram_init()` 的**第一次**查找就是
+#   `esp_partition_find_first(type = 1 (data), subtype = 0x81, label = "zb_storage")`
+# （反汇编逐条核过：`li a0, 0x1` / `li a1, 0x81` / `a2 = .LC2`，`.LC2` 指向该对象的
+# `.rodata.zb_osif_nvram_init.str1.4` 偏移 0 的字符串 `"zb_storage"`）；找不到就
+# `__assert_func(0,0,0,0)` → `abort()`。
+#
+# ⚠ 注意：**真板当初停的那条断言不是这一条**，而是同一函数里紧接着的 `zb_fct` 那次
+# （两次失败共用一个 `.L13` 断言块 ⇒ 返回地址相同，无法靠 RA 区分；见上面 `zb_fct` 那段的
+# 反汇编与真板打点原文）。这一条本身一直是对的，但少了它同样会 abort。
+#
+#   · **type = data（1）、subtype = 0x81**：ESP-IDF 里 0x81 是 `data/fat`
+#     （`esp_partition.h` 的 `ESP_PARTITION_SUBTYPE_DATA_FAT`）—— ZBOSS 的 NVRAM 块设备
+#     借这个子类做"专用的裸数据分区"标记，与 ESP Zigbee 示例的分区表同一个写法；
+#   · **size = 0x10000（64 KiB）**：ZBOSS 的 NVRAM 页大小是 4 KiB（`zb_get_nvram_page_length`），
+#     64 KiB = 16 页，够存 dataset + 帧计数器 + 密钥；
+#   · 位置放在 `zb_fct` 之后（0x1F0000），**紧贴 2 MiB 边界**：这颗板子的出厂二级引导
+#     只认 ≤ 2 MB 的表（本文件上面那条注释有原始日志）。
+[boot.idf.partition.zb_storage]
+type    = "data"
+subtype = 0x81
+offset  = 0x1F0000
+size    = 0x10000
+
+# ── 入口契约（`zl build` 收尾校验链接产物的入口地址）──────────────────────────
+# 与 `esp32c3/chip.toml` 的同名段同一个规矩：这颗芯片**有外部二级引导**（板上已经在跑的
+# IDF v5.2 引导，见上面 `[boot.esp-rom]`），引导把 Flash 里的 IROM/DROM 段映射好、把 RAM
+# 段搬进 DRAM/IRAM，再跳到 **IRAM 里**的入口 —— 所以 vendor 了 esp-idf 时入口**不在 Flash**。
+#
+# 这一段**只在 IDF 构建里被读**（`crates/zl/src/main.rs` 的 `entry_in_ram = idf.is_some()`）：
+# 裸机 C6 程序（`examples/blink-c6`）的入口仍是启动文件里的 `Reset_Handler`，不看这里。
+[entry]
+# vendor 了 esp-idf 时的入口符号：IDF 的链接脚本是 `ENTRY(call_start_cpu0)`，
+# 该函数带 `IRAM_ATTR`（esp-idf v5.1.4 `components/esp_system/port/cpu_start.c:298`）。
+boot_symbol = "call_start_cpu0"
+# IRAM 窗口：C6 的 IRAM 与 DRAM 是**同一段物理内存的同一个虚拟地址**
+# （`I_D_SRAM_OFFSET = 0`）⇒ 窗口起点就是 0x40800000，没有 C3 那种 +0x700000 别名。
+#   出处：esp-idf v5.1.4 `components/esp_system/ld/esp32c6/memory.ld.in:23-27` 的
+#   `i_D_SRAM_OFFSET (0)` 与 `iram0_0_seg` / `dram0_0_seg` 同为 `org = 0x40800000`；
+#   入库副本 `vendor/idf/ld/memory.ld:44-58`（`iram0_0_seg (RX) : org = 0x40800000`）。
+iram_origin = 0x40800000
+iram_len    = 0x80000
+source      = "esp-idf v5.1.4（commit d7b0a45ddbddbac53afb4fc28168f9f9259dbb79）：components/esp_system/port/cpu_start.c:298（call_start_cpu0 带 IRAM_ATTR）、components/esp_system/ld/esp32c6/memory.ld.in:23-27（I_D_SRAM_OFFSET = 0、iram0_0_seg/dram0_0_seg 同址 0x40800000）；同 commit 的构建产物入库为 vendor/idf/ld/memory.ld"

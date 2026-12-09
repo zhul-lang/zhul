@@ -1,0 +1,48 @@
+// 流水灯：四个 LED 依次点亮、循环推进（每 120ms 走一格）。
+//
+// 这个例子想展示的是"嵌入式里最容易写错的东西"在本语言里怎么写：
+//   - 流水位置用**联合**表示 → "下一个位置"由**穷尽 match** 保证不漏分支（漏一个就是 E3007）
+//   - 灯的亮灭由**位置判定**导出 → 不存在"四个灯状态不同步"的可能
+//   - 绑定写在 `on board.ledN` → 换板子只改板级包，不动这份业务代码
+//
+// 宿主档（能直接看到时序与每盏灯的翻转次数）：
+//   zl build --run examples/running-light/main.zl
+// 真机档（生成 STM32F103 的寄存器写，产出 app.elf/app.bin）：
+//   zl build --target thumbv7m-none-eabi examples/running-light/main.zl
+import "zhul/bluepill" as board
+
+// 四个灯都是"输出"，具体引脚由板级包绑定（led1 = 板载 PC13）
+periph led1: Gpio.Output on board.led1
+periph led2: Gpio.Output on board.led2
+periph led3: Gpio.Output on board.led3
+periph led4: Gpio.Output on board.led4
+
+// 流水位置：联合类型，穷尽 match 才能取下一个
+type Spot = S1 | S2 | S3 | S4
+
+state Walk = {
+  spot: Spot = S1
+  laps: u16 = 0
+}
+
+// 下一个位置。四个分支缺任何一个 → E3007（并提示缺少哪个）
+fn next(spot: Spot) -> Spot {
+  match spot {
+    S1 => S2
+    S2 => S3
+    S3 => S4
+    S4 => S1
+  }
+}
+
+every 120ms {
+  state.spot = next(state.spot)
+  if state.spot == S1 {
+    state.laps = state.laps +% 1
+  }
+  // 每盏灯只在"轮到自己"时为真 —— 流水效果由此导出
+  led1.set(state.spot == S1)
+  led2.set(state.spot == S2)
+  led3.set(state.spot == S3)
+  led4.set(state.spot == S4)
+}

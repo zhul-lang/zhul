@@ -1,0 +1,93 @@
+{
+  "name": "zhul-zl",
+  "displayName": "zhul Zhul",
+  "description": "zhul（Zhul）语言支持：语法高亮、诊断、补全、悬停、跳转、大纲与格式化（经由 zl lsp）",
+  "version": "0.1.0",
+  "publisher": "zhul",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "keywords": ["zhul", "zl", "embedded", "stm32", "baremetal"],
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/zhul.git"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": ["onLanguage:zl", "workspaceContains:**/*.zl"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "zl",
+        "aliases": ["Zhul", "zl", "zhul"],
+        "extensions": [".zl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zl",
+        "scopeName": "source.zl",
+        "path": "./syntaxes/zl.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "zl.restartServer",
+        "title": "zhul：重启语言服务器",
+        "category": "Zhul"
+      },
+      {
+        "command": "zl.showServerOutput",
+        "title": "zhul：显示语言服务器日志",
+        "category": "Zhul"
+      }
+    ],
+    "configuration": {
+      "title": "Zhul",
+      "properties": {
+        "zl.serverPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "`zl` 可执行文件路径。留空则依次查找：工作区 `target/{release,debug}/zl`、`PATH` 里的 `zl`。"
+        },
+        "zl.serverArgs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["lsp"],
+          "markdownDescription": "传给 `zl` 的参数（默认 `[\"lsp\"]`）。"
+        },
+        "zl.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "LSP 报文跟踪级别。"
+        },
+        "zl.formatOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "保存时用zhul格式化（等价于向语言服务器要一次 documentFormatting）。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "bun run typecheck && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18 --minify",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18 --watch",
+    "package": "bun run build && vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "check": "bun run typecheck && bun run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.75.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

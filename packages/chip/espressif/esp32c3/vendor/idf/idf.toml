@@ -1,0 +1,90 @@
+# 芯片包里 vendor 的 esp-idf 组件清单（`zl build` 的**构建输入**）
+#
+# 谁读它：`crates/zl/src/main.rs` 的 `read_idf_vendor()`。**文件存在即接管**：
+# 链接脚本换成这里 `script` 指的那份、源文件多编 `sources` 里的、归档按 `libs` 进链接；
+# 文件不存在则构建路径逐字不变（其它芯片零影响）。
+#
+# 为什么这份清单是**单独一个文件**而不是写进 `zl.toml` / `chip.toml`：
+# 那两个文件各有自己的校验规则（`zl pkg check` 的 E9140 系列、`zl svd` 的手写键保留），
+# 第三方组件的链接参数放进去会把"包是什么"和"这份 vendor 怎么链"混在一起。
+#
+# 出处 / 版本 / 许可证 / 每个文件的 SHA-256：见同目录 `SOURCE`。
+
+[vendor]
+kind = "esp-idf"
+
+# 链接脚本：由 `tools/gen-idf-app-ld.py` 从 `ld/` 下的 esp-idf 片段拼出来的那一份。
+# 里面有 `ENTRY(call_start_cpu0)` —— **入口是 IDF 的启动函数，不是我们的 Reset_Handler**。
+script = "ld/zl-esp32c3-app.ld"
+entry  = "call_start_cpu0"
+
+# IDF 的头文件按 `sdkconfig.h` 取宏；强制包含（`-include`）。这份 sdkconfig.h 是从
+# 同一 commit 的 `sdkconfig`（IDF 5.1.4 的 Kconfig 输出）机械生成的（见 SOURCE）。
+force_include = "sdkconfig.h"
+
+# 头文件搜索目录：一行一个，**相对 `include/`**，顺序就是 esp-idf 的 `-iwithprefixbefore`
+# 顺序（原件是同一 commit 的 `esp32c3/flags/includes`，逐字入库）。
+include_dirs_file = "incdirs.txt"
+
+# 由**我们的 clang** 编的源文件（不是预编译对象）：
+#   vectors.S      —— esp-idf 的异常向量表（Apache-2.0 源码），为 rust-lld 改了一行段标志（见 SOURCE）
+#   zl_esp_libc.c  —— 本仓库自写的 freestanding libc 子集
+#   zl_esp_flash.c —— spi_flash 的薄 API 层（ROM 原语之上；那份归档没有随这套 lib 发布）
+#   zl_esp_app.c   —— `app_main` → ZL 的 `main`
+#   zl_esp_cxx.c   —— C++ 运行时的一小撮入口（nvs_flash 是 C++ 写的）
+sources = [
+  "src/vectors.S",
+  "src/zl_esp_libc.c",
+  "src/zl_esp_flash.c",
+  "src/zl_esp_app.c",
+  "src/zl_esp_cxx.c",
+  "src/zl_esp_ctype.c",
+]
+
+# 归档（`lib/<名字>`），顺序照 `esp32c3/platformio-build.py:396` 的 `LIBS` 过滤到本包实际
+# vendor 的这些。链接时整组包进 `--start-group/--end-group`（组件互相引用）。
+libs = [
+  "libriscv.a",
+  "libesp_ringbuf.a",
+  "libefuse.a",
+  "libesp_pm.a",
+  "libmbedtls.a",
+  "libesp_app_format.a",
+  "libbootloader_support.a",
+  "libesp_partition.a",
+  "libesp_mm.a",
+  "libpthread.a",
+  "libesp_system.a",
+  "libesp_rom.a",
+  "libhal.a",
+  "liblog.a",
+  "libheap.a",
+  "libsoc.a",
+  "libesp_hw_support.a",
+  "libfreertos.a",
+  "libnewlib.a",
+  "libcxx.a",
+  "libesp_common.a",
+  "libesp_timer.a",
+  "libesp_event.a",
+  "libnvs_flash.a",
+  "libesp_phy.a",
+  "libvfs.a",
+  "liblwip.a",
+  "libesp_netif.a",
+  "libwpa_supplicant.a",
+  "libesp_coex.a",
+  "libesp_wifi.a",
+  "libmbedcrypto.a",
+  "libmbedx509.a",
+  "libcoexist.a",
+  "libcore.a",
+  "libespnow.a",
+  "libnet80211.a",
+  "libpp.a",
+  "libsmartconfig.a",
+  "libwapi.a",
+  # 闭源 PHY（来自同一个 commit 的 `esp32c3/ld/libphy.a`，**不在** `esp32c3/lib/` 里 ——
+  # Arduino 的构建脚本把 `ld/` 也放进了库搜索路径，见 SOURCE）
+  "libphy.a",
+]

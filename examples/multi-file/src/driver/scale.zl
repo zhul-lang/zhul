@@ -1,0 +1,14 @@
+// 子目录里的驱动模块：相对上级目录导入 util
+import "../util.zl" as util
+
+pub const LIMIT: u16 = 20_000
+pub const START: u16 = 3
+
+pub fn twice(v: u16) -> u16 {
+  v *% 2u16
+}
+
+// 跨模块调用 + 跨模块常量
+pub fn bump(v: u16) -> u16 {
+  util.cap(twice(v) +% util.STEP, LIMIT)
+}

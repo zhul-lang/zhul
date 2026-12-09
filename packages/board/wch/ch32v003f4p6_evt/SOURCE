@@ -1,0 +1,34 @@
+板级包：WCH CH32V003F4P6-EVT-R0 评估板
+来源：厂商 EVT 仓库 openwch/ch32v003（评估板原理图 SCHPCB/CH32V003F4P6-R0-1v1/SCH_PCB/*.pdf、
+      官方示例 EVT/EXAM/**；许可：WCH 的 EVT 代码与文档随仓库发布，未取得明确许可证声明）
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用厂商资料，见上一行
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处
+
+- **晶振 24 MHz**：评估板原理图 `SCHPCB/CH32V003F4P6-R0-1v1/SCH_PCB/CH32V003F4P6-R0-1v1.pdf`
+  里的 `Y1 24MHz`（配 22pF 的 C7/C8）；与厂商头
+  `EVT/EXAM/SRC/Peripheral/inc/ch32v00x.h` 的 `HSE_VALUE = 24000000` 一致。
+- **HCLK = HSE = 24 MHz**：芯片包按厂商 `EVT/EXAM/SRC/Startup/system_ch32v00x.c` 的
+  `SetSysClockTo_24MHz_HSE()` 切过去（该文件同族还有 24MHz_HSI / 48MHz_HSE 等分支）。
+  24 MHz 在 CH32V003 的上限（厂商示例里出现过 48 MHz）之内。
+- **用户 LED 在 PD0**：官方示例 `EVT/EXAM/GPIO/GPIO_Toggle/User/main.c` 开头注释写
+  "GPIO routine: PD0 push-pull output."，代码里 `RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOD)` +
+  `GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0` 然后循环翻转 —— 这是**厂商为这块板写的点灯示例**。
+
+## 本包**没有**写的（缺来源，不猜）
+
+- **LED2 的引脚**：原理图里 LED1/LED2 各串一个 1K 电阻，PDF 文本抽取能看到 PD0/PD4 两个网络名，
+  但没有拿到能确认 "LED2 = PD4" 的原文（原理图 PDF 是矢量图，文本抽取不完整）。
+  需要：原理图可读版本或评估板说明书（`EVT/PUB/CH32V00x Evaluation Board Reference-EN.pdf`）。
+- **按键**：没找到板上按键的原文（只有排针 P1/P2/P4）。
+- **封装引脚表（TSSOP20 引出哪些引脚）**：本包只绑 PD0 —— 该引脚在两个独立来源里都出现
+  （厂商示例 + 原理图网络名）。完整引脚表要数据手册的引脚定义章节；芯片包 `chip.toml`
+  目前按 SVD 的 GPIOA/GPIOC/GPIOD 列出全部位，并未声明"封装一定引出它们"。
+- **外设复用（AFIO 映射）——2026-10-19 已补齐**：芯片包现在按厂商参考手册 V1.6
+  §7.3.2.1（p.60–61）的 `AFIO_PCFR1` 重映射表实现了 I²C1/SPI1/PWM，并按厂商官方
+  Arduino 核心的 `PinMap_ADC` 实现了 ADC 通道。本包据此把排针上能用的脚绑成板级名字
+  （`i2c1`/`spi1`/`cs1`/`adc1`/`pwm1`，见 `src/lib.zl` 末尾的注释）。
+  仍**未核实**的：这颗封装（TSSOP20）到底把哪几个 GPIO 引到了 P1/P2/P4 排针上
+  —— 需要评估板说明书的排针表（`EVT/PUB/CH32V00x Evaluation Board Reference-EN.pdf`
+  的文本层不可靠），所以上面这些绑定只声明"芯片能做什么"，不声明"排针第几脚"。

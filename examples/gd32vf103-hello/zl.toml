@@ -1,0 +1,22 @@
+# GD32VF103CBT6 串口打招呼示例的清单（USART0 TX = PA9，115200 8N1）。
+#
+# 只声明**板级包** + **芯片包**：
+#   · 板级包 `gigadevice/gd32vf103cbt6_core` 只提供 `[clock]`（8 MHz 晶振 → HXTAL 直连
+#     8 MHz）。芯片包声明了 `ZL_CHIP_REQUIRES_BOARD_CLOCK`（SysTimer 计数 = 核心时钟/4），
+#     没有板级 `[clock]` 时 `zl build` 会在构建期报 `E9104`。
+#   · 芯片包要**显式**再声明一次：`main.zl` 里 `import "gigadevice/gd32vf103cbt6" as chip`
+#     来写 `on chip.pa9`（包图从"最近的 zl.toml"出发做 name → path 解析；板级包里那条
+#     依赖只够板级包自己用）。与板级包指向的是**同一颗**芯片包 ⇒ 不触发 E9132。
+[package]
+name        = "examples/gd32vf103-hello"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6 串口打招呼：USART0 TX(PA9) 115200 8N1，`fn main` 打 ZL-BOOT-OK、`every 1s` 打 ZL-ALIVE"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gd32vf103", "riscv", "uart", "usart0", "bring-up"]
+
+[dependencies]
+"gigadevice/gd32vf103cbt6_core" = { path = "../../packages/board/gigadevice/gd32vf103cbt6_core" }
+"gigadevice/gd32vf103cbt6" = { path = "../../packages/chip/gigadevice/gd32vf103cbt6" }

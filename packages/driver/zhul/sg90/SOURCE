@@ -1,0 +1,63 @@
+包：zhul/sg90（SG90 —— TowerPro 9g 模拟舵机）
+
+一、来源（器件事实逐条核对）
+    标题：SG90 TowerPro Micro Servo Motor — User Guide
+    发布者：Handson Technology（SKU EMH1140）
+    URL：https://handsontec.com/dataspecs/motor_fan/SG90-Servo.pdf
+    取回日期：2026-10-18
+    SHA-256：7ac9770130ab9dd38ad573197ca802e0d0213be02ee3de7250041896b370bb7d
+    体积：650051 字节 / 6 页
+    入库原件：vendor/SG90-Servo-Handsontec.pdf（**原件**，未改一个字节）
+    许可证：厂商/经销商公开的用户指南，本仓库只引用数值事实并标页码，不复制正文/图表。
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、协议事实 → 文档位置
+    · Pulse Width: 500-2400 µs —— p.1「Brief Data」
+    · "Position 0 (1.5ms pulse) is middle, 90 (~2ms pulse) is all the way to the right,
+      -90 (~1ms pulse) is all the way to the left." —— p.2「Electrical Control Signal」
+    · Dead band width: 1 µs —— p.1「Specifications」（手册数字；本包**不**用它承诺分辨率）
+    · Operating speed: 0.1 sec/60degree(4.8v) —— p.1（只说明它是位置舵机，不影响脉宽）
+    · Operating voltage: 4.8v —— p.1（供电是应用侧的事，本包不碰电源）
+    · 50 Hz（20 ms 周期）**不在**这份用户指南里。第二个公开来源：
+      M5Stack《SG90 servo》https://docs.m5stack.com/en/accessory/SG90_Servo
+      （取回 2026-10-18）原文："The commonly used pulse width is 1-2ms
+      (-90° position - 1ms , 0° position - 1.5ms, 90° position - 2ms)，working at 50Hz."
+      ⇒ 本包 `SERVO_HZ = 50`；这是**模拟舵机的通用帧率 + 第二来源**，不是 TowerPro
+      原厂数据手册的原文，如实标注。
+    · **未取到** TowerPro 原厂、且给出逐度脉宽的 PDF：经销商/用户指南只给
+      "0.1s/60°、1.8kg·cm、4.8V、500–2400 µs、1.5ms 中位、~1/2ms 两端"。
+      ⇒ 中间角度的映射是**分段线性插值**（-90→500、0→1500、+90→2400），
+      不是逐度标定；正侧 10 µs/°、负侧 11.11 µs/°（取整到 µs）。
+
+三、映射与量化（本包的选择，逐条可复算）
+    · 负侧：`1500 + deg × 1000 / 90`；正侧：`1500 + deg × 900 / 90`。
+      端点 500/2400 来自 p.1 的行程；中点 1500 来自 p.2。为什么 +90 取 2400 而不是
+      手册的 "~2ms"：**不超出器件行程**优先于贴合"~"近似值；代价写在 README。
+    · 语言层 `Pwm.set(percent: u8)` 只有整百分比。50 Hz 周期 20000 µs ⇒ 1% = 200 µs。
+      本包四舍五入：`(us × 100 + 10000) / 20000`。实际脉宽最大偏差 **±100 µs**
+      （正侧约 ±9°）。`pulse_from_duty` 把量化后的真实值显式算出来，测试逐点断言。
+    · 越界一律具名错误码（`ERR_BAD_ANGLE` / `ERR_BAD_PULSE` / `ERR_BAD_HZ`），
+      **不夹取、不返回 0**；`pulse_us` / `duty_percent` 两个纯映射函数在越界时
+      **点名 panic**（消息里写清合法区间）。
+    · 语言层没有"读句柄配置"的方法 ⇒ `set_angle` / `set_pulse_us` **无法**在运行期
+      验证 `Pwm(hz = 50)`；调用方必须自己声明 50 Hz。`set_angle_at` / `set_pulse_us_at`
+      收显式 `hz` 并拒绝非 50 Hz，作为可点名的替代入口。
+
+四、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/zhul/sg90/src/lib.zl` —— **6 个 `test` 块**：
+      ① 三个有出处的点与两段线性（-90/0/+90、±45、-1/0/+1 单调）；
+      ② 角度边界（-91/+91/±32768 全 false）；③ 脉宽边界（499/500/2400/2401/20000）；
+      ④ 50Hz 占空比（500→3%、1500→8%、2400→12%）与量化后实际脉宽（600/1600/2400）；
+      ⑤ 角度量化（0°→1600 µs、±90°→600/2400 µs）；⑥ 帧率判据（0/60/400 false）。
+    · `cargo test -p zl --test driver_batch2 -- sg90` —— 同一条断言进 CI，并把示例
+      `examples/servo-sweep` 构建成真机档 ELF（未定义符号 0 + 驱动符号在产物里），
+      以及 `--emit-c` 断言 `Pwm(hz=50)` 进 `zl_pwm_hz[]`。
+
+五、未验证（**点名，不模糊**）
+    · **真板未验证**：本机没有 SG90、没有示波器/逻辑分析仪 ⇒ 500–2400 µs 的
+      实际脉宽、死区、机械行程、±100 µs 量化误差在真舵机上的角度偏差都没有硅上数据；
+      只证明"换算与生成的初始化/写占空比正确"。
+    · **中间角度未逐度标定**：线性插值是从 3 个有出处的点推出来的，不是厂商表格。
+    · 供电与电流（4.8V、堵转电流）不在本包范围；接错电源损坏舵机与本包无关。
+    · `Pwm.set` 的整百分比分辨率是**语言层边界**：要 ±1 µs 级必须给 Pwm 增加
+      "按比较计数值/万分比设置"的方法（未做）。

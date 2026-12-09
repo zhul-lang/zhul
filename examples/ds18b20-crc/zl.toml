@@ -1,0 +1,10 @@
+[package]
+name        = "ds18b20-crc"
+version     = "0.1.0"
+kind        = "app"
+description = "maxim/ds18b20 最小示例：暂存器 CRC 校验 + 温度解码（位时序见包内 README/SOURCE）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"maxim/ds18b20" = { path = "../../packages/driver/maxim/ds18b20" }

@@ -1,0 +1,17 @@
+[package]
+name = "zl-cgen-8051"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "自研 8051（STC8H）代码生成骨架：不经 sdcc/LLVM，直接发机器码并自己出 Intel HEX；DATA/XDATA 按大小与用途分配"
+
+[dependencies]
+zl-diag.workspace = true
+zl-mir.workspace = true
+
+[dev-dependencies]
+zl-text.workspace = true
+
+[lints]
+workspace = true

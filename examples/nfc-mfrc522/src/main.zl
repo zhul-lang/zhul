@@ -1,0 +1,400 @@
+// examples/nfc-mfrc522 —— NXP MFRC522（常见 RC522 蓝板）+ MIFARE Classic 1K 卡的用法示例。
+//
+// 这个示例做"接上线第一次上电"就要用到的三件事：
+//   ① 一次性初始化：硬复位 → 软复位 → 读版本(0x92/0x91) → 定时器/调制/CRC 预置/天线；
+//   ② 每秒轮询一张卡：REQA → ANTICOLLISION（校验 BCC）→ SELECT（校验 SAK+CRC）→
+//      MIFARE Classic 认证（LoadKey 的 12 字节 + MFAuthent）→ 读块 4 → 关场让卡复位；
+//   ③ 所有失败都是**具名码**：无卡 / 冲突 / BCC 错 / CRC 错 / 认证失败 / cascade 卡 /
+//      块号越界 / 超时，各有各的计数器，不静默、不夹取。
+//
+// 接线（**模块丝印的常见接法，不是 MFRC522 数据手册的板级事实**）：
+//   · RC522 模块的 SDA/CS → PB12（普通输出做片选）
+//   · SCK              → PA5（SPI1_SCK）
+//   · MOSI             → PA7（SPI1_MOSI）
+//   · MISO             → PA6（SPI1_MISO）
+//   · RST              → PB13（普通输出；驱动拉低 100 µs、释放后等 1 ms）
+//   · IRQ              → 不接（本驱动轮询 ComIrqReg，不用中断）
+//   · 3.3V / GND       → 3.3V / GND（MFRC522 芯片供电 2.5–3.6 V，数据手册 p.2；模块排针
+//                        标 3.3 V 是丝印 —— **不要接 5 V 电平逻辑**）
+//   **未验证**：本仓库没有 RC522 模块的官方原理图/脚位表（未入库），上表是模块丝印的
+//   常见接法；MFRC522 数据手册只给**芯片**的引脚功能（§7 p.8–9），不规定模块排针。
+//
+// SPI 频率为什么是 **9 MHz**：
+//   · 芯片上限：SPI 接口 "data speeds up to 10 Mbit/s"（MFRC522 §8.1.2 p.10）；
+//   · F103 的 SPI1 在 APB2（72 MHz），`SCLK = fPCLK / 2^(BR+1)`（RM0008 第 28 章；
+//     实现见芯片包 `drivers.h` 的 `zl_f1_spi_br`）。请求 10 MHz ⇒ BR=2 ⇒ **9 MHz**
+//     （BR=1 是 18 MHz，超手册）；所以 9 MHz 是这块板能给出的、不超过手册上限的最高档。
+//     与 `examples/lora-sx1278` 同一条依据（`crates/zl/tests/driver_lora.rs` 实测过
+//     `zl_f1_spi_br(72 MHz, 10 MHz) = 2`、实际 9 MHz）。
+//
+// 卡：MIFARE Classic 1K（MF1S50yyX/V1），4 字节 NUID、SAK=08h（MF1S50 §10.2/§9.4 p.17/p.20）。
+// 出厂 Key A 常是 6 个 FFh —— **示例只把"6 个 FF"当输入**，不声称"所有卡都是这个密钥"。
+//
+// **未验证**：真模块、真卡、天线、Crypto1 加密链路 —— 全部断言都在宿主档用 FakeSpi 跑。
+// 另：Crypto1 是 NXP 的私有算法，本工具链**不实现**；本示例能读块是因为 MFRC522 硬件在
+// MFCrypto1On=1 时替主机加解密（见驱动包文件头）。
+
+import "st/stm32f103c8t6" as chip
+import "zhul/mfrc522" as nfc
+import "nxp/mfrc522" as proto
+
+// 引脚绑到芯片包（PA5=SCK / PB12=CS / PB13=RST 都在芯片包的 [pin.*] 表里）。
+periph bus: Spi.Master(mode = 0, hz = 9_000_000) on chip.pa5
+periph cs: Gpio.Output on chip.pb12
+periph rst: Gpio.Output on chip.pb13
+
+state Card = {
+  // 驱动状态仓（32 字节；包自身静态 RAM 0，状态在应用这边）
+  st: nfc.St = 0
+  // 一次命令的响应缓冲（最长 18 字节 = 16 数据 + 2 CRC）
+  out: nfc.Buf = 0
+  // 4 字节 UID / 6 字节密钥 / 16 字节块
+  uid: nfc.Uid = 0
+  key: nfc.Key = 0
+  blk: nfc.Block = 0
+  // 计数与最近结果
+  status: u8 = 0
+  ready: bool = false
+  polls: u16 = 0
+  cards: u16 = 0
+  reads: u16 = 0
+  no_card: u16 = 0
+  collisions: u16 = 0
+  bcc_bad: u16 = 0
+  crc_bad: u16 = 0
+  auth_fail: u16 = 0
+  cascade: u16 = 0
+  bad_block: u16 = 0
+  timeouts: u16 = 0
+  last_sak: u8 = 0
+  // 要读的块号（MIFARE Classic 1K：0..63；块 4 是扇区 1 的第 0 块）
+  block_no: u8 = 4
+}
+
+/// 一次命令最多查多少次 IRQ（**有界预算，不是毫秒数**）。
+///
+/// 硬件定时器配的是 25 ms（驱动 init 里 TPrescaler=169、reload=999），所以这个预算
+/// 要比"25 ms 内能查的次数"大：9 MHz 下每次查 = 2 字节 SPI + 开销（数 µs），
+/// 20000 次 ≈ 几十 ms，足够让硬件 TimerIRq 先到 —— 这样"无卡"会以 `ERR_NO_CARD`
+/// 出来，而不是被驱动预算误判成 `ERR_TIMEOUT`。
+const LIMIT: u32 = 20_000u32
+
+/// 填出厂的 Key A：6 个 FFh（**输入假设**，见文件头）。
+fn load_key() {
+  state.key[0] = 0xFFu8
+  state.key[1] = 0xFFu8
+  state.key[2] = 0xFFu8
+  state.key[3] = 0xFFu8
+  state.key[4] = 0xFFu8
+  state.key[5] = 0xFFu8
+}
+
+/// 清一次应用计数与驱动状态（测试用；驱动状态仓也一起清）。
+fn reset_app() {
+  nfc.reset(inout state.st)
+  state.status = 0u8
+  state.ready = false
+  state.polls = 0u16
+  state.cards = 0u16
+  state.reads = 0u16
+  state.no_card = 0u16
+  state.collisions = 0u16
+  state.bcc_bad = 0u16
+  state.crc_bad = 0u16
+  state.auth_fail = 0u16
+  state.cascade = 0u16
+  state.bad_block = 0u16
+  state.timeouts = 0u16
+  state.last_sak = 0u8
+  state.block_no = 4u8
+  let i: u8 = 0u8
+  while i < 4u8 {
+    state.uid[i] = 0u8
+    i = i +% 1u8
+  }
+  let j: u8 = 0u8
+  while j < 16u8 {
+    state.blk[j] = 0u8
+    j = j +% 1u8
+  }
+  load_key()
+}
+
+/// 初始化一次（硬复位 + 软复位 + 配置；成功 ⇒ ready=true）。
+fn init_reader() -> u8 {
+  load_key()
+  let rc: u8 = nfc.init(bus, cs, rst, inout state.st, LIMIT)
+  state.status = rc
+  state.ready = rc == nfc.OK
+  rc
+}
+
+/// 从当前卡片里读块：REQA → ANTICOLL → SELECT → 认证 → READ → 关场。
+///
+/// 关场（`antenna_off`）是"不实现 Crypto1 时结束会话"的正规做法：认证后 HLTA 必须加密
+/// （MF1S50 §8.2.4 p.6），本驱动做不到；关掉 RF 场让卡复位（§8.6.3 p.33），下一轮
+/// REQA 才能重新选卡。**不发明文 HALT 让卡静默忽略。**
+fn poll_card() -> u8 {
+  let rc: u8 = nfc.OK
+  state.polls = state.polls +% 1u16
+  nfc.antenna_on(bus, cs, inout state.st)
+  rc = nfc.request_a(bus, cs, inout state.out, inout state.st, LIMIT)
+  if rc == nfc.OK {
+    state.status = rc
+    rc = nfc.anticoll(bus, cs, inout state.uid, inout state.st, LIMIT)
+  } else {
+  }
+  if rc == nfc.OK {
+    state.status = rc
+    rc = nfc.select(bus, cs, state.uid, inout state.st, LIMIT)
+    state.last_sak = nfc.last_sak(inout state.st)
+  } else {
+  }
+  if rc == nfc.OK {
+    state.status = rc
+    rc = nfc.authenticate(bus, cs, state.block_no, false, state.key, state.uid, inout state.st, LIMIT)
+  } else {
+  }
+  if rc == nfc.OK {
+    state.status = rc
+    rc = nfc.read_block(bus, cs, state.block_no, inout state.blk, inout state.st, LIMIT)
+  } else {
+  }
+  if rc == nfc.OK {
+    state.cards = state.cards +% 1u16
+    state.reads = state.reads +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_NO_CARD {
+    state.no_card = state.no_card +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_COLLISION {
+    state.collisions = state.collisions +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_BAD_BCC {
+    state.bcc_bad = state.bcc_bad +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_CRC {
+    state.crc_bad = state.crc_bad +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_AUTH {
+    state.auth_fail = state.auth_fail +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_CASCADE {
+    state.cascade = state.cascade +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_BAD_CONFIG {
+    state.bad_block = state.bad_block +% 1u16
+    state.status = rc
+  } else if rc == nfc.ERR_TIMEOUT {
+    state.timeouts = state.timeouts +% 1u16
+    state.status = rc
+  } else {
+    state.status = rc
+  }
+  // 不管成功失败都关场：卡复位、下一轮能重新 REQA（也顺手省电）
+  nfc.antenna_off(bus, cs, inout state.st)
+  state.status
+}
+
+/// 认证之后再说再见：HLTA 必须加密（MF1S50 p.6），本驱动不实现 Crypto1 ⇒ 具名拒绝。
+fn say_goodbye() -> u8 {
+  let rc: u8 = nfc.halt(bus, cs, inout state.st, LIMIT)
+  state.status = rc
+  rc
+}
+
+// 上电后 100 ms 初始化一次（一次性任务）。
+after 100ms {
+  let rc: u8 = init_reader()
+}
+
+// 每秒轮询一张卡（有卡就读块 4；没卡就是具名 no_card，不算错）。
+every 1s {
+  if state.ready {
+    let rc: u8 = poll_card()
+  } else {
+    let rc: u8 = init_reader()
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 宿主档断言（`zl test examples/nfc-mfrc522/src/main.zl`）：**不需要模块/卡**
+//
+// 全部用 `FakeSpi(miso = [...])` 回放；MISO 脚本按一次 `poll_card()` 的读顺序排：
+//   初始化：读 CommandReg（PowerDown=0）、读 VersionReg
+//   REQA：  读 ComIrq（RxIRq）、ErrorReg、FIFOLevel、2 字节 ATQA
+//   ANTICOLL：ComIrq、Error、FIFOLevel、5 字节（UID+BCC）
+//   SELECT： ComIrq、Error、FIFOLevel、3 字节（SAK+CRC）
+//   认证：   ComIrq（IdleIRq）、Status2（MFCrypto1On）、ErrorReg
+//   读块：   ComIrq、Error、FIFOLevel、18 字节（16 数据+CRC）
+// 逐字节的 MOSI 迹在 `crates/zl/tests/driver_nfc.rs` 里对 `zl: spi[...]` 做顺序断言。
+// ════════════════════════════════════════════════════════════════════════════
+
+test "初始化 + 完整流程：版本 0x92、ATQA 0x0004、UID DEADBEEF、SAK 08、认证成功、读块 4" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [
+    0x00u8, 0x20u8, 0x00u8, 0x92u8, // init：CommandReg、VersionReg
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8, // REQA：ATQA 04 00
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8, // UID + BCC
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8, // SAK 08 + CRC
+    0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8, // 认证：IdleIRq、Crypto1On、Error 0
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x12u8, // 读块：RxIRq、Error、18 字节
+    0x00u8, 0x00u8, 0x00u8, 0x11u8, 0x00u8, 0x22u8, 0x00u8, 0x33u8,
+    0x00u8, 0x44u8, 0x00u8, 0x55u8, 0x00u8, 0x66u8, 0x00u8, 0x77u8,
+    0x00u8, 0x88u8, 0x00u8, 0x99u8, 0x00u8, 0xAAu8, 0x00u8, 0xBBu8,
+    0x00u8, 0xCCu8, 0x00u8, 0xDDu8, 0x00u8, 0xEEu8, 0x00u8, 0xFFu8,
+    0x00u8, 0x01u8, 0x00u8, 0x64u8 // CRC-A(16 字节) = 0x6401 ⇒ 01 64
+  ])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert state.ready == true
+  assert nfc.version_code(inout state.st) == 0x92u8
+  assert poll_card() == nfc.OK
+  assert state.status == nfc.OK
+  assert state.cards == 1u16
+  assert state.reads == 1u16
+  assert state.last_sak == 0x08u8
+  assert nfc.last_sak(inout state.st) == 0x08u8
+  assert nfc.atqa(inout state.st) == 0x0004u16
+  assert nfc.uid_byte(inout state.st, 0u8) == 0xDEu8
+  assert nfc.uid_byte(inout state.st, 1u8) == 0xADu8
+  assert nfc.uid_byte(inout state.st, 2u8) == 0xBEu8
+  assert nfc.uid_byte(inout state.st, 3u8) == 0xEFu8
+  assert state.uid[0] == 0xDEu8
+  assert state.uid[1] == 0xADu8
+  assert state.uid[2] == 0xBEu8
+  assert state.uid[3] == 0xEFu8
+  assert state.blk[0] == 0x00u8
+  assert state.blk[1] == 0x11u8
+  assert state.blk[15] == 0xFFu8
+  // 关场之后卡复位：selected/认证都清掉（下一轮能重新 REQA）
+  assert nfc.selected(inout state.st) == false
+  assert nfc.authenticated(inout state.st) == false
+  assert bus.short() == 0u32
+}
+
+test "没卡：REQA 的 TimerIRq + 0 字节 ⇒ 具名 ERR_NO_CARD，no_card 加一，其余计数不动" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert poll_card() == nfc.ERR_NO_CARD
+  assert state.status == nfc.ERR_NO_CARD
+  assert state.no_card == 1u16
+  assert state.cards == 0u16
+  assert state.reads == 0u16
+  assert nfc.class_of(state.status) == nfc.CLS_NO_CARD
+}
+
+test "BCC 错：ANTICOLL 第 5 字节 0x23 ⇒ 具名 ERR_BAD_BCC，bcc_bad 加一、不认证" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x23u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert poll_card() == nfc.ERR_BAD_BCC
+  assert state.bcc_bad == 1u16
+  assert state.cards == 0u16
+  assert nfc.class_of(state.status) == nfc.CLS_BAD_PACKET
+}
+
+test "冲突：ANTICOLL 的 CollErr(0x08) ⇒ 具名 ERR_COLLISION，collisions 加一" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert poll_card() == nfc.ERR_COLLISION
+  assert state.collisions == 1u16
+  assert nfc.class_of(state.status) == nfc.CLS_BAD_PACKET
+}
+
+test "认证失败：Status2=0、ProtocolErr=1 ⇒ 具名 ERR_AUTH，auth_fail 加一、cards 不动" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8,
+    0x00u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert poll_card() == nfc.ERR_AUTH
+  assert state.auth_fail == 1u16
+  assert state.cards == 0u16
+  assert nfc.class_of(state.status) == nfc.CLS_AUTH
+}
+
+test "cascade 卡：SAK 04h ⇒ 具名 ERR_CASCADE（本驱动只做 CL1 的 4 字节 UID）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x04u8, 0x00u8, 0x41u8, 0x00u8, 0x7Fu8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  assert poll_card() == nfc.ERR_CASCADE
+  assert state.cascade == 1u16
+  assert nfc.class_of(state.status) == nfc.CLS_BAD_CONFIG
+}
+
+test "认证后 HALT：HLTA 必须加密（p.6）⇒ 本驱动具名 ERR_CRYPTO1，0 个事务" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8,
+    0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  // 一步一步走到"已认证"，不关场
+  nfc.antenna_on(bus, cs, inout state.st)
+  assert nfc.request_a(bus, cs, inout state.out, inout state.st, LIMIT) == nfc.OK
+  assert nfc.anticoll(bus, cs, inout state.uid, inout state.st, LIMIT) == nfc.OK
+  assert nfc.select(bus, cs, state.uid, inout state.st, LIMIT) == nfc.OK
+  assert nfc.authenticate(bus, cs, 4u8, false, state.key, state.uid, inout state.st, LIMIT) == nfc.OK
+  assert nfc.authenticated(inout state.st) == true
+  let t0: u32 = bus.transactions()
+  assert say_goodbye() == nfc.ERR_CRYPTO1
+  assert bus.transactions() == t0
+  assert nfc.class_of(state.status) == nfc.CLS_BAD_CONFIG
+}
+
+test "块号越界：64 不是 1K 卡的块 ⇒ 认证前就具名 ERR_BAD_CONFIG，0 个新事务" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  reset_app()
+  assert init_reader() == nfc.OK
+  state.block_no = 64u8
+  assert poll_card() == nfc.ERR_BAD_CONFIG
+  assert state.bad_block == 1u16
+  assert state.cards == 0u16
+  assert nfc.class_of(state.status) == nfc.CLS_BAD_CONFIG
+}

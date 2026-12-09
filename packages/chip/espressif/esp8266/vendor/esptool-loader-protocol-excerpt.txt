@@ -1,0 +1,60 @@
+esptool v4.8.1 —— ESP8266 ROM 串口下载协议的关键行（逐字摘录，行号为原文件行号）
+
+原文件：/tmp/esptool_venv/lib/python3.9/site-packages/esptool/loader.py
+SHA-256（整份 loader.py）：b414c11d181e1e7737aacb4ec86ea3c492d2913abfd26a7c3058f3d051917eff
+许可证：GPL-2.0-or-later（esptool 的 SPDX 头）。本文件只摘录事实行，不参与构建。
+
+--- loader.py:214-223（命令号；注释原文 "Commands supported by ESP8266 ROM bootloader"）
+    ESP_FLASH_BEGIN = 0x02
+    ESP_FLASH_DATA = 0x03
+    ESP_FLASH_END = 0x04
+    ESP_MEM_BEGIN = 0x05
+    ESP_MEM_END = 0x06
+    ESP_MEM_DATA = 0x07
+    ESP_SYNC = 0x08
+    ESP_WRITE_REG = 0x09
+    ESP_READ_REG = 0x0A
+
+--- loader.py:257-258（ROM 缺省波特率；ROM 自动波特率）
+    # Default baudrate. The ROM auto-bauds, so we can use more or less whatever we want.
+    ESP_ROM_BAUD = 115200
+
+--- loader.py:260-264（镜像魔数与校验和初值）
+    # First byte of the application image
+    ESP_IMAGE_MAGIC = 0xE9
+    # Initial state for the checksum routine
+    ESP_CHECKSUM_MAGIC = 0xEF
+
+--- loader.py:274-275（芯片识别魔数寄存器；每型号不同）
+    # This ROM address has a different value on each chip model
+    CHIP_DETECT_MAGIC_REG_ADDR = 0x40001000
+
+--- loader.py:279-281（IROM 映射窗）
+    IROM_MAP_START = 0x40200000
+    IROM_MAP_END = 0x40300000
+
+--- loader.py:538-541（ESP_SYNC 的同步帧：4 字节 + 32 个 0x55）
+    def sync(self):
+        val, _ = self.command(
+            self.ESP_SYNC, b"\x07\x07\x12\x20" + 32 * b"\x55", timeout=SYNC_TIMEOUT
+        )
+
+--- targets/esp8266.py:54（应用镜像在 Flash 的偏移：0）
+    BOOTLOADER_FLASH_OFFSET = 0
+
+--- targets/esp8266.py:23（SPI 外设基址）
+    SPI_REG_BASE = 0x60000200
+
+--- targets/esp8266.py:31（UART0 的时钟分频寄存器）
+    UART_CLKDIV_REG = 0x60000014
+
+--- targets/esp8266.py:16（芯片识别魔数表）
+    CHIP_DETECT_MAGIC_VALUE = [0xFFF0C101]
+
+--- targets/esp8266.py:56-61（内存窗口；原文）
+    MEMORY_MAP = [
+        [0x3FF00000, 0x3FF00010, "DPORT"],
+        [0x3FFE8000, 0x40000000, "DRAM"],
+        [0x40100000, 0x40108000, "IRAM"],
+        [0x40201010, 0x402E1010, "IROM"],
+    ]

@@ -1,0 +1,377 @@
+// maxim/ds3231 —— DS3231（高精度 I²C RTC + TCXO）的**纯协议驱动**
+//
+// 分工（与 atmel/at24c02c 同一套）：
+//   · 本包只描述**器件协议**：7 位地址、寄存器地址、BCD 编解码、事务形状、具名错误码。
+//   · 不认识任何芯片包/板级包：每条函数收一个 `I2c.Master` 句柄（句柄形参机制），
+//     所以同一份驱动可以挂在 STM32 / ESP32 / GD32 的任意一条 I²C 上。
+//   · 真机档的 `I2c.Master` 由芯片包实现（`packages/chip/st/stm32f103c8t6`：
+//     `zl_i2c_init_pin` / `zl_i2c_write_read_pin` / `zl_i2c_write_pin` / `zl_i2c_probe_pin`）。
+//
+// 器件事实（出处：同目录 vendor/DS3231.pdf = Maxim 19-5170; Rev 10; 3/15；逐条见 SOURCE）：
+//   · 7 位从地址 **0x68**（`1101000`，固定，没有地址引脚）：p.11「I²C 接口」/ p.13
+//     「...AXXXXXXXXA1101000S 0 XXXXXXXX A..."」
+//   · 时间寄存器 00h..06h（秒/分/时/星期/日/月/年）**都是 BCD**：
+//     p.11 Figure 1「Timekeeping Registers」（本文件 REG_* 常量逐行对应那张图）
+//     —— 秒 00–59、分 00–59、时 1–12+AM/PM 或 00–23、星期 1–7、日 01–31、
+//     月 01–12 + bit7 世纪、年 00–99
+//   · 小时的 bit6 = 12/24 制选择，12 小时制时 bit5 = AM/PM（p.12 正文）
+//   · 月寄存器 bit7 = 世纪位，在年寄存器 99→00 溢出时翻转（p.12 正文）
+//   · 控制寄存器 0Eh（EOSC/BBSQW/CONV/RS2/RS1/INTCN/A2IE/A1IE）、
+//     状态寄存器 0Fh（OSF/-/-/-/EN32kHz/BSY/A2F/A1F）：p.14 两张位图表
+//   · OSF（0Fh bit7）：振荡器停过 = 时间数据可能无效；**写 0 才清**：p.14「Bit 7」
+//   · 温度 11h（整数，二进制补码）+ 12h（bit7:6 = 小数），分辨率 0.25°C：
+//     p.15「Temperature Registers (11h–12h)」，例 `00011001 01b = +25.25°C`
+//   · 读时间/日期走**用户缓冲**：START 时同步 ⇒ 一次块读 7 字节得到一致快照（p.12）
+//   · 写时间：一次写 7 字节（00h..06h）即完成设置（Figure 1 + p.12「Clock and Calendar」）
+//
+// 为什么返回 `u8` **具名错误码**而不是 bool：`Nack`（器件没应答）、`Timeout`（总线没释放）、
+// `ArbitrationLost`（多主机仲裁丢了）、`ERR_BAD_ADDR`（地址拼错，本包根本没碰总线）、
+// `ERR_BAD_ARG`（调用方给的 BCD 值越界）必须分得开 —— 绝不把失败当成"读到 0"。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用 ───────────────────────────────────
+// 为什么库模块里要声明一个外设：`bind` 只接受**同模块内的外设裸名字**（spec/stdlib.md §1.1），
+// 而驱动包本身不声明任何真实引脚。这个句柄**不会被应用继承**（实测：应用 import 本包后
+// 生成的 `zl_i2c_hz[]` 里只有应用自己声明的总线，见 README「验证方式」）。
+periph bus: I2c.Master(speed = Standard)
+
+/// 7 位从地址：`1101000` = 0x68（固定，无地址引脚）—— DS3231.pdf p.11 / p.13
+pub const ADDR: u8 = 0x68
+
+// ── 时间/日历寄存器（DS3231.pdf p.11 Figure 1）────────────────────────────
+pub const REG_SEC: u8 = 0x00
+pub const REG_MIN: u8 = 0x01
+pub const REG_HOUR: u8 = 0x02
+pub const REG_DAY: u8 = 0x03
+pub const REG_DATE: u8 = 0x04
+pub const REG_MONTH: u8 = 0x05
+pub const REG_YEAR: u8 = 0x06
+// ── 专用寄存器（DS3231.pdf p.13/p.14/p.15）──────────────────────────────
+pub const REG_CONTROL: u8 = 0x0E
+pub const REG_STATUS: u8 = 0x0F
+pub const REG_AGING: u8 = 0x10
+pub const REG_TEMP_MSB: u8 = 0x11
+pub const REG_TEMP_LSB: u8 = 0x12
+
+/// 时间/日期寄存器的**个数**：00h..06h 共 7 个，一次块读/块写
+pub const TIME_REGS: u8 = 7
+/// 状态寄存器位（0Fh）：p.14「Status Register (0Fh)」
+pub const ST_OSF: u8 = 0x80
+pub const ST_EN32KHZ: u8 = 0x08
+pub const ST_BSY: u8 = 0x04
+/// 控制寄存器位（0Eh）：p.13「Control Register (0Eh)」
+pub const CTL_EOSC: u8 = 0x80
+pub const CTL_BBSQW: u8 = 0x40
+pub const CTL_CONV: u8 = 0x20
+
+/// 具名返回码（前三个与 `I2c.Master` 的四个结果变体一一对应；后两个是本包的参数错误）
+pub const OK: u8 = 0
+pub const ERR_NACK: u8 = 0xE1
+pub const ERR_TIMEOUT: u8 = 0xE2
+pub const ERR_ARBITRATION_LOST: u8 = 0xE3
+pub const ERR_BAD_ADDR: u8 = 0xE4
+pub const ERR_BAD_ARG: u8 = 0xE5
+
+/// 寄存器指针（随机读时先写的那个字节）
+pub type Reg = u8[1]
+/// 时间/日历 7 字节（00h..06h 的原始 BCD）
+pub type Time = u8[7]
+/// 写时间用的 8 字节：`[0]` = 起始寄存器地址（0x00），`[1..7]` = 7 个 BCD 值
+pub type TimeBuf = u8[8]
+/// 两字节（温度 11h/12h）
+pub type Two = u8[2]
+/// 一个字节（状态/控制寄存器）
+pub type One = u8[1]
+
+/// 地址是否合法（DS3231 的从地址是固定的 0x68）
+pub fn valid_addr(addr: u8) -> bool {
+  addr == ADDR
+}
+
+/// BCD → 十进制（`0x59` → 59）。不做范围检查：范围用 [`valid_bcd`]。
+pub fn bcd_to_dec(v: u8) -> u8 {
+  (v >> 4) * 10u8 + (v and 0x0Fu8)
+}
+
+/// 十进制 → BCD（59 → `0x59`）。入参 > 99 时结果无意义（用 [`valid_bcd`] 先查）。
+pub fn dec_to_bcd(v: u8) -> u8 {
+  ((v / 10u8) << 4) or (v % 10u8)
+}
+
+/// BCD 值是否合法：高/低半字节都在 0..9，且十进制值 ≤ `max`。
+pub fn valid_bcd(v: u8, max: u8) -> bool {
+  let hi: u8 = v >> 4
+  let lo: u8 = v and 0x0Fu8
+  (hi <= 9u8) and (lo <= 9u8) and (bcd_to_dec(v) <= max)
+}
+
+/// 小时寄存器 → 24 小时制的 0..23（把 12 小时制的 AM/PM 也折算掉）。
+///
+/// 依据 DS3231.pdf p.12：bit6=1 是 12 小时制（bit5 = AM/PM，1 = PM），
+/// bit6=0 是 24 小时制（bit5 是 20 小时位）。调用方应先 `valid_bcd`。
+pub fn hour_24(h: u8) -> u8 {
+  if (h and 0x40u8) != 0u8 {
+    let hh: u8 = ((h >> 4) and 0x01u8) * 10u8 + (h and 0x0Fu8)
+    if (h and 0x20u8) != 0u8 { hh + 12u8 } else { hh }
+  } else {
+    ((h >> 4) and 0x03u8) * 10u8 + (h and 0x0Fu8)
+  }
+}
+
+/// 月寄存器是不是「世纪 +1」（bit7 = 世纪位，p.12）。
+pub fn century(month: u8) -> bool {
+  (month and 0x80u8) != 0u8
+}
+
+/// 温度两字节 → **四分之一摄氏度**（i16，单位 0.25°C）。
+///
+/// 依据 DS3231.pdf p.15：11h 是整数部分（二进制补码），12h 的 bit7:6 是小数部分。
+/// `+25.25°C` = `0x19 0x40` → 101；`-0.25°C` = `0xFF 0xC0` → -1。
+pub fn temp_q4(msb: u8, lsb: u8) -> i16 {
+  // 符号扩展必须手写：`as i16` 从 u8 转过来是**零扩展**（0xFF 会变 +255）。
+  let whole: i16 = if msb >= 0x80u8 { (msb as i16) - 256 } else { msb as i16 }
+  whole * 4 + (((lsb >> 6) and 0x03u8) as i16)
+}
+
+/// 状态寄存器里 OSF 是否为 1（= 振荡器停过 ⇒ 时间数据可能无效）。p.14
+pub fn oscillator_valid(status: u8) -> bool {
+  (status and ST_OSF) == 0u8
+}
+
+/// 读时间/日历：`S <0x68>+W <REG_SEC> Sr <0x68>+R <7 字节> P`
+///
+/// 一次块读 7 字节得到一致快照（DS3231 在 START 时同步用户缓冲，p.12），
+/// 所以**不要**分 7 次单字节读 —— 那样跨秒边界会读出自相矛盾的时分秒。
+pub fn read_time(dev: I2c.Master, addr: u8, in reg: Reg, inout out: Time) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 十进制时间是否落在合法范围（秒≤59、分≤59、时≤23、星期 1..7、日 1..31、月 1..12、年≤99）。
+pub fn time_args_ok(in dec: Time) -> bool {
+  let ok: bool = (dec[0] <= 59u8) and (dec[1] <= 59u8) and (dec[2] <= 23u8)
+  let ok2: bool = (dec[3] >= 1u8) and (dec[3] <= 7u8) and (dec[4] >= 1u8) and (dec[4] <= 31u8)
+  let ok3: bool = (dec[5] >= 1u8) and (dec[5] <= 12u8) and (dec[6] <= 99u8)
+  ok and ok2 and ok3
+}
+
+/// 把「十进制时间」打包成一次块写用的 8 字节（`[0]` = 0x00，`[1..7]` = BCD）。
+///
+/// 入参顺序 = 寄存器顺序：秒、分、时、星期、日、月、年。
+/// 任一项越界返回 `ERR_BAD_ARG` 且 `out` 一个字节都不写（不猜测、不截断）。
+pub fn pack_time(in dec: Time, inout out: TimeBuf) -> u8 {
+  if time_args_ok(dec) {
+    out[0] = REG_SEC
+    out[1] = dec_to_bcd(dec[0])
+    out[2] = dec_to_bcd(dec[1])
+    out[3] = dec_to_bcd(dec[2])
+    out[4] = dec_to_bcd(dec[3])
+    out[5] = dec_to_bcd(dec[4])
+    out[6] = dec_to_bcd(dec[5])
+    out[7] = dec_to_bcd(dec[6])
+    OK
+  } else {
+    ERR_BAD_ARG
+  }
+}
+
+/// 设置时间/日历：`S <0x68>+W <0x00> <秒> <分> <时> <星期> <日> <月> <年> P`
+///
+/// `buf` 由 [`pack_time`] 生成（`buf[0]` 必须是 0x00）；搬错寄存器顺序会被
+/// 宿主档的逐字节断言抓住。
+pub fn write_time(dev: I2c.Master, addr: u8, in buf: TimeBuf) -> u8 {
+  if valid_addr(addr) {
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 读温度：`S <0x68>+W <0x11> Sr <0x68>+R <2 字节> P`（11h+12h 一次读完）
+pub fn read_temp(dev: I2c.Master, addr: u8, in reg: Reg, inout out: Two) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 读一个专用寄存器（控制/状态）：`S <0x68>+W <reg> Sr <0x68>+R <1 字节> P`
+pub fn read_reg(dev: I2c.Master, addr: u8, in reg: Reg, inout out: One) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 写一个专用寄存器（`S <0x68>+W <reg> <value> P`）。
+///
+/// 清 OSF 就是 `write_reg(dev, 0x68, [0x0F], [0x00])`（p.14：OSF「written to logic 0」才清）。
+pub fn write_reg(dev: I2c.Master, addr: u8, in reg: Reg, in val: One) -> u8 {
+  if valid_addr(addr) {
+    let buf: Two = [0u8, 0u8]
+    buf[0] = reg[0]
+    buf[1] = val[0]
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 全部走宿主档 —— 不需要硬件、不需要仿真器。`FakeI2c` 把**每个事务逐字节打印**
+// （`zl: i2c[0] txn=1 [S 0x68+W 0x00 Sr 0x68+R ... P] -> Ok`），断言的是原始字节序。
+
+test "读时间：一次块读 7 字节（起始/地址+W/寄存器/重复起始/地址+R/停止）" {
+  bind bus = FakeI2c(rx = [0x00u8, 0x42u8, 0x23u8, 0x02u8, 0x15u8, 0x07u8, 0x25u8])
+  let reg: u8[1] = [0x00u8]
+  let t: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_time(bus, ADDR, reg, t) == OK
+  assert t[0] == 0x00u8
+  assert t[1] == 0x42u8
+  // 解出来的十进制：23:42:00，2025-07-15，星期 2
+  assert bcd_to_dec(t[2]) == 23u8
+  assert hour_24(t[2]) == 23u8
+  assert bcd_to_dec(t[4]) == 15u8
+  assert bcd_to_dec(t[5]) == 7u8
+  assert century(t[5]) == false
+  assert 2000u16 + (bcd_to_dec(t[6]) as u16) == 2025u16
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 1u32
+  assert bus.served() == 7u32
+}
+
+test "写时间：一次块写 8 字节（寄存器地址 + 7 个 BCD）" {
+  bind bus = FakeI2c()
+  let dec: u8[7] = [0u8, 42u8, 23u8, 2u8, 15u8, 7u8, 25u8]
+  let buf: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert pack_time(dec, buf) == OK
+  assert buf[0] == 0x00u8
+  assert buf[1] == 0x00u8
+  assert buf[2] == 0x42u8
+  assert buf[3] == 0x23u8
+  assert write_time(bus, ADDR, buf) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 8u32
+}
+
+test "写时间参数越界：ERR_BAD_ARG（根本不碰总线）" {
+  bind bus = FakeI2c()
+  let dec: u8[7] = [0u8, 42u8, 24u8, 2u8, 15u8, 7u8, 25u8]
+  let buf: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert pack_time(dec, buf) == ERR_BAD_ARG
+  assert bus.transactions() == 0u32
+}
+
+test "器件无应答：具名 NACK（0xE1），事务只有地址+W" {
+  bind bus = FakeI2c()
+  bus.nak(ADDR)
+  let reg: u8[1] = [0x00u8]
+  let t: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_time(bus, ADDR, reg, t) == ERR_NACK
+  assert bus.bytes() == 0u32
+  assert bus.served() == 0u32
+}
+
+test "应答脚本取完：具名 TIMEOUT（0xE2），不静默补 0" {
+  bind bus = FakeI2c()
+  let reg: u8[1] = [0x00u8]
+  let t: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_time(bus, ADDR, reg, t) == ERR_TIMEOUT
+  assert bus.transactions() == 1u32
+  assert bus.served() == 0u32
+}
+
+test "地址拼错（0x69）：ERR_BAD_ADDR，一次事务都不发" {
+  bind bus = FakeI2c(rx = [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  let reg: u8[1] = [0x00u8]
+  let t: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_time(bus, 0x69u8, reg, t) == ERR_BAD_ADDR
+  assert bus.transactions() == 0u32
+}
+
+test "温度：0.25°C 分辨率，正负都对（+25.25 / -0.25 / -10.25）" {
+  assert temp_q4(0x19u8, 0x40u8) == 101
+  assert temp_q4(0xFFu8, 0xC0u8) == -1
+  assert temp_q4(0xF5u8, 0xC0u8) == -41
+  assert temp_q4(0x00u8, 0x00u8) == 0
+}
+
+test "读温度：地址 0x11 + 重复起始 + 两个字节" {
+  bind bus = FakeI2c(rx = [0x19u8, 0x40u8])
+  let reg: u8[1] = [0x11u8]
+  let out: u8[2] = [0u8, 0u8]
+  assert read_temp(bus, ADDR, reg, out) == OK
+  assert out[0] == 0x19u8
+  assert out[1] == 0x40u8
+  assert temp_q4(out[0], out[1]) == 101
+  assert reg[0] == 0x11u8
+}
+
+test "状态寄存器：OSF=1 ⇒ 时间可能无效；写 0 才清（逐字节对账）" {
+  bind bus = FakeI2c(rx = [0x88u8])
+  let reg: u8[1] = [0x0Fu8]
+  let st: u8[1] = [0u8]
+  assert read_reg(bus, ADDR, reg, st) == OK
+  assert st[0] == 0x88u8
+  assert oscillator_valid(st[0]) == false
+  assert (st[0] and ST_EN32KHZ) != 0u8
+  let v: u8[1] = [0x00u8]
+  assert write_reg(bus, ADDR, reg, v) == OK
+  assert bus.transactions() == 2u32
+  // bytes() 只计**写出去的数据字节**：读到状态的那次写了 1 字节（0x0F），
+  // 清 OSF 的那次写了 2 字节（0x0F 0x00）⇒ 合计 3。
+  assert bus.bytes() == 3u32
+  assert bus.served() == 1u32
+}
+
+test "BCD 往返：0..59 与 0..99 全对" {
+  let i: u8 = 0
+  while i < 60u8 {
+    assert bcd_to_dec(dec_to_bcd(i)) == i
+    assert valid_bcd(dec_to_bcd(i), 59u8)
+    i = i + 1u8
+  }
+  let j: u8 = 0
+  while j < 100u8 {
+    assert bcd_to_dec(dec_to_bcd(j)) == j
+    j = j + 1u8
+  }
+  assert valid_bcd(0x6Au8, 59u8) == false
+  assert valid_bcd(0x1Au8, 59u8) == false
+}
+
+test "12 小时制折算：0x71 = 11PM → 23，0x51 = 11AM → 11" {
+  assert hour_24(0x71u8) == 23u8
+  assert hour_24(0x51u8) == 11u8
+  assert hour_24(0x12u8) == 12u8
+  assert hour_24(0x23u8) == 23u8
+}

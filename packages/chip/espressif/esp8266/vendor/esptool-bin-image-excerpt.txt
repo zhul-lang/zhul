@@ -1,0 +1,44 @@
+esptool v4.8.1 —— ESP8266 镜像格式的关键行（逐字摘录，行号为原文件行号）
+
+原文件：/tmp/esptool_venv/lib/python3.9/site-packages/esptool/bin_image.py
+SHA-256（整份 bin_image.py）：6c444ff65c6755c6c9987b50c3611adecf5c3714ec36ae73995f7a88a47d74cc
+许可证：GPL-2.0-or-later（esptool 的 SPDX 头）。本文件只摘录事实行，不参与构建。
+
+--- bin_image.py:467-475（v2 镜像的 magic 与段数字段）
+class ESP8266V2FirmwareImage(BaseFirmwareImage):
+    """'Version 2' firmware image, segments loaded by software bootloader stub
+    (ie Espressif bootloader or rboot)
+    """
+
+    ROM_LOADER = ESP8266ROM
+    # First byte of the "v2" application image
+    IMAGE_V2_MAGIC = 0xEA
+
+    # First 'segment' value in a "v2" application image,
+    # appears to be a constant version value?
+    IMAGE_V2_SEGMENT = 4
+
+--- bin_image.py:551-558（8 字节公共头：<BBBBI）
+            f.write(
+                struct.pack(
+                    b"<BBBBI",
+                    self.IMAGE_V2_MAGIC,
+                    self.IMAGE_V2_SEGMENT,
+                    self.flash_mode,
+                    self.flash_size_freq,
+                    self.entrypoint,
+                )
+            )
+
+--- bin_image.py:519-527（IROM 段在文件里 load addr 写 0、按 16 字节补齐）
+            irom_segment = self.get_irom_segment()
+            if irom_segment is not None:
+                # save irom0 segment, make sure it has load addr 0 in the file
+                irom_segment = irom_segment.copy_with_new_addr(0)
+                irom_segment.pad_to_alignment(
+                    16
+                )  # irom_segment must end on a 16 byte boundary
+                self.save_segment(f, irom_segment)
+
+--- bin_image.py:614（IROM 对齐 64 KiB）
+    IROM_ALIGN = 65536

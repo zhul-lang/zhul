@@ -1,0 +1,13 @@
+[package]
+name        = "gps-uart"
+version     = "0.1.0"
+kind        = "app"
+description = "GNSS 模块（NEO-6M / ATGM336H）示例：UART 逐字节喂入、语义定位、超时判据，FakeUart 回放断言"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gps", "gnss", "beidou", "nmea", "uart"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"zhul/gps" = { path = "../../packages/driver/zhul/gps" }

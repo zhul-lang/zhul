@@ -1,0 +1,24 @@
+# GD32VF103CBT6（LQFP48）GPIO 扫描固件：靠"闪几下"报出 D1/D2 接在哪两根脚上。
+#
+# 只声明**板级包**：芯片包由板级包的依赖传递进来（一次构建至多一个 chip 包 —— E9132）。
+# 为什么是 `gigadevice/gd32vf103cbt6_core`：芯片包的 `drivers.h` 声明了 `ZL_CHIP_REQUIRES_BOARD_CLOCK`
+# （SysTimer 的计数频率 = 核心时钟 / 4，没有 `[clock]` 算不出 1 ms 的重装值 ⇒ 构建期 `E9104`），
+# 所以**必须**有一个板级包给 `[clock]`。本示例**只借它的 `[clock]`**（板载 8 MHz 晶振、
+# HXTAL 直连 8 MHz，用户 2026-10-19 实测确认晶振是 8.000 MHz；来源见那个包的 SOURCE），
+# **不用**它的 LED 绑定 —— 扫描固件扫的是芯片包 `[pin.*]` 里的脚，不假设任何板级事实。
+[package]
+name        = "examples/gd32vf103-gpio-sweep"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6 的 GPIO 扫描固件：开机 27 根脚一起「高 2 s → 低 2 s」，随后前 6 根（PA0..PA5）逐个「k 次 1 秒长脉冲」，靠节奏报序号"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gd32vf103", "riscv", "gpio", "sweep", "bring-up"]
+
+[dependencies]
+"gigadevice/gd32vf103cbt6_core" = { path = "../../packages/board/gigadevice/gd32vf103cbt6_core" }
+# 芯片包要**显式**再声明一次：本示例直接 `import "gigadevice/gd32vf103cbt6" as chip`
+# 来写 `on chip.pa0` 这样的引脚（包图从"最近的 zl.toml"出发做 name → path 解析，
+# 板级包里那条依赖只够板级包自己用）。与板级包指向的是**同一颗**芯片包 ⇒ 不触发 E9132。
+"gigadevice/gd32vf103cbt6" = { path = "../../packages/chip/gigadevice/gd32vf103cbt6" }

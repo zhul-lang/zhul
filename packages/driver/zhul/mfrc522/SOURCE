@@ -1,0 +1,200 @@
+包：zhul/mfrc522（NXP MFRC522 / RC522 蓝板的 NFC 驱动；kind = driver）
+
+一、来源（四要素齐备；原件在协议包的 vendor/，本包不重复入库）
+
+  来源 ①（芯片事实：SPI 地址字节、寄存器/复位值/位域、命令集、CRC、定时器、
+           自检、版本、MFAuthent、HLTA 需要加密）
+    标题：MFRC522 Standard performance MIFARE and NTAG frontend
+    修订：Rev. 3.9 — 27 April 2016，95 页；NXP Semiconductors N.V.
+    原件：**不在本包 vendor/**，在协议库
+      `packages/protocol/nxp/mfrc522/vendor/MFRC522_Rev3.9_2016-04-27.pdf`
+    SHA-256：5e2fdff12348a21b0203fed3fc49a252d589c39511324ad29396e1975fe01451
+    URL / 取回过程 / 许可证：见 `packages/protocol/nxp/mfrc522/SOURCE` 的「一、来源 ①」。
+      摘要：NXP 官方 PDF 地址本机实测 HTTP 404；入库用的是 Digi-Key 公开镜像
+      `https://media.digikey.com/pdf/Data%20Sheets/NXP%20PDFs/MFRC522.pdf`
+      （HTTP 200、application/pdf、833199 字节、95 页、页脚 Rev. 3.9 — 27 April 2016）。
+    本包用到的芯片事实与页：
+      · 芯片供电 2.5 V..3.6 V（标称 3.3 V）—— p.2「2.5 V to 3.3 V power supply」/ Table 1
+      · SPI 从机、上限 10 Mbit/s、MSB first —— §8.1.2 p.10
+      · 地址字节 bit7=1 读 / bit6..1 地址 / bit0=0 —— §8.1.2.3 p.11 Table 8
+      · 读字节序（地址 + n 个数据）、写字节序（地址 + n 个数据）—— Table 6 p.10 /
+        Table 7 p.11
+      · 寄存器地址/复位值（含 CommandReg 0x01=20h、ComIrqReg 0x04=14h、
+        ErrorReg 0x06=00h、Status2Reg 0x08=00h、FIFOLevelReg 0x0A=00h、
+        BitFramingReg 0x0D=00h、ModeReg 0x11=3Fh、TxControlReg 0x14=80h、
+        TxASKReg 0x15=00h、TModeReg 0x2A=00h、TPrescalerReg 0x2B=00h、
+        TReloadReg 0x2C/0x2D=00h、AutoTestReg 0x36=40h、VersionReg 0x37=xx）
+        —— Table 20 p.36–37 + 各寄存器表 p.38–69
+      · 命令集（Idle/Mem/Generate RandomID/CalcCRC/Transmit/NoCmdChange/Receive/
+        Transceive/MFAuthent/SoftReset）—— Table 149 p.70
+      · Transceive 靠 BitFramingReg.StartSend 启动、TxLastBits 定义短帧 —— p.46/p.72
+      · ComIrqReg 的位与清零：Set1=0 且标志位写 1 才算清（写 0x7F）—— p.39–40
+      · ErrorReg 的 CollErr/CRCErr/ParityErr/ProtocolErr/WrErr —— p.41 Table 34
+      · Status2Reg 的 MFCrypto1On（bit3）—— p.43 Table 38
+      · FIFOLevelReg 的 FlushBuffer（bit7）—— p.44 Table 42
+      · 定时器：13.56 MHz、12 位预分频、16 位重装、
+        `td = (2*TP+1)*(reload+1)/13.56MHz`；p.32 的例子 25 µs = 339 时钟、TP=169
+        —— §8.5 p.31–32；TModeReg 的 TAuto（bit7）—— p.60 Table 106
+      · 软复位：CommandReg=1111b、所有寄存器回复位值 —— §10.3.1.10 p.73
+      · PowerDown 位：写 0 后 1024 时钟退出、期间读 1、就绪读 0 —— §8.6.2 p.33 /
+        p.38 Table 24
+      · Transmitter power-down（关 Tx1RFEn/Tx2RFEn ⇒ RF 场消失）—— §8.6.3 p.33
+      · NRSTPD 低 ≥ 100 ns —— §8.8.1 p.34；内部延时 td = 1024/27.12 MHz = 37.74 µs、
+        晶振启动时间由晶体决定（**没有毫秒数**）—— §8.8.2 p.34
+      · MFAuthent：12 字节 FIFO（60h/61h、块号、6 密钥、4 序列号）、成功后
+        Crypto1On=1、失败 ProtocolErr=1、卡不答不会自动结束 ⇒ 定时器必须自动
+        —— §10.3.1.9 p.72–73
+      · 自检：软复位 → 25 字节 00h + 命令 → AutoTestReg=09h → FIFO 写 00h →
+        CalcCRC → 64 字节结果（1.0/2.0 两张表）—— §16.1.1 p.82
+      · VersionReg 1.0 = 91h、2.0 = 92h —— §9.3.4.8 p.66
+
+  来源 ②（卡侧：命令码、块结构、三遍认证、读写帧、ACK/NAK、HLTA 必须加密）
+    标题：MF1S50yyX/V1 MIFARE Classic EV1 1K
+    修订：Rev. 3.0 — 3 March 2014，40 页
+    原件：`packages/protocol/nxp/mfrc522/vendor/MF1S50YYX_V1_Rev3.0_2014-03-03.pdf`
+    SHA-256：46e9e99592d965eb638d1e544d885e1e23322caf2c7b2b6d87ddc6c326446fb7
+    URL / 取回过程 / 许可证：见协议包 SOURCE 的「一、来源 ②」。
+    本包用到的卡侧事实与页：
+      · 1 kB = 16 扇区 × 4 块 × 16 字节，块号 0..63 —— §8.1 p.5
+      · REQA 26h（7 bit）/ WUPA 52h（7 bit）/ ANTICOLL 93h 20h / SELECT 93h 70h /
+        HALT 50h 00h / Key A 60h / Key B 61h / Read 30h / Write A0h —— Table 9 p.15
+      · 三遍认证；认证成功后通信被加密；**认证成功后 HLTA 必须加密发送** ——
+        §8.2.4 p.6、§8.4 p.7
+      · Read = 30h + 块地址 + CRC，应答 16 字节 + CRC —— §12.2 p.23 Table 22
+      · Write = 两段：A0h + 块地址 + CRC（第一段），16 字节 + CRC（第二段），
+        两段各有 ACK/NAK —— §12.3 p.24 Table 24
+      · ACK = Ah；NAK = 0h/1h/4h/5h（4 位）—— §9.3 p.17 Table 10
+      · SAK 08h = MIFARE Classic 1K —— §9.4 p.17 Table 12
+
+  来源 ③（BCC 的 XOR 定义、SELECT/HALT/READ 的帧图、CRC 字节顺序）
+    标题：MF0ICU1 MIFARE Ultralight contactless single-ticket IC
+    修订：Rev. 3.9 — 23 July 2014，31 页
+    原件：`packages/protocol/nxp/mfrc522/vendor/MF0ICU1_Rev3.9_2014-07-23.pdf`
+    SHA-256：12b11af185c235db4ff45b562de3f73c6aabd4346e093e661c8f648981b2fda3
+    URL / 取回过程 / 许可证：见协议包 SOURCE 的「一、来源 ③」。
+    本包用到的帧事实与页：
+      · `BCC0 = CT ⊕ SN0 ⊕ SN1 ⊕ SN2`、`BCC1 = SN3 ⊕ SN4 ⊕ SN5 ⊕ SN6` ——
+        §7.5.1 p.10
+      · `SELECT 93h 70h + UID + BCC + CRC`、应答 `SAK + CRC` —— §7.6.3 p.14 Table 8 /
+        Fig 11
+      · `HALT 50h 00h + CRC`，应答被动 ACK/NAK —— §7.6.6 p.16 Table 11 / Fig 15
+      · `READ 30h + ADR + CRC`，帧图把 CRC 画成 `C0 C1`（低字节在前）—— §7.6.5 p.16
+    为什么需要它：MF1S50 把帧细节交给 ISO/IEC 14443-3（其 Ref. 3 / Ref. 4，收费，
+    本仓库未入库），自己没逐字写 BCC 的 XOR 定义；MF0ICU1 是同厂、同一套
+    ISO/IEC 14443-3 帧的公开手册，给了 BCC 公式与帧图。**不引用 ISO 条款号**。
+
+  来源 ④（模块接线：**缺**）
+    本仓库**没有** RC522 模块（蓝板）的官方原理图/脚位表/电气规格，也没有入库。
+    驱动本身不依赖模块事实：`init`/读卡只认 SPI + CS + RST 三个信号，都是
+    MFRC522 **芯片**的引脚功能（§7 p.8–9：SCK/MOSI/MISO/NSS/NRSTPD）。
+    `examples/nfc-mfrc522` 里的排针表（SDA/SCK/MOSI/MISO/RST/3.3V/GND）是
+    **模块丝印的常见接法**，不是数据手册事实；示例文件头与 README 都标了
+    **未验证**，并写明"真板上以你手上模块的丝印/原理图为准"。
+
+二、驱动事实 → 出处与"驱动选择"（逐条分开，不把选择冒充事实）
+
+  · **SPI 事务的形状**：每条寄存器访问 = CS 低 → `spi.write([addr, value])` 或
+    `spi.transfer([addr, 0], miso)` → CS 高。地址字节由协议库的
+    `read_addr`/`write_addr` 给（§8.1.2.3 p.11）。
+    为什么一次只读 1 字节：语言层 `Spi.Master.transfer` 收**定长数组**，而响应长度
+    是运行期值；逐字节读让每一笔事务都能在 `zl: spi[...]` 里逐字节断言。
+  · **初始化 12 个事务**（README 有逐字节表）：
+    1. `CommandReg=0x0F`（软复位；p.73）
+    2. 有界轮询 `CommandReg` 到 PowerDown=0（p.33/p.38）——用**次数**而不是毫秒
+    3. 读 `VersionReg`（0x37；p.66），必须 0x91/0x92
+    4. `TModeReg=0x80`（TAuto=1、TPrescaler_Hi=0；p.60）
+    5. `TPrescalerReg=0xA9`（169；p.61）
+    6. `TReloadReg H=0x03` / L=0xE7（999；p.62）
+    7. `TxASKReg=0x40`（Force100ASK；p.51）
+    8. `ModeReg=0x21`（TxWaitRF + CRCPreset=01b=6363h；p.48）
+    9. `TxModeReg=0x00` / `RxModeReg=0x00`（106 kBd；p.48/p.49）
+    10. `TxControlReg=0x03`（Tx1RFEn|Tx2RFEn；p.50）
+    其中 4–10 的**具体值**里，寄存器含义有页码；但"25 ms 的定时器""TxWaitRF=1"
+    "106 kBd""软件 CRC"是**驱动选择**（手册给了公式/位域，没有规定这个应用取多少）。
+  · **定时器 25 ms 的推导**：p.32 的例子说 25 µs 需要 339 个时钟、TPrescaler=169
+    （13.56 MHz / 339 = 40 kHz ⇒ 25 µs）；本驱动 reload=999 ⇒ 1000 格 ⇒ 25 ms。
+    公式是手册的（§8.5 p.32 Equation 5），**"取 25 ms"是驱动选择**。
+    TAuto=1 不是选择：p.73 明确说 MFAuthent 在卡不答时不会自动结束，定时器必须
+    设成自动模式。
+  · **有界等待**：Transceive 每轮读 `ComIrqReg`，等到 RxIRq(0x20) 或 TimerIRq(0x01)
+    或 ErrIRq(0x02)；最多 `limit` 次。**`limit` 是调用方的预算，不是毫秒数**
+    （手册没有给命令完成的固定时间）。MFAuthent 等 IdleIRq(0x10)/TimerIRq/ErrIRq。
+  · **无卡 vs 超时的区分**：TimerIRq 到点且 FIFO 为空 ⇒ `ERR_NO_CARD`（卡没应答，
+    可预期）；`limit` 次查完既没有 RxIRq 也没有 TimerIRq ⇒ `ERR_TIMEOUT`（驱动预算
+    用尽）。两者**不是同一个码**，调用方不用猜。
+  · **清 IRQ 写 0x7F**：ComIrqReg 的 bit7 是 Set1（1 = 置位被标记的位，0 = 清除），
+    所以清全部 = Set1=0 + 7 个标志位都写 1 ⇒ 0x7F（p.40 Table 30）；
+    DivIrqReg 同构（Set2；p.40 Table 32）⇒ 0x7F。
+  · **CRC 走软件**：协议库的 CRC-A（0x1021/0x6363）与芯片 CRC 协处理器同参
+    （p.29 Table 17），但驱动把 CRC 当**普通数据字节**写进 FIFO、把收到的 CRC 也当
+    数据读出来自己校验（`TxCRCEn=0`/`RxCRCEn=0`）。理由：每一笔 SPI 事务都能逐字节
+    断言，也不依赖"硬件 CRC 在加密链路上怎么算"这条没有硅上数据的路径。
+    **代价**：硬件 CRC 协处理器这条路没有被断言（见 §五）。**这是驱动选择。**
+  · **SELECT 的应答是 3 字节**：SAK + CRC（MF0ICU1 Fig 11 p.14）；SAK 的 cascade
+    位（bit2）为 1 ⇒ 7 字节 UID 卡，本驱动只做 CL1 ⇒ `ERR_CASCADE`。
+  · **HALT 的应答是 4 位 ACK**：MF0ICU1 §7.6.6 p.16 Table 11 "passive ACK, NAK"；
+    ACK 值 Ah 来自 MF1S50 §9.3 p.17 Table 10。
+  · **MFAuthent 的 12 字节**：顺序照 p.72 的列表（认证命令、块地址、6 密钥、
+    4 序列号）；**手册没有给 FIFO 偏移表**，本驱动按这个顺序写进 FIFO。
+  · **自检的第 2 步**：手册 §16.1.1 p.82 写 "Clear the internal buffer by writing
+    25 bytes of 00h and implement the Config command"，但 Table 149（p.70）里
+    **没有 Config 命令**；唯一"把 25 字节存进内部缓冲"的命令是 `Mem`（0001b，
+    p.70–71）⇒ 本驱动用 `PCD_MEM`。**这是对一处手册措辞的解释**，在 README、
+    代码注释与这里都标出来；不是手册逐字写出的命令码。
+  · **自检后不自动重配**：自检会打开 AutoTestReg=09h 并把 64 字节写进 FIFO；
+    结束后驱动写 AutoTestReg=0、清 IRQ，但寄存器仍是复位值（没有配置成工作模式），
+    所以 `initialized()` 为 false —— 要工作必须再 `init()`。**这是驱动选择。**
+  · **关场结束会话**：认证后 HLTA 必须加密（MF1S50 §8.2.4 p.6），本驱动不实现
+    Crypto1 ⇒ `ERR_CRYPTO1`；示例用 `antenna_off()` 关掉 Tx1RFEn/Tx2RFEn
+    （§8.6.3 p.33：RF 场消失，卡失去供电复位），而不是发明文 HALT。
+  · **硬复位的 100 µs / 1 ms**：手册只给 NRSTPD 低 ≥ 100 ns（§8.8.1 p.34）与
+    td = 37.74 µs（§8.8.2 p.34），tstartup 由晶体决定（没有毫秒数）。
+    100 µs 与 1 ms 是**驱动选择**（余量），代码注释与 README 都标了。
+
+三、本包**故意没有**写的（缺出处/超出范围，不猜）
+
+  1. **Crypto1 算法**：NXP 私有流密码，公开手册无算法。本包只到"写 12 字节、
+     发 MFAuthent、读 MFCrypto1On/ProtocolErr"；三遍交换与加解密由 MFRC522 硬件完成。
+     **不实现、不假装懂**。
+  2. **7 字节 UID 的 CL2**：SAK cascade 位=1 ⇒ `ERR_CASCADE`，不发明 CL2 帧。
+  3. **Value block 的 Increment/Decrement/Restore/Transfer**：不做。
+  4. **硬件 CRC 协处理器路径**：不做（软件 CRC 是唯一被断言的路径）。
+  5. **中断（IRQ 引脚）**：不做（轮询 ComIrqReg；IRQ 脚可以不接）。
+  6. **DMA / 批量 FIFO 读**：不做（逐字节，为了可断言）。
+  7. **RC522 模块的电气/机械事实**：本仓库没有模块手册（见来源 ④），不写。
+
+四、验证方式（不需要硬件，都能在开发机上重跑）
+
+  · `zl test packages/driver/zhul/mfrc522/src/lib.zl` ⇒ **19 个 test 块全过**：
+    初始化（12 事务、0x91、坏版本、PowerDown 不落）、REQA（BitFraming 07/87、
+    ATQA 0x0004）、ANTICOLL（5 字节、BCC=0x22、BCC 错、CollErr）、SELECT
+    （SAK 08 + CRC / SAK 04 ⇒ ERR_CASCADE）、无卡 vs 超时、认证（12 字节 FIFO +
+    0x0E + Crypto1On / ProtocolErr / TimerIRq 中止）、前置状态（0 事务）、
+    读块（18 字节 + CRC）、写块（两段 + NAK）、HALT（ACK / 认证后 ERR_CRYPTO1）、
+    越界块号 + `class_of` 全码 + `reset`、自检（表对/表错）、天线开关。
+  · `crates/zl/tests/driver_nfc.rs` 的 `mfrc522_driver_package` 从 `zl: spi[...]`
+    按顺序抽事务，与手写期望逐条比：init 12 条、REQA 12 条、ANTICOLL 16 条、
+    SELECT 21 条、认证 19 条、READ 31 条、WRITE 两段、HALT 14 条。
+  · 示例 `examples/nfc-mfrc522` 的 8 个 `FakeSpi` 回放：完整流程（版本 0x92、
+    ATQA 0x0004、UID DEADBEEF、SAK 08、认证、读块 4）、没卡、BCC 错、冲突、
+    认证失败、cascade、认证后 HALT、块号 64。
+  · 真机档（`thumbv7m-none-eabi` / `st/stm32f103c8t6`）：`llvm-nm -u` 空；
+    `llvm-size` text 13216 / data 104 / bss 1712；`zl_state` 102 B；
+    `llvm-nm -S` 里没有本包的 `.bss`/`.data` 符号 ⇒ **包静态 RAM 0**；
+    两个包的函数合计 6770 B（debug）。
+
+五、未验证
+
+  · **真芯片、真模块（RC522 蓝板）、真卡、天线、RF 场一律未验证**（本机没有这些
+    硬件，也没有逻辑分析仪/示波器）：断言只证明"字节 → SPI 事务 → 寄存器状态机"、
+    生成物与链接产物，不证明接上模块就能读到卡。
+  · **Crypto1 加密链路未验证**：本驱动不实现 Crypto1；认证后的读/写之所以能工作，
+    是因为 MFRC522 硬件在 MFCrypto1On=1 时替主机加解密。这条路径没有真卡数据；
+    认证后 HALT 被具名拒绝（p.6 要求加密）。
+  · **9 MHz SPI 波形**：NSS 建立/保持、SCLK 边沿、MISO 采样点没有量过。
+  · **自检**：第 2 步的 `Mem` 解释、64 字节期望表都**没有在真芯片上跑过**。
+  · **模块排针/供电**：没有 RC522 模块的官方原理图（来源 ④ 写缺）；示例的排针表
+    是丝印常见接法，**未验证**；3.3 V 供电能力、去耦、天线匹配都没有数据。
+  · **7 字节 UID 卡 / Value block / 硬件 CRC / 中断脚**：未实现（见 §三）。
+  · **CRC 低字节先发**：来自 MF0ICU1 Fig 14 p.16 的 `C0 C1` 画法；MFRC522 手册
+    没有逐字写字节顺序，真卡上的收发没有实测。

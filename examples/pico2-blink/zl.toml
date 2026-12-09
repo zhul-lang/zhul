@@ -1,0 +1,21 @@
+# Pico 2 的闪烁示例：与 examples/blink 同一套语言子集，但**板子换成 Pico 2**。
+#
+# 为什么单独一个示例：`examples/zl.toml` 那份清单依赖 bluepill（STM32F103C8T6），
+# 它的芯片包把 Flash 定在 0x08000000 —— 拿它验 RP 的地址毫无意义。
+# 这里的清单**直接依赖** RP2350 芯片包与 Pico 2 板级包，于是：
+#   `zl build --release examples/pico2-blink/src/main.zl`   ⇒ 链接地址 = XIP_BASE = 0x10000000
+#   `zl flash … --probe packages/probe/zhul/uf2 --chip rp2350` ⇒ app.uf2 首块 targetAddr = 0x10000000
+[package]
+name        = "examples/pico2-blink"
+version     = "0.1.0"
+kind        = "app"
+description = "Pico 2（RP2350）闪烁：板载 LED 在 GPIO25，拖 app.uf2 进 BOOTSEL 盘即烧"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+target      = "zhul/cortex-m33"
+
+[dependencies]
+"raspberrypi/pico2" = { path = "../../packages/board/raspberrypi/pico2" }
+"raspberrypi/rp2350" = { path = "../../packages/chip/raspberrypi/rp2350" }

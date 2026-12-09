@@ -1,0 +1,65 @@
+// ════════════════════════════════════════════════════════════════════════════
+// examples/dht11-at-wifi/src/dht-probe.zl —— **只验 DHT11** 的最小固件
+//
+// 为什么单独有这么一支：这块板子没有第二路 UART（PA2/PA3 不在芯片包引脚表里），
+// 结果只能经 ESP 出去；而在 ESP 不通的时候，"DHT11 到底读到了什么"就完全看不见。
+// 这一支把读数留在 RAM 里，用 ST-Link/SWD 读回来（`st-flash read` / `zl probe read`）——
+// 不依赖 ESP、不依赖任何串口工具，就能证明**传感器通路**是好的。
+//
+// 判据：`ok` 在长、`t`/`h` 随环境变化（手摸 / 哈气前后不同），且 `soon` 远大于 `ok`
+// （1 ms 轮询被驱动的 ≥2 s 采样间隔挡掉了，**这不是失败**）。
+//
+// 烧写/读回命令见同目录 README §3。
+// ════════════════════════════════════════════════════════════════════════════
+import "zhul/bluepill" as board
+import "aosong/dht" as dht
+
+// DHT11 的 DATA：开漏 + 外部上拉。板级包把 PB12 叫 `led2`（`Gpio.Output`），
+// 这里以 `Gpio.OpenDrain` 复用同一根脚。
+periph line: Gpio.OpenDrain on board.led2
+
+// ⚠ 绕开一个**真 bug**（不在本批写范围，见 README §6.1）：
+// cgen 只在**存在输入角色外设**时才装 GPIO 读钩子
+// （`emit_main_bare`：`pin_role(&p.kind).input`），而 `spec/stdlib.json` 的
+// `pinRoles` 把 `Gpio.OpenDrain` 记成 `input: false` ⇒ 只用 `Gpio.OpenDrain` 的程序
+// 在真板上第一次 `line.is_low()` 就会 `zl_panic("gpio 读：没有装引脚下层驱动")`。
+// 读钩子是**全局**的（按句柄查 `zl_pins[]`），所以绑一个真正空闲的输入脚
+// （板级包的 `btn1` = PA0，上拉输入）就能让 DHT 那根线也读得到。
+// 这一行是绕行，不是需求：bug 修好后应当删掉。
+periph spare: Gpio.InputPullUp on board.btn1
+
+state S = {
+  st: dht.St = 0
+  out: dht.Out = [0i32, 0i32]
+  rc: u8 = 0 // 最近一次的具名状态
+  ok: u16 = 0 // OK 次数
+  soon: u16 = 0 // TOO_SOON 次数（**不是失败**）
+  bad: u16 = 0 // NO_RESPONSE / BUS_TIMEOUT / BAD_CHECKSUM 次数
+  t: i32 = 0 // 最近一次成功：毫 ℃
+  h: i32 = 0 // 最近一次成功：毫 %RH
+  // 最近 8 次成功读数的环形记录（用来证明"不是常量"）
+  ring_t: i32[8] = 0
+  ring_h: i32[8] = 0
+  ring_i: u32 = 0
+  // 1ms 心跳：区分"固件没跑"与"跑了但读不到"
+  tick: u32 = 0
+}
+
+every 1ms {
+  state.tick = state.tick +% 1u32
+  let rc: u8 = dht.read(line, dht.MODEL_DHT11, inout state.st, inout state.out)
+  state.rc = rc
+  if rc == dht.OK {
+    state.t = state.out[dht.OUT_T]
+    state.h = state.out[dht.OUT_RH]
+    let slot: u32 = state.ring_i % 8u32
+    state.ring_t[slot] = state.t
+    state.ring_h[slot] = state.h
+    state.ring_i = state.ring_i +% 1u32
+    state.ok = state.ok +% 1u16
+  } else if rc == dht.TOO_SOON {
+    state.soon = state.soon +% 1u16
+  } else {
+    state.bad = state.bad +% 1u16
+  }
+}

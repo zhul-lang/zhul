@@ -1,0 +1,32 @@
+// UART 行缓冲：把一整行取进定长缓冲，再整段发回。
+// 演示：定长数组、in/inout 切片、内建联合返回类型（`u16 | Empty`）与文档的裸绑定写法。
+// 跑法： zl build --run examples/uart-line/main.zy
+import "zhul/bluepill" as board
+
+periph console: Uart(baud = 115_200) on board.usart1
+periph led: Gpio.Output on board.led1
+
+state Line = {
+  buf: u8[16] = 0
+  lines: u16 = 0
+  got: u16 = 0
+  len: u16 = 0
+  flushes: u16 = 0
+}
+
+every 100ms {
+  // 文档写法：裸绑定匹配成功情形，`Empty` 匹配无数据
+  let n: u16 = match console.take_line(inout state.buf) {
+    got => got
+    Empty => 0
+  }
+  state.lines = state.lines +% 1
+  state.got = state.got +% 1
+  state.len = state.len +% n
+  match console.flush(10ms) {
+    Ok => state.flushes = state.flushes +% 1
+    Timeout => state.flushes = state.flushes
+  }
+  console.write(state.buf)
+  led.set(n > 0)
+}

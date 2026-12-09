@@ -1,0 +1,11 @@
+# 社区支持包（由 tools/import-cmsis-svd.py 生成；勿手改）
+[package]
+name        = "atmel/atsame51j18a"
+version     = "0.1.0"
+kind        = "chip"
+description = "ATSAME51J18A：社区支持（SVD 生成的寄存器/中断映射，未验证上板）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul community import"]
+keywords    = ["svd", "community", "chip"]
+target      = "zhul/cortex-m4f"

@@ -1,0 +1,23 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md）
+#
+# 后端 = "serial-bootloader"：走 STM32 芯片**自带的 ROM 串口引导**（ST AN3155 协议），
+# 不需要任何调试探针 —— 一根 USB-TTL 接 PA9(TX)/PA10(RX) + 共地，BOOT0=1 后复位即进引导。
+#
+# 实现：crates/zl-probe-core/src/serial_bootloader.rs（逐帧照 vendor/an3155.md，代码注释标页码）。
+# **引导条件不在这里**：哪条 USART、哪两个引脚、什么帧格式、BOOT 怎么拉，是**每型号**硬件事实，
+# 写在芯片包的 `[boot.uart]`（来源 ST AN2606）—— 拿不到就点名报错，不套用别的型号。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它（会提示一句）。
+
+[probe]
+name       = "zhul/stm32-an3155"
+backend    = "serial-bootloader"
+artifact   = "bin"          # ROM 引导按字节写：只吃 .bin（app.bin）
+interface  = "uart"
+
+# 支持的能力（spec/probes.md §2）。**没有 regs/halt/run/step/bp/debug**：
+# ROM 引导没有调试通道，缺了就是点名 E9308（不静默换成别的动作）。
+capabilities = ["flash", "verify", "reset", "erase", "read", "write"]
+
+notes = "系统存储器串口引导（AN3155）：--port 指 USB-TTL 的串口设备；BOOT0=1 + BOOT1=0 后复位进引导；8E1；波特率 1200..115200（AN3155 §2 p.6）。flash 只擦写、不跳转（跳转是 reset）；不给 --addr/--len 的 erase 是整片擦除"

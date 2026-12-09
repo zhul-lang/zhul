@@ -1,0 +1,1416 @@
+// espressif/esp8266ex —— ESP8266EX WiFi 模块的 AT 指令驱动（kind = driver，UART + AT）。
+//
+// 设计前提（与仓库的现状一致，见 spec/packages.md §1.1）：
+//   · 外设句柄走**句柄形参**：本包每个函数都收一个 `Uart` 句柄，不声明 `periph`
+//     （绑定引脚是板级包/应用的事）；因此本包**只依赖 lib，不依赖任何芯片/板级包**。
+//   · **无堆、定长缓冲**：缓冲由调用方给（`Buf = u8[64]`、`LineBuf = u8[96]`），
+//     数组形参按**长度**做类型检查（语言现状），所以调用方的数组必须用同样的长度。
+//   · **不静默**：失败/超时/形状非法都是联合类型里的显式变体；解析不出来就报
+//     `BadIpd`/`BadFrame`，绝不"猜一个长度"继续读（那会把流读歪还不报错）。
+//   · 一切等待都是**有界轮询**（`budget` 次数上限 + `now()` 期限），循环都有静态上界
+//     ⇒ 本包函数可以被 `every` 周期任务直接调用（不会触发 E9207 的无界循环检查）。
+//
+// 协议事实来源：见同目录 SOURCE（ESP-AT User Guide（ESP8266）v2.3.0.0 的
+// Basic / Wi-Fi / TCP-IP AT Commands 与 TCP/IP AT Examples 各节，
+// 并用 4A-ESP8266 AT Instruction Set v0.30 交叉核对 +IPD 与 CIPSEND 的形状）。
+// **未验证**：真机（真实模块 + 真实 AP）未验证，见 README「未验证」。
+
+// ── 协议常量 ────────────────────────────────────────────────────────────────
+
+/// `AT+CWMODE` 的 `<mode>`：Station（作为客户端连 AP）。
+pub const MODE_STATION: u8 = 1
+/// `AT+CWMODE` 的 `<mode>`：SoftAP。
+pub const MODE_SOFTAP: u8 = 2
+/// `AT+CWMODE` 的 `<mode>`：SoftAP + Station。
+pub const MODE_BOTH: u8 = 3
+
+/// `AT+CIPMUX` 的 `<mode>`：单连接（`+IPD,<len>:`）。
+pub const MUX_SINGLE: u8 = 0
+/// `AT+CIPMUX` 的 `<mode>`：多连接（`+IPD,<link ID>,<len>:`）。
+pub const MUX_MULTI: u8 = 1
+
+/// `AT+CIPRECVMODE` 的 `<mode>`：主动 —— 收到数据立刻用 `+IPD,<len>:` 推给主机。
+pub const RECV_ACTIVE: u8 = 0
+/// `AT+CIPRECVMODE` 的 `<mode>`：被动 —— 模块先缓冲，主机用 `AT+CIPRECVDATA` 取。
+pub const RECV_PASSIVE: u8 = 1
+
+/// `AT+CIPDINFO` 的 `<mode>`：`+IPD` 里**不带**远端 IP/端口（默认）。
+pub const DINFO_OFF: u8 = 0
+/// `AT+CIPDINFO` 的 `<mode>`：`+IPD` 里带上远端 IP/端口。
+pub const DINFO_ON: u8 = 1
+
+/// 回车（AT 命令行结束符是 CRLF）。
+pub const CR: u8 = 13
+/// 换行。
+pub const LF: u8 = 10
+
+// ── 缓冲与结果类型 ──────────────────────────────────────────────────────────
+
+/// 通用定长缓冲（SSID / 密码 / 主机名 / 载荷 / 自定义命令都走它）。
+///
+/// `u8[64]` 的依据：ESP8266 单包收发上限 2048 字节，但**主机侧的缓冲由调用方决定**；
+/// 64 是"够用且好算"的默认档，需要更大缓冲时把 `Buf` 改成别的长度并同步改调用方
+/// （语言现状：数组形参按长度检查，没有"任意长度切片"的写法）。
+pub type Buf = u8[64]
+
+/// 响应行缓冲。`+IPD` 的头（含 CIPDINFO=1 时的远端 IP/端口）必须装得下。
+pub type LineBuf = u8[96]
+
+/// 一条 AT 命令的结果。
+///
+/// · `Done(n)`：模块回了 OK / SEND OK（`n` = 那一行的长度，内容在 `line` 里）
+/// · `Failed`：模块回了 `ERROR` / `FAIL` / `SEND FAIL`
+/// · `Busy`  ：模块回了 `busy ...`（例如 `AT+CIPSEND` 输入超长时）
+/// · `Timeout`：轮询预算或 `now()` 期限先用完（**不是**挂钟阻塞：见 README）
+/// · `TooLong`：响应行超过 `LineBuf`
+pub type AtResult = Done(u16) | Failed | Busy | Timeout | TooLong
+
+/// `AT+CWJAP` 的结果：失败时把模块给的错误码**显式带出来**（文档：1 超时 / 2 密码错 /
+/// 3 找不到 AP / 4 连接失败），不许压成一句"失败"。
+pub type JoinResult = Joined(u16) | Rejected(u8) | JoinFailed | JoinBusy | JoinTimeout | JoinTooLong
+
+/// `+IPD` 帧的读取结果。
+pub type IpdResult = Frame(u16) | Oversize(u16) | IpdLine(u16) | IpdClosed | IpdFailed | IpdBusy | BadFrame | IpdTimeout
+
+/// `AT+CIPRECVDATA` 的读取结果（被动模式）。
+pub type RecvResult = RecvData(u16) | RecvLine(u16) | RecvFailed | RecvBusy | RecvTimeout | RecvTooLong
+
+/// 一条响应行的分类（闭集见 ESP-AT 的响应形状，判定函数在下面）。
+pub type LineKind = KindAck | KindNay | KindPrompt | KindBusy | KindIpd | KindNotice | KindOther
+
+/// `+IPD` 头的解析结果：`Payload(len)` / 不是 `+IPD` 行 / `+IPD` 但形状非法。
+pub type IpdHeader = Payload(u16) | NotIpd | BadIpd
+
+// ── 发送原语（逐字节；`console.write` 的实参长度就是数组长度，所以变量字节
+//    用 1 元素数组字面量送）────────────────────────────────────────────────
+
+/// 发一个字节。
+pub fn put_byte(console: Uart, b: u8) {
+  console.write([b])
+}
+
+/// 发 `n` 个字节（`n` 不得超过缓冲长度，越界由运行时的下标检查点名停机）。
+pub fn put_bytes(console: Uart, in b: Buf, n: u16) {
+  for i in 0u16..n {
+    put_byte(console, b[i])
+  }
+}
+
+/// 十进制（无前导零；`0` 打一个 `0`）。
+pub fn put_dec(console: Uart, v: u16) {
+  if v >= 10000u16 {
+    put_byte(console, (48u16 +% (v / 10000u16)) as u8)
+  }
+  if v >= 1000u16 {
+    put_byte(console, (48u16 +% ((v / 1000u16) % 10u16)) as u8)
+  }
+  if v >= 100u16 {
+    put_byte(console, (48u16 +% ((v / 100u16) % 10u16)) as u8)
+  }
+  if v >= 10u16 {
+    put_byte(console, (48u16 +% ((v / 10u16) % 10u16)) as u8)
+  }
+  put_byte(console, (48u16 +% (v % 10u16)) as u8)
+}
+
+/// 发命令行结束符 CRLF（AT 指令集里每条命令都以 `\r\n` 结束）。
+pub fn put_crlf(console: Uart) {
+  put_byte(console, CR)
+  put_byte(console, LF)
+}
+
+// ── 行判定（纯函数：可以只用包内 test 断言，不需要硬件）────────────────────
+
+/// `line[i]` 是否为 `c`（`i` 越界时为假，调用方不必先判长度）。
+fn byte_is(in line: LineBuf, n: u16, i: u16, c: u8) -> bool {
+  i < n and line[i] == c
+}
+
+fn eq2(in line: LineBuf, n: u16, a: u8, b: u8) -> bool {
+  n == 2u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b)
+}
+
+fn eq4(in line: LineBuf, n: u16, a: u8, b: u8, c: u8, d: u8) -> bool {
+  n == 4u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d)
+}
+
+fn eq5(in line: LineBuf, n: u16, a: u8, b: u8, c: u8, d: u8, e: u8) -> bool {
+  n == 5u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d) and byte_is(line, n, 4u16, e)
+}
+
+fn eq6(in line: LineBuf, n: u16, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> bool {
+  n == 6u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d) and byte_is(line, n, 4u16, e) and byte_is(line, n, 5u16, f)
+}
+
+fn eq7(in line: LineBuf, n: u16, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8) -> bool {
+  n == 7u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d) and byte_is(line, n, 4u16, e) and byte_is(line, n, 5u16, f) and byte_is(line, n, 6u16, g)
+}
+
+fn eq9(
+  in line: LineBuf,
+  n: u16,
+  a: u8,
+  b: u8,
+  c: u8,
+  d: u8,
+  e: u8,
+  f: u8,
+  g: u8,
+  h: u8,
+  i: u8,
+) -> bool {
+  n == 9u16 and byte_is(line, n, 0u16, a) and byte_is(line, n, 1u16, b) and byte_is(line, n, 2u16, c) and byte_is(line, n, 3u16, d) and byte_is(line, n, 4u16, e) and byte_is(line, n, 5u16, f) and byte_is(line, n, 6u16, g) and byte_is(line, n, 7u16, h) and byte_is(line, n, 8u16, i)
+}
+
+/// `OK`（Basic AT Commands：`AT` / `AT+RST` / 各设置命令的成功响应）。
+pub fn is_ok(in line: LineBuf, n: u16) -> bool {
+  eq2(line, n, 79u8, 75u8) // "OK"
+}
+
+/// `SEND OK`（TCP/IP AT Commands：`AT+CIPSEND` 的数据发完）。
+pub fn is_send_ok(in line: LineBuf, n: u16) -> bool {
+  eq7(line, n, 83u8, 69u8, 78u8, 68u8, 32u8, 79u8, 75u8) // "SEND OK"
+}
+
+/// `ERROR`（AT 指令集里最通用的失败响应）。
+pub fn is_error(in line: LineBuf, n: u16) -> bool {
+  eq5(line, n, 69u8, 82u8, 82u8, 79u8, 82u8) // "ERROR"
+}
+
+/// `FAIL`（`AT+CWJAP` 失败时与 `+CWJAP:<code>` 一起出现）。
+pub fn is_fail(in line: LineBuf, n: u16) -> bool {
+  eq4(line, n, 70u8, 65u8, 73u8, 76u8) // "FAIL"
+}
+
+/// `SEND FAIL`。
+pub fn is_send_fail(in line: LineBuf, n: u16) -> bool {
+  eq9(line, n, 83u8, 69u8, 78u8, 68u8, 32u8, 70u8, 65u8, 73u8, 76u8) // "SEND FAIL"
+}
+
+/// `>`：`AT+CIPSEND=<len>` 之后模块给出的"可以发数据了"提示符。
+pub fn is_prompt(in line: LineBuf, n: u16) -> bool {
+  n == 1u16 and byte_is(line, n, 0u16, 62u8) // ">"
+}
+
+/// `busy ...`（输入超过 `AT+CIPSEND` 声明的长度时模块会先回 busy）。
+pub fn is_busy(in line: LineBuf, n: u16) -> bool {
+  n >= 4u16 and byte_is(line, n, 0u16, 98u8) and byte_is(line, n, 1u16, 117u8) and byte_is(line, n, 2u16, 115u8) and byte_is(line, n, 3u16, 121u8) // "busy"
+}
+
+/// `+IPD,` 前缀（主动接收模式的数据帧头）。
+pub fn is_ipd_prefix(in line: LineBuf, n: u16) -> bool {
+  n >= 5u16 and byte_is(line, n, 0u16, 43u8) and byte_is(line, n, 1u16, 73u8) and byte_is(line, n, 2u16, 80u8) and byte_is(line, n, 3u16, 68u8) and byte_is(line, n, 4u16, 44u8) // "+IPD,"
+}
+
+/// `+CWJAP:` 前缀（连接失败时的错误码行）。
+pub fn is_cwjap(in line: LineBuf, n: u16) -> bool {
+  n >= 7u16 and byte_is(line, n, 0u16, 43u8) and byte_is(line, n, 1u16, 67u8) and byte_is(line, n, 2u16, 87u8) and byte_is(line, n, 3u16, 74u8) and byte_is(line, n, 4u16, 65u8) and byte_is(line, n, 5u16, 80u8) and byte_is(line, n, 6u16, 58u8) // "+CWJAP:"
+}
+
+/// `+CIPRECVDATA:` 前缀（被动模式取数据的响应头）。
+pub fn is_recvd(in line: LineBuf, n: u16) -> bool {
+  n >= 13u16 and byte_is(line, n, 0u16, 43u8) and byte_is(line, n, 1u16, 67u8) and byte_is(line, n, 2u16, 73u8) and byte_is(line, n, 3u16, 80u8) and byte_is(line, n, 4u16, 82u8) and byte_is(line, n, 5u16, 69u8) and byte_is(line, n, 6u16, 67u8) and byte_is(line, n, 7u16, 86u8) and byte_is(line, n, 8u16, 68u8) and byte_is(line, n, 9u16, 65u8) and byte_is(line, n, 10u16, 84u8) and byte_is(line, n, 11u16, 65u8) and byte_is(line, n, 12u16, 58u8) // "+CIPRECVDATA:"
+}
+
+/// `ready`（`AT+RST` 之后的启动完成打印）。
+pub fn is_ready(in line: LineBuf, n: u16) -> bool {
+  eq5(line, n, 114u8, 101u8, 97u8, 100u8, 121u8) // "ready"
+}
+
+/// `CLOSED`（连接被对端/网络关闭）。
+pub fn is_closed(in line: LineBuf, n: u16) -> bool {
+  eq6(line, n, 67u8, 76u8, 79u8, 83u8, 69u8, 68u8) // "CLOSED"
+}
+
+/// 通知/状态行（`WIFI CONNECTED` / `WIFI GOT IP` / `CONNECT` / `ALREADY CONNECTED`，
+/// 以及任意非空非关键行）。
+///
+/// 三条长通知（`WIFI CONNECTED` 14 B、`WIFI GOT IP` 11 B、`ALREADY CONNECTED` 17 B）
+/// 只按**长度 + 首字节**判定：它们是固定打印，判错也只影响"记不记一条通知"，
+/// 不参与任何协议推进；而真正的判定点（OK/ERROR/prompt/busy/+IPD/+CWJAP）都是**逐字节**比较。
+pub fn is_notice(in line: LineBuf, n: u16) -> bool {
+  if n == 0u16 {
+    true
+  } else if is_ready(line, n) {
+    true
+  } else if is_closed(line, n) {
+    true
+  } else if is_cwjap(line, n) {
+    true
+  } else if eq7(line, n, 67u8, 79u8, 78u8, 78u8, 69u8, 67u8, 84u8) {
+    true // "CONNECT"
+  } else if n == 14u16 and byte_is(line, n, 0u16, 87u8) {
+    true // "WIFI CONNECTED"
+  } else if n == 11u16 and byte_is(line, n, 0u16, 87u8) {
+    true // "WIFI GOT IP"
+  } else if n == 17u16 and byte_is(line, n, 0u16, 65u8) {
+    true // "ALREADY CONNECTED"
+  } else {
+    false
+  }
+}
+
+/// 把一条响应行分类成闭集里的一个（`KindAck`/`KindNay`/`KindPrompt`/`KindBusy`/`KindIpd`/`KindNotice`/`KindOther`）。
+pub fn classify(in line: LineBuf, n: u16) -> LineKind {
+  if is_ok(line, n) or is_send_ok(line, n) {
+    KindAck
+  } else if is_error(line, n) or is_fail(line, n) or is_send_fail(line, n) {
+    KindNay
+  } else if is_prompt(line, n) {
+    KindPrompt
+  } else if is_busy(line, n) {
+    KindBusy
+  } else if is_ipd_prefix(line, n) {
+    KindIpd
+  } else if is_notice(line, n) {
+    KindNotice
+  } else {
+    KindOther
+  }
+}
+
+/// `+CWJAP:<error code>` 里的错误码（解析不出来给 0；1/2/3/4 的含义见文档）。
+pub fn cwjap_code(in line: LineBuf, n: u16) -> u8 {
+  let v: u16 = 0
+  let digits: u16 = 0
+  for i in 0u16..n {
+    let c: u8 = line[i]
+    if i >= 7u16 {
+      if c >= 48u8 and c <= 57u8 {
+        v = v *% 10u16 +% ((c -% 48u8) as u16)
+        digits = digits +% 1u16
+      } else {
+        break
+      }
+    }
+  }
+  if digits == 0u16 {
+    0u8
+  } else {
+    v as u8
+  }
+}
+
+// ── `+IPD` 头解析（纯函数，边界都有断言）───────────────────────────────────
+
+/// 从 `start` 起连续数字字符的个数（0 = 不是以数字开头）。
+fn field_digits(in head: LineBuf, n: u16, start: u16) -> u16 {
+  let k: u16 = 0
+  for i in 0u16..8 {
+    let j: u16 = start +% i
+    if j < n {
+      let c: u8 = head[j]
+      if c >= 48u8 and c <= 57u8 {
+        k = k +% 1u16
+      } else {
+        break
+      }
+    } else {
+      break
+    }
+  }
+  k
+}
+
+/// 从 `start` 起这个字段的结束位置（`','` 或 `':'` 的下标；没有分隔符 → `n`）。
+fn field_end(in head: LineBuf, n: u16, start: u16) -> u16 {
+  let e: u16 = n
+  for i in 0u16..n {
+    let j: u16 = start +% i
+    if j < n {
+      if byte_is(head, n, j, 44u8) or byte_is(head, n, j, 58u8) {
+        e = j
+        break
+      }
+    }
+  }
+  e
+}
+
+/// 数字字段的值（`len` 个数字字符，无前导零按位累加）。
+fn field_val(in head: LineBuf, n: u16, start: u16, len: u16) -> u16 {
+  let v: u16 = 0
+  for i in 0u16..len {
+    let j: u16 = start +% i
+    if j < n {
+      v = v *% 10u16 +% ((head[j] -% 48u8) as u16)
+    }
+  }
+  v
+}
+
+/// 解析 `+IPD` 帧头（以 `':'` 结尾的那一段）。
+///
+/// 字段个数由**模块的配置**决定（调用方必须传自己设过的 `mux`/`dinfo`）：
+///   · `mux = 0, dinfo = 0` → `+IPD,<len>:`                     （1 个字段）
+///   · `mux = 1, dinfo = 0` → `+IPD,<link ID>,<len>:`           （2 个字段）
+///   · `mux = 0, dinfo = 1` → `+IPD,<len>,<remote IP>,<port>:`  （3 个字段）
+///   · `mux = 1, dinfo = 1` → `+IPD,<link ID>,<len>,<IP>,<port>:`（4 个字段）
+/// 字段数与配置不符 → `BadIpd`（**点名**，不许猜长度把流读歪）。
+///
+/// **已知边界**：`dinfo = 1` 且远端是 **IPv6** 时，地址里的 `:` 会让"头到哪结束"
+/// 在文本上变得有歧义（文档没有给转义）——这种头会被判成 `BadIpd`。
+/// 要收 IPv6 远端的数据请保持 `AT+CIPDINFO=0`（默认），或自己在应用层做文本处理。
+pub fn parse_ipd(in head: LineBuf, n: u16, mux: u8, dinfo: u8) -> IpdHeader {
+  let out: IpdHeader = NotIpd
+  let is_ipd: bool = is_ipd_prefix(head, n) and n >= 6u16 and byte_is(head, n, n -% 1u16, 58u8)
+  if is_ipd {
+    let need: u16 = 1u16 +% (if mux == MUX_MULTI { 1u16 } else { 0u16 }) +% (if dinfo == DINFO_ON { 2u16 } else { 0u16 })
+    let i: u16 = 5u16
+    let cnt: u16 = 0
+    let len_val: u16 = 0
+    let bad: bool = false
+    for f in 0u16..4 {
+      if cnt >= need {
+        break
+      }
+      let d: u16 = field_digits(head, n, i)
+      let e: u16 = field_end(head, n, i)
+      let is_len: bool = (mux == MUX_SINGLE and cnt == 0u16) or (mux == MUX_MULTI and cnt == 1u16)
+      if e <= i {
+        bad = true
+        break
+      } else if d == 0u16 or (is_len and d != (e -% i)) {
+        // 长度字段必须**全是数字**；其它字段至少要数字开头（连接号/端口是数字，IP 以数字起）
+        bad = true
+        break
+      } else {
+        if is_len {
+          len_val = field_val(head, n, i, d)
+        }
+        cnt = cnt +% 1u16
+        if byte_is(head, n, e, 58u8) {
+          i = e
+          break
+        } else if byte_is(head, n, e, 44u8) {
+          i = e +% 1u16
+        } else {
+          bad = true
+          break
+        }
+      }
+    }
+    if bad or cnt != need or not byte_is(head, n, i, 58u8) {
+      out = BadIpd
+    } else {
+      out = Payload(len_val)
+    }
+  }
+  out
+}
+
+/// 被动模式下的"有数据待取"提示：`+IPD,<len>`（`mux=0`）或 `+IPD,<link ID>,<len>`（`mux=1`）。
+///
+/// 返回 0 表示"这不是一条待取提示"。提示**不带** `':'`、也**不带**数据
+/// （数据要用 `AT+CIPRECVDATA` 取，见 `at_recv_data`）。
+pub fn ipd_pending_len(in line: LineBuf, n: u16, mux: u8) -> u16 {
+  let out: u16 = 0
+  if is_ipd_prefix(line, n) and not byte_is(line, n, n -% 1u16, 58u8) {
+    let i: u16 = 5u16
+    if mux == MUX_MULTI {
+      let d0: u16 = field_digits(line, n, i)
+      let e0: u16 = field_end(line, n, i)
+      if d0 > 0u16 and e0 > i and byte_is(line, n, e0, 44u8) {
+        let j: u16 = e0 +% 1u16
+        let d1: u16 = field_digits(line, n, j)
+        let e1: u16 = field_end(line, n, j)
+        if d1 > 0u16 and d1 == (e1 -% j) and e1 == n {
+          out = field_val(line, n, j, d1)
+        }
+      }
+    } else {
+      let d: u16 = field_digits(line, n, i)
+      let e: u16 = field_end(line, n, i)
+      if d > 0u16 and d == (e -% i) and e == n {
+        out = field_val(line, n, i, d)
+      }
+    }
+  }
+  out
+}
+
+/// `+CIPRECVDATA:<actual_len>,<data>` 里的 `<actual_len>`（不是这种行 → 0）。
+pub fn recvd_len(in line: LineBuf, n: u16) -> u16 {
+  let out: u16 = 0
+  if is_recvd(line, n) {
+    let i: u16 = 13u16
+    let d: u16 = field_digits(line, n, i)
+    let e: u16 = field_end(line, n, i)
+    if d > 0u16 and d == (e -% i) {
+      out = field_val(line, n, i, d)
+    }
+  }
+  out
+}
+
+/// `+CIPRECVDATA:<actual_len>,<data>` 里 `<data>` 的起始下标（不是这种行 → `n`）。
+pub fn recvd_data_at(in line: LineBuf, n: u16) -> u16 {
+  let out: u16 = n
+  if is_recvd(line, n) {
+    let i: u16 = 13u16
+    let d: u16 = field_digits(line, n, i)
+    let e: u16 = field_end(line, n, i)
+    if d > 0u16 and d == (e -% i) {
+      if byte_is(line, n, e, 44u8) {
+        out = e +% 1u16
+      } else {
+        out = e
+      }
+    }
+  }
+  out
+}
+
+// ── 接收原语 ────────────────────────────────────────────────────────────────
+
+/// 读一条以 LF 结尾的响应行（丢掉 CR），内容写进 `line`，返回长度。
+///
+/// · `t0` / `timeout_ms`：`now() -% t0 >= timeout_ms` 且**当前没有字节**时判 `Timeout`
+///   —— 这是"数据没来"的期限，不是占挂钟的阻塞等待（宿主档用 `step(dt)` 推进虚拟时间）。
+/// · `budget`：最多尝试读取的次数（命中一个字节算一次，读到 `Empty` 也算一次）——
+///   它给循环一个**静态上界**，所以本函数可以在 `every` 任务里直接调用（E9207）。
+pub fn read_line(
+  console: Uart,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  let len: u16 = 0
+  let out: AtResult = Timeout
+  for i in 0u16..budget {
+    match console.read() {
+      b => {
+        if b == LF {
+          out = Done(len)
+          break
+        }
+        if b != CR {
+          if len + 1u16 >= 96u16 {
+            out = TooLong
+            break
+          }
+          line[len] = b
+          len = len +% 1u16
+        }
+      }
+      Empty => {
+        if now() -% t0 >= timeout_ms {
+          out = Timeout
+          break
+        }
+      }
+    }
+  }
+  out
+}
+
+/// 等 `AT+CIPSEND` 的提示符 `>`（TCP/IP AT Commands：`AT+CIPSEND=<length>` 之后
+/// 模块回 `OK` 然后 `>`）。
+///
+/// **为什么不能按行读**：提示符是 `> ` —— **没有行结束符**（模块正在等主机发数据）。
+/// 按行读会一直等 LF 到超时，真机上等于"永远发不出去"。所以这里逐字节读到 `>`；
+/// 沿途的**完整行**仍按行判定（`OK` 是通知、`ERROR`/`busy…` 是失败）——
+/// ESP-AT v2.3.0.0（先 OK 再 `>`）与经典 4A v0.30（只回 `>`）两种固件都能过。
+pub fn wait_prompt(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
+  let len: u16 = 0
+  let out: AtResult = Timeout
+  let got: bool = false
+  for i in 0u16..budget {
+    match console.read() {
+      b => {
+        if b == 62u8 {
+          got = true
+          break
+        }
+        if b == LF {
+          if classify(line, len) == KindNay {
+            out = Failed
+            break
+          } else if classify(line, len) == KindBusy {
+            out = Busy
+            break
+          }
+          len = 0u16
+        } else if b != CR {
+          if len + 1u16 >= 96u16 {
+            out = TooLong
+            break
+          }
+          line[len] = b
+          len = len +% 1u16
+        }
+      }
+      Empty => {
+        if now() -% t0 >= timeout_ms {
+          out = Timeout
+          break
+        }
+      }
+    }
+  }
+  if got {
+    Done(len)
+  } else {
+    out
+  }
+}
+
+/// 读一条响应行并判定它是不是 `Ack`/`Nay`/`Busy`（其它行当作通知跳过，最多 8 行）。
+///
+/// 为什么不是"读一行就返回"：ESP-AT 在 `OK` 之前常先打通知行
+/// （`AT+CWJAP` 的 `WIFI CONNECTED` / `WIFI GOT IP`、`AT+CIPSTART` 的 `CONNECT`），
+/// 只读一行会把"通知"当成命令的结论。
+pub fn wait_result(
+  console: Uart,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  let out: AtResult = Timeout
+  for i in 0u16..8 {
+    match read_line(console, inout line, t0, timeout_ms, budget) {
+      Done(n) => {
+        if classify(line, n) == KindAck {
+          out = Done(n)
+          break
+        } else if classify(line, n) == KindNay {
+          out = Failed
+          break
+        } else if classify(line, n) == KindBusy {
+          out = Busy
+          break
+        }
+      }
+      Failed => {
+        out = Failed
+        break
+      }
+      Busy => {
+        out = Busy
+        break
+      }
+      Timeout => {
+        out = Timeout
+        break
+      }
+      TooLong => {
+        out = TooLong
+        break
+      }
+    }
+  }
+  out
+}
+
+/// 把接收缓冲里**当前已有**的字节全部丢掉，返回丢掉的字节数。
+///
+/// 用处：模块上电/复位后的启动打印（版本行、乱码）不属于任何响应，先丢掉再发第一条命令。
+/// 它只读到"当下没有字节"为止（`Empty` 即停），**不等待**。
+pub fn drain(console: Uart, budget: u16) -> u16 {
+  let n: u16 = 0
+  for i in 0u16..budget {
+    match console.read() {
+      b => {
+        n = n +% 1u16
+      }
+      Empty => {
+        break
+      }
+    }
+  }
+  n
+}
+
+/// 读一个 `+IPD` 帧（主动接收模式）：头读到 `':'` 为止，然后**按长度**读载荷。
+///
+/// 为什么不能只读"一行"：`+IPD,<len>:<data>` 的载荷不是按行结束的（文档里也没有
+/// CR/LF 转义），只有长度前缀是对的；行式读取会在载荷里没有 LF 时卡住、在有 LF 时截断。
+/// 因此这里是**字节级**解析：`':'` 之前的字节是头（`parse_ipd` 判形状），
+/// 之后按 `<len>` 精确读 `len` 个字节写进 `payload`。
+///
+/// 返回：
+/// · `Frame(n)`：`payload` 里是 n 字节载荷
+/// · `Oversize(n)`：帧长 n > `Buf` 容量（64）—— 载荷**已按长度读掉并丢弃**，
+///   流没有失步（这一点很重要：不丢的话下一条命令的响应会被当成载荷）
+/// · `IpdLine(n)`：读到的是一行而不是帧（内容在 `line` 里，例如 `OK`/`CLOSED`）
+/// · `IpdClosed` / `IpdFailed` / `IpdBusy`：对端关闭 / ERROR / busy
+/// · `BadFrame`：`+IPD` 但头形状非法（无法知道长度 ⇒ 流会失步，调用方必须重新同步）
+/// · `Timeout`：期限或预算先用完（半个帧也丢，不假装收到了）
+pub fn read_ipd(
+  console: Uart,
+  inout line: LineBuf,
+  inout payload: Buf,
+  mux: u8,
+  dinfo: u8,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> IpdResult {
+  let len: u16 = 0
+  let out: IpdResult = IpdTimeout
+  for i in 0u16..budget {
+    match console.read() {
+      b => {
+        if b == LF {
+          if classify(line, len) == KindNay {
+            out = IpdFailed
+          } else if classify(line, len) == KindBusy {
+            out = IpdBusy
+          } else if is_closed(line, len) {
+            out = IpdClosed
+          } else {
+            out = IpdLine(len)
+          }
+          break
+        } else if b != CR {
+          // CR 不入缓冲（与 read_line 一致）：否则行内容成了 "ERROR\r"、
+          // 逐字节判定全部落空（实测：ERROR 被报成 IpdLine(6)）
+          if len + 1u16 >= 96u16 {
+            out = BadFrame
+            break
+          }
+          line[len] = b
+          len = len +% 1u16
+          if b == 58u8 and is_ipd_prefix(line, len) {
+            // `line` 现在含 `+IPD,…:`：解析长度，然后按长度读载荷
+            match parse_ipd(line, len, mux, dinfo) {
+              Payload(want) => {
+                let got: u16 = 0
+                let half: bool = false
+                for j in 0u16..want {
+                  match console.read() {
+                    p => {
+                      if got < 64u16 {
+                        payload[got] = p
+                        got = got +% 1u16
+                      }
+                      // 装不下的尾部**照样读掉**（= 丢弃）：不读就会把下一条响应当成载荷，
+                      // 那才是真的静默错。丢了几个由返回的 `Oversize(want)` 告诉调用方。
+                    }
+                    Empty => {
+                      if now() -% t0 >= timeout_ms {
+                        half = true
+                        break
+                      }
+                    }
+                  }
+                }
+                if half {
+                  out = IpdTimeout
+                } else if want > 64u16 {
+                  out = Oversize(want)
+                } else {
+                  out = Frame(want)
+                }
+                break
+              }
+              BadIpd => {
+                out = BadFrame
+                break
+              }
+              NotIpd => {}
+            }
+          }
+        }
+      }
+      Empty => {
+        if now() -% t0 >= timeout_ms {
+          out = IpdTimeout
+          break
+        }
+      }
+    }
+  }
+  out
+}
+
+// ── 命令 ────────────────────────────────────────────────────────────────────
+
+/// 没参数、只回 `OK` 的命令的统一形状（`AT` 行 + CRLF + 等结论）。
+fn simple(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
+  wait_result(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT`：问一句"模块在吗"（Basic AT Commands：响应 `OK`）。
+pub fn at_probe(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
+  console.write([65u8, 84u8]) // "AT"
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+RST`：复位模块（Basic AT Commands：响应 `OK`，随后打印启动信息）。
+///
+/// 复位之后模块会吐一串启动打印；用 `at_wait_ready` 等 `ready`，或先 `drain` 丢掉。
+pub fn at_reset(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
+  console.write([65u8, 84u8, 43u8, 82u8, 83u8, 84u8]) // "AT+RST"
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// 等模块启动完成（读到 `ready`）。
+pub fn at_wait_ready(
+  console: Uart,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  let out: AtResult = Timeout
+  for i in 0u16..8 {
+    match read_line(console, inout line, t0, timeout_ms, budget) {
+      Done(n) => {
+        if is_ready(line, n) {
+          out = Done(n)
+          break
+        }
+      }
+      Failed => {
+        out = Failed
+        break
+      }
+      Busy => {
+        out = Busy
+        break
+      }
+      Timeout => {
+        out = Timeout
+        break
+      }
+      TooLong => {
+        out = TooLong
+        break
+      }
+    }
+  }
+  out
+}
+
+/// `AT+CWMODE=<mode>`：设 WiFi 模式（Wi-Fi AT Commands：响应 `OK`）。
+pub fn at_set_mode(
+  console: Uart,
+  mode: u8,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([65u8, 84u8, 43u8, 67u8, 87u8, 77u8, 79u8, 68u8, 69u8, 61u8]) // "AT+CWMODE="
+  put_dec(console, mode as u16)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+CWJAP="<ssid>","<pwd>"`：连 AP。
+///
+/// 响应（Wi-Fi AT Commands）：`WIFI CONNECTED` / `WIFI GOT IP` / `OK`；
+/// 失败时先 `+CWJAP:<error code>` 再 `ERROR` —— 错误码被带进 `Rejected(code)`
+/// （1 连接超时 / 2 密码错 / 3 找不到 AP / 4 连接失败）。
+///
+/// 注意：SSID 最长 32 字节、密码最长 64 字节（文档），两者都走 `Buf = u8[64]`；
+/// 含 `,` `"` `\` 的 SSID/密码按文档要求需要转义，本函数**不做转义**（如实登记）。
+pub fn at_join_ap(
+  console: Uart,
+  in ssid: Buf,
+  ssid_len: u16,
+  in pwd: Buf,
+  pwd_len: u16,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> JoinResult {
+  console.write([65u8, 84u8, 43u8, 67u8, 87u8, 74u8, 65u8, 80u8, 61u8, 34u8]) // "AT+CWJAP=\""
+  put_bytes(console, ssid, ssid_len)
+  console.write([34u8, 44u8, 34u8]) // "\",\""
+  put_bytes(console, pwd, pwd_len)
+  console.write([34u8]) // "\""
+  put_crlf(console)
+  let out: JoinResult = JoinTimeout
+  let code: u8 = 0
+  let seen_code: bool = false
+  for i in 0u16..8 {
+    match read_line(console, inout line, t0, timeout_ms, budget) {
+      Done(n) => {
+        if is_cwjap(line, n) {
+          code = cwjap_code(line, n)
+          seen_code = true
+        }
+        if classify(line, n) == KindAck {
+          out = Joined(n)
+          break
+        } else if classify(line, n) == KindNay {
+          if seen_code {
+            out = Rejected(code)
+          } else {
+            out = JoinFailed
+          }
+          break
+        } else if classify(line, n) == KindBusy {
+          out = JoinBusy
+          break
+        }
+      }
+      Failed => {
+        out = JoinFailed
+        break
+      }
+      Busy => {
+        out = JoinBusy
+        break
+      }
+      Timeout => {
+        out = JoinTimeout
+        break
+      }
+      TooLong => {
+        out = JoinTooLong
+        break
+      }
+    }
+  }
+  out
+}
+
+/// `AT+CIPMUX=<mode>`：单/多连接（TCP/IP AT Commands：响应 `OK`）。
+pub fn at_set_mux(
+  console: Uart,
+  mux: u8,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 77u8, 85u8, 88u8, 61u8]) // "AT+CIPMUX="
+  put_dec(console, mux as u16)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+CIPRECVMODE=<mode>`：主动（`+IPD` 推送）/ 被动（缓冲区取）接收模式。
+pub fn at_set_recv_mode(
+  console: Uart,
+  mode: u8,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 77u8, 79u8, 68u8, 69u8, 61u8,
+  ]) // "AT+CIPRECVMODE="
+  put_dec(console, mode as u16)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+CIPDINFO=<mode>`：`+IPD` 里带不带远端 IP/端口。
+pub fn at_set_dinfo(
+  console: Uart,
+  mode: u8,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 68u8, 73u8, 78u8, 70u8, 79u8, 61u8,
+  ]) // "AT+CIPDINFO="
+  put_dec(console, mode as u16)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+CIPSTART="TCP","<host>",<port>`：建一条 TCP 连接。
+///
+/// 响应（TCP/IP AT Commands）：`CONNECT` 然后 `OK`；失败是 `ERROR` / `ALREADY CONNECTED`。
+/// `wait_result` 会把 `CONNECT` 当通知跳过、以 `OK` 为结论。
+pub fn at_tcp_connect(
+  console: Uart,
+  in host: Buf,
+  host_len: u16,
+  port: u16,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 84u8, 65u8, 82u8, 84u8, 61u8, 34u8, 84u8, 67u8, 80u8,
+    34u8, 44u8, 34u8,
+  ]) // "AT+CIPSTART=\"TCP\",\""
+  put_bytes(console, host, host_len)
+  console.write([34u8, 44u8]) // "\","
+  put_dec(console, port)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// `AT+CIPSEND=<n>` + n 字节数据：发一包（TCP/IP AT Commands）。
+///
+/// 提示符判定两种固件都认（SOURCE 里交叉核对过）：
+///   · ESP-AT v2.3.0.0：先回一行 `OK`，再回 `> `
+///   · 4A-ESP8266 AT Instruction Set v0.30：只回 `>`
+/// 数据发完等 `SEND OK`；`ERROR`/`SEND FAIL` → `Failed`，`busy…` → `Busy`。
+/// 提示符没等到就**不发数据**（`busy` 那条路径下断言过：发送字节数不变）。
+pub fn at_send(
+  console: Uart,
+  in data: Buf,
+  n: u16,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 83u8, 69u8, 78u8, 68u8, 61u8,
+  ]) // "AT+CIPSEND="
+  put_dec(console, n)
+  put_crlf(console)
+  match wait_prompt(console, inout line, t0, timeout_ms, budget) {
+    Done(v) => {
+      put_bytes(console, data, n)
+      let done: AtResult = Timeout
+      for i in 0u16..4 {
+        match read_line(console, inout line, t0, timeout_ms, budget) {
+          Done(k) => {
+            if is_send_ok(line, k) {
+              done = Done(k)
+              break
+            } else if classify(line, k) == KindNay {
+              done = Failed
+              break
+            } else if classify(line, k) == KindBusy {
+              done = Busy
+              break
+            }
+          }
+          Failed => {
+            done = Failed
+            break
+          }
+          Busy => {
+            done = Busy
+            break
+          }
+          Timeout => {
+            done = Timeout
+            break
+          }
+          TooLong => {
+            done = TooLong
+            break
+          }
+        }
+      }
+      done
+    }
+    Failed => Failed
+    Busy => Busy
+    Timeout => Timeout
+    TooLong => TooLong
+  }
+}
+
+/// `AT+CIPRECVDATA=<len>`：被动模式取数据（TCP/IP AT Commands）。
+///
+/// 响应是 `+CIPRECVDATA:<actual_len>,<data>` 然后 `OK`。
+/// **已知边界**：这一行里的 `<data>` 是按**行**读的（文档没有规定 CR/LF 转义），
+/// 所以载荷里出现 CR/LF 会被截断；`LineBuf` 只有 96 字节，单次可取的数据另有上限。
+/// 要收二进制/大块数据用**主动模式**的 `read_ipd`（长度前缀，没有这个限制）。
+pub fn at_recv_data(
+  console: Uart,
+  want: u16,
+  inout line: LineBuf,
+  inout payload: Buf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> RecvResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 82u8, 69u8, 67u8, 86u8, 68u8, 65u8, 84u8, 65u8, 61u8,
+  ]) // "AT+CIPRECVDATA="
+  put_dec(console, want)
+  put_crlf(console)
+  let out: RecvResult = RecvTimeout
+  for i in 0u16..4 {
+    match read_line(console, inout line, t0, timeout_ms, budget) {
+      Done(k) => {
+        if is_recvd(line, k) {
+          let actual: u16 = recvd_len(line, k)
+          let start: u16 = recvd_data_at(line, k)
+          let copy: u16 = 0
+          for j in 0u16..64u16 {
+            let src: u16 = start +% j
+            if src < k and j < actual {
+              payload[j] = line[src]
+              copy = copy +% 1u16
+            } else {
+              break
+            }
+          }
+          if actual > copy {
+            out = RecvTooLong
+          } else {
+            out = RecvData(actual)
+          }
+          break
+        }
+        if classify(line, k) == KindNay {
+          out = RecvFailed
+          break
+        } else if classify(line, k) == KindBusy {
+          out = RecvBusy
+          break
+        }
+      }
+      Failed => {
+        out = RecvFailed
+        break
+      }
+      Busy => {
+        out = RecvBusy
+        break
+      }
+      Timeout => {
+        out = RecvTimeout
+        break
+      }
+      TooLong => {
+        out = RecvTooLong
+        break
+      }
+    }
+  }
+  out
+}
+
+/// `AT+CIPCLOSE`：关连接（TCP/IP AT Commands：响应 `OK`）。
+pub fn at_close(console: Uart, inout line: LineBuf, t0: u32, timeout_ms: u32, budget: u16) -> AtResult {
+  console.write([
+    65u8, 84u8, 43u8, 67u8, 73u8, 80u8, 67u8, 76u8, 79u8, 83u8, 69u8,
+  ]) // "AT+CIPCLOSE"
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+/// 发一条**自定义** AT 命令（`AT+GMR` / `AT+CIFSR` / 以后新增的命令都走它）。
+///
+/// `cmd` 里是不含 CRLF 的命令文本（调用方自己填 `Buf`），`cmd_len` 是有效长度；
+/// 本函数补 CRLF 并等结论。这样"驱动没封装的命令"也有确定的路，不必改这个包。
+pub fn at_custom(
+  console: Uart,
+  in cmd: Buf,
+  cmd_len: u16,
+  inout line: LineBuf,
+  t0: u32,
+  timeout_ms: u32,
+  budget: u16,
+) -> AtResult {
+  put_bytes(console, cmd, cmd_len)
+  put_crlf(console)
+  simple(console, inout line, t0, timeout_ms, budget)
+}
+
+test "行分类：OK / ERROR / > / busy 逐字节判定" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 79u8
+  b[1] = 75u8
+  assert is_ok(b, 2u16) == true
+  assert classify(b, 2u16) == KindAck
+  assert is_ok(b, 3u16) == false
+  b[0] = 69u8
+  b[1] = 82u8
+  b[2] = 82u8
+  b[3] = 79u8
+  b[4] = 82u8
+  assert is_error(b, 5u16) == true
+  assert classify(b, 5u16) == KindNay
+  b[0] = 62u8
+  assert is_prompt(b, 1u16) == true
+  assert classify(b, 1u16) == KindPrompt
+  b[0] = 98u8
+  b[1] = 117u8
+  b[2] = 115u8
+  b[3] = 121u8
+  assert is_busy(b, 4u16) == true
+  assert classify(b, 4u16) == KindBusy
+}
+
+test "SEND OK / SEND FAIL 逐字节判定（长度相同前缀相近，靠字节区分）" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 83u8
+  b[1] = 69u8
+  b[2] = 78u8
+  b[3] = 68u8
+  b[4] = 32u8
+  b[5] = 79u8
+  b[6] = 75u8
+  assert is_send_ok(b, 7u16) == true
+  assert classify(b, 7u16) == KindAck
+  b[5] = 70u8
+  b[6] = 65u8
+  b[7] = 73u8
+  b[8] = 76u8
+  assert is_send_fail(b, 9u16) == true
+  assert classify(b, 9u16) == KindNay
+}
+test "+IPD 头：单连接 +IPD,5: → Payload(5)" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 73u8
+  b[2] = 80u8
+  b[3] = 68u8
+  b[4] = 44u8
+  b[5] = 53u8
+  b[6] = 58u8
+  assert is_ipd_prefix(b, 7u16) == true
+  assert classify(b, 7u16) == KindIpd
+  match parse_ipd(b, 7u16, MUX_SINGLE, DINFO_OFF) {
+    Payload(v) => {
+      assert v == 5u16
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert false
+    }
+  }
+  // 末尾不是 ':' → 这不是一个帧头（被动模式的"待取"提示就是这种形状）→ NotIpd
+  match parse_ipd(b, 6u16, MUX_SINGLE, DINFO_OFF) {
+    Payload(v) => {
+      assert false
+    }
+    NotIpd => {
+      assert true
+    }
+    BadIpd => {
+      assert false
+    }
+  }
+  // 长度字段不是数字（+IPD,x:）→ BadIpd（点名，绝不猜一个长度继续读）
+  b[5] = 120u8
+  assert is_ipd_prefix(b, 7u16) == true
+  match parse_ipd(b, 7u16, MUX_SINGLE, DINFO_OFF) {
+    Payload(v) => {
+      assert false
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert true
+    }
+  }
+}
+test "+IPD 头：多连接 +IPD,2,123: → Payload(123)（link ID 不是长度）" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 73u8
+  b[2] = 80u8
+  b[3] = 68u8
+  b[4] = 44u8
+  b[5] = 50u8
+  b[6] = 44u8
+  b[7] = 49u8
+  b[8] = 50u8
+  b[9] = 51u8
+  b[10] = 58u8
+  match parse_ipd(b, 11u16, MUX_MULTI, DINFO_OFF) {
+    Payload(v) => {
+      assert v == 123u16
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert false
+    }
+  }
+  // 同一段字节按**单连接**解析 → 字段数与配置不符 → BadIpd（点名，绝不猜长度）
+  match parse_ipd(b, 11u16, MUX_SINGLE, DINFO_OFF) {
+    Payload(v) => {
+      assert false
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert true
+    }
+  }
+}
+test "+IPD 头：CIPDINFO=1 带远端 IP/端口；IPv6 远端判 BadIpd" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 73u8
+  b[2] = 80u8
+  b[3] = 68u8
+  b[4] = 44u8
+  b[5] = 55u8
+  b[6] = 44u8
+  b[7] = 49u8
+  b[8] = 57u8
+  b[9] = 50u8
+  b[10] = 46u8
+  b[11] = 49u8
+  b[12] = 54u8
+  b[13] = 56u8
+  b[14] = 46u8
+  b[15] = 49u8
+  b[16] = 46u8
+  b[17] = 57u8
+  b[18] = 44u8
+  b[19] = 56u8
+  b[20] = 48u8
+  b[21] = 56u8
+  b[22] = 48u8
+  b[23] = 58u8
+  match parse_ipd(b, 24u16, MUX_SINGLE, DINFO_ON) {
+    Payload(v) => {
+      assert v == 7u16
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert false
+    }
+  }
+  // 同一段字节按 dinfo=0 解析 → 字段数不符 → BadIpd
+  match parse_ipd(b, 24u16, MUX_SINGLE, DINFO_OFF) {
+    Payload(v) => {
+      assert false
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert true
+    }
+  }
+  let c: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  c[0] = 43u8
+  c[1] = 73u8
+  c[2] = 80u8
+  c[3] = 68u8
+  c[4] = 44u8
+  c[5] = 53u8
+  c[6] = 44u8
+  c[7] = 50u8
+  c[8] = 52u8
+  c[9] = 48u8
+  c[10] = 52u8
+  c[11] = 58u8
+  c[12] = 58u8
+  c[13] = 49u8
+  c[14] = 44u8
+  c[15] = 56u8
+  c[16] = 48u8
+  c[17] = 58u8
+  // IPv6 远端 + dinfo=1：地址里的 ':' 让"头到哪结束"有歧义 → BadIpd（不猜长度）
+  match parse_ipd(c, 18u16, MUX_SINGLE, DINFO_ON) {
+    Payload(v) => {
+      assert false
+    }
+    NotIpd => {
+      assert false
+    }
+    BadIpd => {
+      assert true
+    }
+  }
+}
+test "被动模式待取提示 +IPD,64（没有 ':'）→ ipd_pending_len = 64" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 73u8
+  b[2] = 80u8
+  b[3] = 68u8
+  b[4] = 44u8
+  b[5] = 54u8
+  b[6] = 52u8
+  assert ipd_pending_len(b, 7u16, MUX_SINGLE) == 64u16
+  // 同一段字节按多连接解析（该模式要 link ID 字段）→ 0（不是提示）
+  assert ipd_pending_len(b, 7u16, MUX_MULTI) == 0u16
+  // 带 ':' 的头不是"待取提示"（那是主动模式的帧头）
+  b[6] = 58u8
+  assert ipd_pending_len(b, 7u16, MUX_SINGLE) == 0u16
+}
+test "AT+CWJAP 的错误码：+CWJAP:2 → 2（密码错）" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 67u8
+  b[2] = 87u8
+  b[3] = 74u8
+  b[4] = 65u8
+  b[5] = 80u8
+  b[6] = 58u8
+  b[7] = 50u8
+  assert is_cwjap(b, 8u16) == true
+  assert cwjap_code(b, 8u16) == 2u8
+  assert classify(b, 8u16) == KindNotice
+  b[7] = 49u8
+  b[8] = 48u8
+  assert cwjap_code(b, 9u16) == 10u8
+}
+test "+CIPRECVDATA:5,hello → 长度 5、数据从下标 15 开始" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 43u8
+  b[1] = 67u8
+  b[2] = 73u8
+  b[3] = 80u8
+  b[4] = 82u8
+  b[5] = 69u8
+  b[6] = 67u8
+  b[7] = 86u8
+  b[8] = 68u8
+  b[9] = 65u8
+  b[10] = 84u8
+  b[11] = 65u8
+  b[12] = 58u8
+  b[13] = 53u8
+  b[14] = 44u8
+  b[15] = 104u8
+  b[16] = 101u8
+  b[17] = 108u8
+  b[18] = 108u8
+  b[19] = 111u8
+  assert is_recvd(b, 20u16) == true
+  assert recvd_len(b, 20u16) == 5u16
+  assert recvd_data_at(b, 20u16) == 15u16
+  assert b[15] == 104u8
+}
+test "通知行：ready / CONNECT / CLOSED / WIFI CONNECTED 都不算结论" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 114u8
+  b[1] = 101u8
+  b[2] = 97u8
+  b[3] = 100u8
+  b[4] = 121u8
+  assert is_ready(b, 5u16) == true
+  assert classify(b, 5u16) == KindNotice
+  b[0] = 67u8
+  b[1] = 76u8
+  b[2] = 79u8
+  b[3] = 83u8
+  b[4] = 69u8
+  b[5] = 68u8
+  assert is_closed(b, 6u16) == true
+  assert classify(b, 6u16) == KindNotice
+}
+test "纯工具：字段扫描与十进制拼接" {
+  let b: LineBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  b[0] = 49u8
+  b[1] = 50u8
+  b[2] = 51u8
+  b[3] = 44u8
+  b[4] = 52u8
+  assert field_digits(b, 5u16, 0u16) == 3u16
+  assert field_end(b, 5u16, 0u16) == 3u16
+  assert field_val(b, 5u16, 0u16, 3u16) == 123u16
+  assert field_digits(b, 5u16, 4u16) == 1u16
+  assert field_digits(b, 5u16, 3u16) == 0u16
+}

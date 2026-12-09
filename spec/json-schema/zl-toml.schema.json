@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhul.invalid/schema/zl-toml.json",
+  "title": "zhul包清单（zl.toml）",
+  "description": "社区包标准见 spec/packages.md。本文件是机器可读版本；权威校验由 `zl pkg check`（crates/zl-pkg/src/standard.rs）执行。",
+  "type": "object",
+  "required": ["package"],
+  "additionalProperties": false,
+  "properties": {
+    "package": {
+      "type": "object",
+      "required": ["name", "version", "kind", "description", "license", "zl"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "命名空间/名字；kind=app 允许裸名。命名空间允许 `.`（反向域名）。",
+          "pattern": "^[a-z][a-z0-9_.-]{1,63}(/[a-z][a-z0-9_-]{1,63})?$"
+        },
+        "version": {
+          "type": "string",
+          "description": "语义化版本。",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["chip", "board", "platform", "driver", "lib", "sim", "app"]
+        },
+        "description": { "type": "string", "minLength": 1, "description": "一句话说明" },
+        "license": { "type": "string", "minLength": 1, "description": "SPDX 表达式" },
+        "zl": { "type": "string", "minLength": 1, "description": "所需工具链版本，如 >=0.3.0" },
+        "authors": { "type": "array", "items": { "type": "string" } },
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "maxItems": 5
+        },
+        "repository": { "type": "string" },
+        "target": {
+          "type": "string",
+          "description": "chip 包必填；board 可转发。",
+          "examples": ["thumbv7m-none-eabi"]
+        }
+      }
+    },
+    "clock": {
+      "type": "object",
+      "description": "板载时钟事实（仅 board 包）。",
+      "required": ["hse_hz", "sysclk_hz"],
+      "additionalProperties": false,
+      "properties": {
+        "hse_hz": { "type": "integer", "minimum": 1 },
+        "sysclk_hz": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "flash": {
+      "type": "object",
+      "description": "板载 Flash **器件**容量（仅 board 包；spec/packages.md §3）。ESP32-C3 这类裸片里没有 Flash 的芯片，容量在模组/板子上 —— 写在这里，`zl probe flash` 的范围检查读它（芯片包的 flash_* 是地址映射窗口，不是器件容量）。",
+      "required": ["len", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "len": { "type": "integer", "minimum": 1, "description": "容量（字节），十进制或 0x 前缀。", "examples": [4194304] },
+        "source": { "type": "string", "minLength": 1, "description": "出处（厂商 wiki / 数据手册 + 章节，或入库副本路径）。" }
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "backend": { "type": "string", "enum": ["clang", "zl"] } }
+    },
+    "dependencies": {
+      "type": "object",
+      "description": "依赖。当前只有 path 可用；version/git 已解析但未实现（校验报 E9146）。",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "version": { "type": "string" },
+          "git": { "type": "string" },
+          "rev": { "type": "string" },
+          "registry": { "type": "string" }
+        },
+        "minProperties": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# gigadevice/gd32vf103cbt6 示例的清单。
+#
+# 只声明**板级包**：芯片包由板级包的依赖传递进来（一次构建至多一个 chip 包 —— E9132）。
+# 时钟事实只能来自板级包的 `[clock]`（板子的接线事实，见 spec/packages.md §4.4）：
+# 应用清单里写 `[clock]` **不生效**（依赖图只读包的清单）—— 这一点是实测出来的。
+[package]
+name        = "examples/blink-gd32vf103cbt6"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6（RISC-V / RV32IMAC）示例：Longan Nano 板级 [clock] + SysTimer 节拍 + GPIO"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"sipeed/longan_nano" = { path = "../../packages/board/sipeed/longan_nano" }

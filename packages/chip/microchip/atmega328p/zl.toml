@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；这里只写"这个包是什么"。
+[package]
+name        = "microchip/atmega328p"
+version     = "0.1.0"
+kind        = "chip"
+description = "Microchip ATmega328P（AVR 8 位，32 KB Flash / 2 KB SRAM / 1 KB EEPROM；Arduino UNO 的主控，带 Optiboot STK500 v1 串口引导）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["microchip", "avr", "atmega328p", "arduino", "stk500"]
+target      = "zhul/avr"

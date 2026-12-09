@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/gd32vf103-usart"
+version     = "0.1.0"
+kind        = "probe"
+description = "GD32VF103 串口引导 探针：用芯片自带 ROM 引导（GD 的 USART ISP，逐帧与 ST AN3155 同构）把 app.bin 写进芯片，不需要任何调试探针或厂商工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gigadevice", "gd32vf103", "usart", "isp", "probe"]

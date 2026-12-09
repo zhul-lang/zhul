@@ -1,0 +1,12 @@
+# 工具链固定：fmt / clippy 的输出依赖 rustfmt / clippy 版本。用浮动的 `stable`
+# 会出现「同一份代码今天绿、换一版 stable 就红」的不可复现门禁
+# （2026-12-07 实测：rustfmt 1.9.0 对 max_width=100 的折行规则与旧版不同，产生 974 处差异）。
+#
+# 升级方式（一步都不能省）：
+#   1) 改这里的 channel，并同步 .github/workflows/ci.yml 的 dtolnay 版本；
+#   2) 用新工具链跑一次 `cargo fmt --all`，与版本号一起提交。
+# 首次使用会由 rustup 下载一次该工具链（一次性成本）。
+[toolchain]
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

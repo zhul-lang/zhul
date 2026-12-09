@@ -1,0 +1,178 @@
+芯片：GD32F10x_MD（CPU cortex-m3，优先级位宽 4）
+来源：packages/chip/gigadevice/gd32f103c8t6/vendor/GD32F10x_MD.svd
+许可证：未声明（pack 内无 license 文本，见 SOURCE）
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 型号级事实与出处（生成物里没有的数字一律来自这里；拿不到的**点名缺出处**）
+
+### 1 内存与最高主频（`flash_origin` / `flash_len` / `ram_origin` / `ram_len` / `max_sysclk_hz`）
+
+* 来源：GigaDevice 厂商 Keil pack「GigaDevice.GD32F10x_DFP」2.0.3
+  * URL：<https://gd32mcu.com/data/documents/pack/GigaDevice.GD32F10x_DFP.2.0.3.pack>
+  * pack SHA-256：c10224e9bf59f1fbe0a2cf067d65a061eb51ed489e043b99e1c115617e664633
+  * pack 内 `GigaDevice.GD32F10x_DFP.pdsc` SHA-256：9fa6546de167144d16fcf1cbfef6059cb21a05b651788b00222853edded91d73
+  * ref：pdsc 的 `<subFamily DsubFamily="GD32F103"><processor Dclock="108000000"/>` 与
+    `<device Dname="GD32F103C8">` 下的两个 `<memory>`：`start="0x08000000" size="0x00010000"`（64K）、
+    `start="0x20000000" size="0x00005000"`（20K）。
+    **注意**：该 pack 的 `<memory>` **没有 name 属性**，Flash/SRAM 是按 Arm 地址段
+    （0x08000000 段 = Flash、0x20000000 段 = SRAM）判的，不是按名字。
+  * 取值：flash `0x08000000`/`65536` 字节、ram `0x20000000`/`20480` 字节、`max_sysclk_hz` `108000000`
+* 交叉核对：厂商产品页（型号级参数表）
+  * URL：<https://www.gigadevice.com.cn/product/mcu/mcus-product-selector/gd32f103c8t6>
+  * ref：性能参数表「Core Cortex®-M3 / Series GD32F103 / Package LQFP48 / Max Speed (MHz) 108 /
+    Flash (Bytes) 64K / SRAM (Bytes) 20K / I/O up to 37」
+  * SHA-256：04d995e9b269f1d20a5407584dc33618e08c6fbdd068806f90deee52f8a4c1c4
+  * 两个来源对内存与最高主频**逐条一致**
+
+### 2 引脚能力表（`[pin.*]`，本包 28 个引脚）
+
+* 来源：厂商数据手册 GD32F103xx Datasheet Rev3.3
+  * URL：<https://download.gigadevice.com/Datasheet/GD32F103xx%20Datasheet_Rev3.3.pdf>
+  * SHA-256：5f50b2250d9c814634e86f10c727a8a029c12d0a852d9abf1416c40a94503c96
+  * ref：「6. GD32F103Cx LQFP48 pin definitions」表（LQFP48 封装，48 脚）
+* 规则（机械抽取，见 `SOURCE` 同目录记录的脚本逻辑）：按**版面坐标**取「引脚名列 + Pins 列（1..48）
+  + Type 列」三列；引脚名以 `P<端口><位号>` 开头且 Type 为 `I/O` 者进表；同一引脚以别名记法
+  出现两次时合并。
+* 本包取到 28 脚；**未进表**：位置号不唯一的 PA13、PB7、PB9、PB11（版面续行让位置号
+  无法唯一定位），以及 PC13/PC14/PC15（该表把引脚名与 Type 放在不同行，坐标规则取不到）。
+  产品页声明的 I/O 上限是 37 —— 本表**不是全集**。
+
+### 3 寄存器与中断表
+
+* 生成物，来源 `vendor/GD32F10x_MD.svd`（SHA-256 53a70feb8bd0d2e142d1f3e11bada068604ae49f07c2129ca4d3d850f7ca7735）
+  * 出处：上面那个厂商 pack 内的 `SVD/GD32F10x/GD32F10x_MD.svd`（Medium-density = 中容量，
+    与 C8 的 64K Flash 对应；pack 里另有 CL/HD/XD 三个密度的 SVD，**不要跨密度抄**）
+  * 许可证：**未声明 —— 点名缺出处**。该 pack 的 pdsc 没有 `<license>` 元素，SVD 里也没有
+    `<licenseText>`；引用前请与厂商确认（本条不代表可以随便再分发）。
+
+## 4 引脚能力表（`[pin.*]`，本包 28 个引脚，逐脚有数据手册依据）
+
+* 来源：**GD32F103xx Datasheet Rev3.3**，§2.6.4 **Table 2-8「GD32F103Cx LQFP48 pin
+  definitions」印刷 p.42-44** 的「Default / Alternate / Remap」三列。
+  * URL：<https://download.gigadevice.com/Datasheet/GD32F103xx%20Datasheet_Rev3.3.pdf>
+  * PDF SHA-256：5f50b2250d9c814634e86f10c727a8a029c12d0a852d9abf1416c40a94503c96
+  * 与产品页、Keil pack 的交叉核对见 §1。
+* **规则（机械映射，不推理）**：`USARTn_TX/RX` ⇒ `Uart`；`I2Cn_SCL/SDA` ⇒ `I2c.Master`；
+  `SPIn_SCK/MISO/MOSI/NSS` ⇒ `Spi.Master`；`ADCxy_INn` ⇒ `Adc`；`TIMERn_CHm` ⇒
+  `Pwm` + `Timer.Capture`；Type = `I/O` 的脚 ⇒ `Gpio.Output` / `Gpio.OpenDrain` /
+  `Gpio.Input` / `Gpio.InputPullUp`；EXTI 线（每根 I/O 都有一条）⇒ `Gpio.Exti`。
+  **只收 Alternate（默认复用）列，不收 Remap 列** —— 重映射要另配 AFIO，本包不碰。
+* 例（可逐条对表）：PA9 = `USART0_TX, TIMER0_CH1`（p.43）⇒ `Uart` + `Pwm`；
+  PB10 = `I2C1_SCL, USART2_TX`（p.43）⇒ `I2c.Master` + `Uart`；
+  PA5 = `SPI0_SCK, ADC01_IN5`（p.42）⇒ `Spi.Master` + `Adc`（没有 `Pwm`：PA5 没有定时器通道）。
+* **PC13 电流上限不同**：同数据手册印刷 p.78-79 的注释 (3)「PC13~PC15 由 Power Switch 供电，
+  typical source capability **3 mA** shared」「作 GPIO 时速度不得超过 2 MHz」⇒ 输出按
+  2 MHz 配（`0x2`），不适合驱动 LED 以外的负载。
+* **没有进表的脚（缺依据/不适用，逐个点名）**：PA13/PA14/PA15/PB3/PB4（复位后是
+  SWD/JTAG 调试口，当 GPIO 用要先改 AFIO 的 SWJ 配置）、PC14/PC15（复位后是
+  OSC32IN/OSC32OUT）、以及电源/晶振/BOOT0/NRST。
+
+## 5 时钟树（`zl_clock_init` 由本包接管）
+
+事实逐条来自 **GD32F10x User Manual Rev2.5**
+（URL <https://www.gd32mcu.com/data/documents/userManual/GD32F10x_User_Manual_Rev2.5.pdf>，
+PDF SHA-256 `2b86e874e881acbf59be84a9d9b8f8a9a16bd98cfe347435ad75ca022e3b0061`，
+870 页；**注意 UM 里有两套 RCU**：§5.1-§5.4 是 GD32F10x（含 F103），
+§5.5 起是 **Connectivity line**（F105/107）—— 本包只用前者）：
+
+| 事实 | 出处 |
+| --- | --- |
+| RCU 基址 `0x4002 1000`、FMC `0x4002 2000`、GPIOA/B/C `0x4001 0800/0C00/1000`、USART0/1/2 `0x4001 3800` / `0x4000 4400` / `0x4000 4800` | §2.3 存储映射 p.38-40、§16.4 p.463 |
+| `RCU_CTL`：HXTALEN=16、HXTALSTB=17、PLLEN=24、PLLSTB=25；复位值 `0x0000 xx83` | §5.3.1 p.88-89 |
+| `RCU_CFG0`：SCS[1:0]、SCSS[3:2]、AHBPS[7:4]（0xxx=/1）、APB1PSC[10:8]（100=/2）、APB2PSC[13:11]（0xx=/1）、PLLSEL=16（1=HXTAL）、PREDV0=17（1=/2）、PLLMF[3:0]=21:18、**PLLMF[4]=27** | §5.3.2 p.90-92 |
+| PLLMF 编码：`00000…01110` = ×2…×16、`01111` 重复 ×16、`10000…11111` = ×17…×32；**PLL 输出不得超过 108 MHz** | §5.3.2 p.90-91 |
+| CK_APB1 ≤ 60 MHz（所以 108 MHz 时 APB1 必须 /2 = 54 MHz） | §5.3.2 p.92 |
+| 切换 SCS 后必须读 **SCSS** 确认切换完成 | §5.3.2 p.92 |
+| **108 MHz = (HXTAL/2) × 27**（PREDV0=/2 + PLLMF=27） | 官方 `system_gd32f10x.c` 的 `system_clock_108m_hxtal()`：`RCU_CFG0 |= RCU_PLLSRC_HXTAL \| RCU_CFG0_PREDV0;` + `RCU_PLL_MUL27`，注释原文 `/* CK_PLL = (CK_HXTAL/2) * 27 = 108 MHz */`；同一 pack 的 `gd32f10x_rcu.h` 里 `RCU_CFG0_PLLMF BITS(18,21)`、`RCU_CFG0_PLLMF_4 BIT(27)`、`RCU_PLL_MUL27 (PLLMF_4 \| CFG0_PLLMF(10))` |
+| **Flash 零等待**：108 MHz 也是 0 等待周期 ⇒ 不写 `FMC_WS`（复位值 0） | Datasheet Rev3.3 §1 印刷 p.7「operating at 108 MHz frequency with Flash accesses zero wait states」；UM §2.4.1 p.56（WSCNT=000 = 0 等待、011~111 保留）；官方 `system_gd32f10x.c` **完全不碰 FMC_WS** |
+
+出处文件（同一个 pack，SHA-256）：
+* `GigaDevice.GD32F10x_DFP.2.0.3.pack`
+  SHA-256 `c10224e9bf59f1fbe0a2cf067d65a061eb51ed489e043b99e1c115617e664633`
+  （URL <https://gd32mcu.com/data/documents/pack/GigaDevice.GD32F10x_DFP.2.0.3.pack>）
+* pack 内 `Device/Source/system_gd32f10x.c`
+  SHA-256 `453c4174df910b1542a981f93f0e8e2b73444e44f961bd6b7be9df7e2c6a92fe`
+* pack 内 `Device/Firmware/Peripherals/inc/gd32f10x_rcu.h`
+  SHA-256 `d9e7af8682acfc3313d38c4dde5cd98eb1251a98bcdd6a42250aabc589ea869a`
+
+**为什么接管运行时的 `zl_clock_init()`**：`crates/zl-rt/runtime/zl_rt_bare.c` 的 Arm 默认序列
+是 **STM32F1 的 RCC**：PLL 倍频写成 `(mul-2)<<18`、只认 ×2…×16。GD 的 108 MHz 是
+**13.5 倍**（PREDV0=/2 + ×27），照搬会配成 ×13 = 104 MHz（节拍/串口一起偏），
+而且 ST 序列里没有 PREDV0 与 PLLMF[4]。所以本包 `#define ZL_CHIP_OWNS_CLOCK 1` 自己实现，
+并用两个**纯函数**把编码算清楚（宿主上逐条对账）：
+`zl_gd32_pll_cfg(hse, sysclk, &prediv, &pllmf)`（支持半整数比）与
+`zl_gd32_pllmf_bits(pllmf, &bits)`（5 位编码，含 bit27）。
+
+**板级 `[clock]` 是必需的**：`#define ZL_CHIP_REQUIRES_BOARD_CLOCK 1`（SysTick 1ms
+重装值 = SYSCLK/1000，SYSCLK 只能来自板级包；缺了构建期 E9104，不会拿运行时的 72MHz 默认值
+去配 8MHz 的节拍）。
+
+## 6 GPIO 与 USART 驱动（已有；出处逐条在 `registers.c` 的注释里）
+
+* GPIO：每脚 4 位 `CTL[1:0]@3:2 + MD[1:0]@1:0`（UM §7.5.1 p.169-171）——
+  `0x2` 推挽 2MHz、`0x6` **开漏** 2MHz、`0x4` 浮空输入、`0x8` 上/下拉输入（上下拉由
+  **OCTL** 位选）、`0xB` 复用推挽 50MHz（USART TX）；`ISTAT` 是引脚真实电平、
+  `BOP` 是低 16 位置位/高 16 位复位的单次写（UM §7.5.3-7.5.5 p.172-173）。
+* USART：`STAT` 的 TBE=7/TC=6/RBNE=5/ORERR=3/NERR=2/FERR=1/PERR=0（复位 `0x0000 00C0`，
+  UM §16.4.1 p.463-465）、`DATA[8:0]`@0x04、`BAUD` = `INTDIV[15:4]+FRADIV[3:0]`@0x08
+  **且 UEN=1 时不许写**（§16.4.3 p.465）、`CTL0` 的 UEN=13/TEN=3/REN=2（§16.4.4 p.466）、
+  `USARTDIV = PCLK/(16×Baud)`（§16.3.2 式 16-1 p.451）。
+  三路只有**默认复用**：USART0 = PA9/PA10（APB2，`RCU_APB2EN` bit14）、
+  USART1 = PA2/PA3、USART2 = PB10/PB11（APB1，bit17/bit18）。
+  `zl_uart_set_baud_pin()` 按 GD 的要求**先等 TC、再清 UEN、写 BAUD、恢复 CTL0**。
+* 波特率纯函数 `zl_gd32_usart_baud(pclk, baud)` = `round(PCLK/baud)`，并拒绝
+  `USARTDIV < 1`（16 倍过采样下最高波特率就是 PCLK/16）—— 不可表示时调用方**点名停机**，
+  不写一个"看起来有值、实际是别的波特率"的分频。
+* **可执行断言**（`crates/zl/tests/hal_gd32f103.rs`）：宿主夹具
+  `crates/zl/tests/fixtures/hal_gd32f103_fake.c` 把**本包的 `registers.c` 一行不改**编进去，
+  接上假 RCU/GPIO/USART 模型 —— **8MHz 变体 103 条、108MHz 变体 106 条** PASS
+  （时钟配置位、GPIO 4 位编码与 BOP/ISTAT、USART 的 BAUD/CTL0/DATA、TBE 超时**不写 DATA**、
+  TC/错误位/清错误序列、`UEN=1 时写 BAUD` 会被记红）。**未验证**：真板。
+
+## 7 与 STM32F103 的异同（结论表；同的部分才是"能复用"的依据）
+
+| 项 | GD32F103C8T6 | STM32F103C8T6 | 关系 |
+| --- | --- | --- | --- |
+| 内核 / 内存 | Cortex-M3，64K Flash，20K RAM，LQFP48 | 同 | **同**（`0x08000000` / `0x20000000`）|
+| GPIO 基址 | GPIOA/B/C = `0x4001 0800/0C00/1000`（UM p.39）| 同（RM0008 存储映射）| **同** |
+| GPIO 寄存器 | `CTL0/CTL1/ISTAT/OCTL/BOP/BC/LOCK`（偏移 0x00..0x18）| `CRL/CRH/IDR/ODR/BSRR/BRR/LCKR` | 布局**同**、名字**异** |
+| GPIO 4 位编码 | `0x2/0x6/0x4/0x8/0xB`（UM p.169-172）| 同（RM0008 §9.1.4）| **同** |
+| RCU/RCC 基址 | `0x4002 1000` | 同 | **同** |
+| RCU_CTL / CFG0 位号 | HXTALEN=16…、PLLSEL=16、PREDV0=17、PLLMF[3:0]=21:18、**PLLMF[4]=27** | 同名位 16/16/（无 PREDV0 这一位）/18:21、无 bit27 | 位号**同**到 ×16 为止，**GD 多 1 位** |
+| PLL 倍频范围 | ×2…**×32**（含 ×13.5 的写法：/2 后 ×27）| ×2…×16 | **异**：108 MHz 只有 GD 能做到 |
+| 最高主频 | **108 MHz**（官方 pack 的 `<processor Dclock>`）| 72 MHz | **异** |
+| Flash 等待周期 | **0 WS @108MHz**（Datasheet p.7）| 2 WS @72MHz（RM0008 §3.3.3）| **异**：GD 不写 `FMC_WS` |
+| USART 基址 | `USART0=0x4001 3800`、`USART1=0x4000 4400`、`USART2=0x4000 4800` | `USART1=0x4001 3800`、`USART2=0x4000 4400`、`USART3=0x4000 4800` | 地址**同**、**编号差 1** |
+| USART 寄存器 | `STAT/DATA/BAUD/CTL0/CTL1/CTL2/GP` | `SR/DR/BRR/CR1/CR2/CR3/GTPR` | 布局**同**、名字**异** |
+| USART 位号 | TBE=7/TC=6/RBNE=5/UEN=13/TEN=3/REN=2 | 同 | **同** |
+| 改波特率 | **UEN=1 时不许写 BAUD**（UM p.465）⇒ 先清 UEN | STM32F1 允许直接写 BRR | **异**（驱动必须多两拍）|
+| 中断控制器 | **NVIC**（Cortex-M3 标准，优先级位宽 4；**没有 ECLIC**）| 同 | **同**（运行时 Arm 默认实现直接可用）|
+
+## 8 烧写路径（结论；真板未验证）
+
+见 `docs/15` §S64.3 与 `docs/17` §35：**ST-Link（SWD）** 走 `zhul/stlink` 探针包
+（Cortex-M 通用；GD32F103 的 SWD 口 = PA13/PA14，出厂默认就是 SWD）；**串口 ISP** 走
+AN3155 那条 —— 但本轮**没有写** `[boot.uart]`：GD32F103 的 ISP 引脚/帧格式/进入条件
+没有取到**逐型号原文**（只找到 AN027/AN228 是 GD32VF103 的），不猜。
+本机 `st-info --probe` = `Found 0 stlink programmers` ⇒ **两条都没有跑**。
+
+## 9 未验证 / 未提供（点名，不静默）
+
+* **未提供驱动（用到就是链接期缺符号，不会静默当成能跑）**：`Adc`、`Pwm`、
+  `Timer.Capture`、`Spi`、`I2c`、微秒时基（`zl_chip_us_now` / `zl_delay_us` 缺失时
+  cgen 在**编译期** `#error` 点名）、`[boot.uart]`（串口引导条件）。
+* **未验证（没有硬件）**：真板上的 HXTAL 是否真起振（本机没有 GD32F103 板）、
+  LED/引脚实接、串口波形、ST-Link 通路、ISP 通路 —— 一条都没在硅上跑过。
+  断言只证明**寄存器序列/换算/错误路径**是对的，不证明"接上板子就能跑"。
+* `cpu_hz`：**不是芯片事实**（厂商电子数据里只有「最高主频」）。本包按最高主频写
+  `cpu_hz = max_sysclk_hz`（与 `st/stm32f103c8t6` 先例一致）；实际跑多少由板级 `[clock]` 决定。
+* SVD 许可证：**未声明 —— 点名缺出处**（该 pack 的 pdsc 没有 `<license>`、SVD 里也没有
+  `<licenseText>`）；引用前请与厂商确认。
+
+## GPIO 上下拉（2026-10-30）
+
+- 驱动 `zl_gpio_init_input_pin()` 已按 `pull` 参数支持上拉/下拉：GD32F10x 用户手册 **UM §7.5.1 p.170**：输入模式 CTL=10 时由 **OCTL** 选上/下拉（`registers.c` 的 BOP 置/复位写法）。
+- ⇒ `chip.toml` 里凡标 `Gpio.InputPullUp` 的脚同时标 `Gpio.InputPullDown`（同一组寄存器字段，
+  能力表不许只标一半）。
+- **未验证**：真板上的下拉电平/阻值（本项只到构建/代码生成级）。
+

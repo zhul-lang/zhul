@@ -1,0 +1,10 @@
+# elecfreaks/hc_sr04 的包身份（spec/packages.md §3）
+[package]
+name        = "elecfreaks/hc_sr04"
+version     = "0.1.0"
+kind        = "driver"
+description = "HC-SR04 超声波测距：触发 10µs 高电平 + ECHO 高电平宽度 ÷ 58 ⇒ 毫米整数；NO_ECHO / OUT_OF_RANGE / BAD_ARG"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["hc-sr04", "ultrasonic", "distance", "ranging", "driver"]

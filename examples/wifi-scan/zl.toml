@@ -1,0 +1,25 @@
+# ESP32-C3（合宙 AirM2M CORE ESP32-C3）真机示例：**WiFi 扫描**。
+#
+# 这条示例与其它 ESP32-C3 示例的区别：它**链入 esp-idf 的 WiFi 栈**（FreeRTOS / lwIP /
+# esp_wifi / 闭源射频 blob），由芯片包 `espressif/esp32c3` 的 `vendor/idf/` 提供
+# （清单 `vendor/idf/idf.toml`，出处见同目录 `SOURCE`）。构建链仍是我们的
+# clang + rust-lld + 我们生成的链接脚本，**不换成 IDF 的 CMake**。
+#
+# 跑法（真板）：
+#   zl build --release --target zhul/rv32imc examples/wifi-scan/src/main.zl
+#   zl build --release --target zhul/rv32imc --boot-chain examples/wifi-scan/src/main.zl
+#   zl flash flash.espimage.bin --probe zhul/esp32c3-serial --port /dev/tty.usbmodem3101
+#
+# **凭据不许进仓库**：加入某个 AP 的 SSID/密码由构建期环境变量注入
+# （`ZL_WIFI_SSID` / `ZL_WIFI_PASS`，见示例 main.zl 与 README）。
+[package]
+name        = "examples/wifi-scan"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C3 真机：esp-idf WiFi 栈 + ZL 程序扫描 SSID（RSSI/信道从串口打出）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"air2m/core_esp32c3" = { path = "../../packages/board/air2m/core_esp32c3" }

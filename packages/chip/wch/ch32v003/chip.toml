@@ -1,0 +1,166 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+#
+# 能力表说明：**上拉/下拉输入** —— 厂商 EVT 源码 `ch32v00x_gpio.c` 的 `GPIO_Init`（包内已登记
+# 逐文件 SHA-256，见 SOURCE）里 `GPIO_Mode_IPU = 0x48` / `GPIO_Mode_IPD = 0x28` 都写 CFGLR 的
+# 4 位 = 0b1000（CNF=10 上/下拉输入），再由 `BSHR` 置位（上拉）/`BCR` 清位（下拉）选方向；
+# 参考手册 V1.6 §7.2 的 GPIO 模式表 p.53–55 同义。⇒ 凡标 `Gpio.InputPullUp` 的脚同时标
+# `Gpio.InputPullDown`（2026-10-30）。
+
+[chip]
+name = "wch/ch32v003"
+target = "zhul/rv32ec"
+cpu = "rv32ec"
+has_thumb2 = false
+has_hw_divide = false
+has_fpu = false
+has_bitband = false
+flash_origin = 0x08000000
+flash_len = 16384
+ram_origin = 0x20000000
+ram_len = 2048
+cpu_hz = 0
+max_sysclk_hz = 0
+
+# ── ADC 事实（硬件能力；2026-11-02 逐条取证，出处见 SOURCE「## ADC 事实（2026-11-02）」）──
+# 键的语义（C 后端消费约定）：
+#   resolution_bits = 硬件满分辨率（原始码有效位数）；用户要更少时按“取高位、不缩放”处理
+#   raw_align       = 原始码对齐："right" = 有效位在寄存器低位（掩码即可）、"left" = 有效位在高位
+#   continuous      = 硬件是否支持连续转换（CONT / START_MANY / 数字控制器+DMA）；**不表示驱动已实现**
+#   max_clock_hz    = 手册给出的 ADC 时钟上限/固定值
+#   resolution_programmable = 硬件是否有分辨率字段（true = 可编程；false = 固定位宽）
+#   resolution_driver       = 本包驱动已实现按 `resolution_bits` 返回 N 位原始码（`zl_adc_init_pin_ex`）
+#   continuous_driver       = 本包驱动已实现连续转换（缺/false = cgen 必须点名，不许假装支持）
+# **硬件事实缺键 = 未取证**：消费方必须点名 E8002，不许拿别的型号的数值顶上；
+# **驱动能力缺键/false = 本包驱动没实现**：同样点名，不许静默降级成单次/满分辨率。
+[adc]
+resolution_bits = 10      # CH32V003 参考手册 V1.6 第 9 章 p.71–77（“10 位、8 外部 + 2 内部通道”；PDF 的 SHA-256 见 SOURCE）
+resolution_programmable = false  # 本芯片 ADC 无分辨率字段（固定位宽）；见 SOURCE「ADC 事实」
+resolution_driver = true        # 驱动已实现 `zl_adc_init_pin_ex`：N<硬件位数时右移取高位
+continuous = true         # ch32v003.svd L6992-6995：ADC1_CTLR2.CONT（bit1）「Continuous conversion」
+continuous_driver = true        # 驱动已实现连续转换（见 SOURCE「ADC 可配分辨率/连续转换」）
+# raw_align：**未写** —— 无可引出处（SVD 的 RDATAR.DATA 写成 32 位、没给有效位范围；手册引文只到“10 位”）。
+# 驱动按 bits[9:0] 读（右对齐）这件事登记在 SOURCE，不当芯片事实。
+
+# ── PWM 事实（task-53，2026-11-03：输出极性）─────────────────────────────────
+# 老接口 `zl_pwm_init_pin(port,bit,hz)` 逐字保留（默认 = 硬件复位极性/非反相 ⇒ 不写 invert
+# 时生成 C 与产物逐字节不变）。硬件有输出极性位：`TIMx_CCER.CCxP`（每通道 4 位一组 bit1）。
+# 出处：vendor/ch32v003.svd 的 TIM1.CCER（svd:4395，resetValue 0x0000 svd:4403）——
+# CC4P bitOffset 13（svd:4406）、CC3P 9（svd:4434）、CC2P 5（svd:4462）、CC1P 1（svd:4490）；
+# TIM2.CCER（svd:5401，resetValue 0x0000 svd:5409）—— CC4P 13（svd:5412）、CC3P 9（svd:5426）、
+# CC2P 5（svd:5440）、CC1P 1（svd:5454），字段都叫「Polarity」。
+# 驱动已实现 `zl_pwm_init_pin_ex`。**SVD 没有 0/1 枚举** ⇒ “1=低电平有效”是“字段名 + CCER
+# 复位值 0x0000 = 现有非反相默认行为”级的推断（真板未验证 ✗）；详见 SOURCE「PWM 极性事实（task-53）」。
+[pwm]
+invert_hw = true           # 硬件有输出极性控制（CCER.CCxP）
+invert_driver = true       # 驱动已实现 `zl_pwm_init_pin_ex`（按 invert 置/清 CCxP）
+# complementary / dead_time：驱动与 C 接口都没有（不写键 = 不支持；cgen 仍对 complementary/dead_time_ns 点名）
+
+[pin.pa1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pa2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pc0]
+port = "C"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.pc1]
+port = "C"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+
+[pin.pc2]
+port = "C"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+
+[pin.pc3]
+port = "C"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.pc4]
+port = "C"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+
+[pin.pc5]
+port = "C"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master", "Spi.Master"]
+
+[pin.pc6]
+port = "C"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master", "Spi.Master"]
+
+[pin.pc7]
+port = "C"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+
+[pin.pd0]
+port = "D"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pd1]
+port = "D"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pd2]
+port = "D"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+
+[pin.pd3]
+port = "D"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+
+[pin.pd4]
+port = "D"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+
+[pin.pd5]
+port = "D"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485", "Adc"]
+
+[pin.pd6]
+port = "D"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485", "Adc"]
+
+[pin.pd7]
+port = "D"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+# ── WCH ISP 下载协议的**每型号**事实（出处逐条见 SOURCE「ISP 下载模式」一节）──────────
+# 为什么放在芯片包里：mcu_type / device_type / chip_id / 串口引脚 / 进 BootLoader 的条件都是
+# **每型号**事实（CH32V003F4P6 是 chip_id 0x30，CH592 是 0x92 —— 混了就是烧错芯片）。
+# 这颗**没有下载引脚**：WCH 那边的原话是「ISP bootloader entry cannot be controlled via
+# external pin state at reset」（ch32-rs/wchisp README「CH32V00x Notes」）；进 BOOT 只有两条路，
+# 都写在 activation 里。`download_pin` 因此如实写「无」—— 不拿别的型号的 PB22 来顶。
+
+[boot.wch-isp]
+mcu_type       = 0x11        # CH32V00x 家族（wchisp devices/0x21-CH32V00x.yaml）
+device_type    = 0x21        # = mcu_type + 0x10（wchisp src/device.rs 的 device_type()）
+chip_id        = 0x30        # CH32V003F4P6（评估板 CH32V003F4P6-EVT-R0 上那颗；相邻档 0x31=F4U6）
+variant        = "CH32V003F4P6"
+download_pin   = "无"        # 本型号没有下载引脚（两条进法见 activation）
+reset_pin      = "PD7"       # RM V1.6 §16.5：USER[4:3] RST_MODE「PD7 multiplexed as external pin reset」
+serial_port    = "USART1"    # 官方评估板说明书 V1.3 §3.3 p.7：串口下载只有 PD5/PD6
+serial_tx      = "PD5"
+serial_rx      = "PD6"
+activation     = "① 用户区代码把 FLASH_STATR.MODE 置 1 再**软件复位**（RM V1.6 §16.3.4 p.173：MODE「1：After software reset, you can switch to the BOOT area」；官方《CH32V00x Evaluation Board Reference》V1.3 §3.3 p.7：「用户可通过在用户区执行跳转到 BOOT」）；② 或让芯片**断电再上电**（冷上电）—— 这时按用户选项字 USER.START_MODE 决定从哪起（RM V1.6 §16.5 p.180：1 = Boot from BOOT area、0 = Boot from user area；复位值见 SOURCE）。串口：USART1 **PD5(TX)/PD6(RX)** 加共地、**115200 8N1**（官方说明书 §3.3 p.7「仅支持串口下载（PD5、PD6）」；115200 是 wchisp 的串口默认档）。**没有**「把某个脚接地再上电」这种进法（WCH 与 wchisp 的原文都在 SOURCE）"
+source         = "ch32-rs/wchisp@553327ee devices/0x21-CH32V00x.yaml（mcu_type 0x11 / device_type 0x21 / variants 里 CH32V003F4P6 的 chip_id 0x30；SHA-256 1009b9ca374bfc06925de721b846b5b3696e46d6693d0afb0efc05fb3b3fbd99）+ 同仓库 README「CH32V00x Notes」（进 BootLoader 不能靠引脚）+ WCH《CH32V00x Evaluation Board Reference》V1.3 §3.3 p.7（串口下载只有 PD5/PD6、用户区跳 BOOT）+ WCH《CH32V003 Reference Manual》V1.6 §16.3.4 p.173（FLASH_STATR.MODE）/ §16.5 p.180（USER.START_MODE、RST_MODE=PD7）/ §16.4.4·§16.4.6 p.178-179（擦除扇区 1KB、快写页 64B）"

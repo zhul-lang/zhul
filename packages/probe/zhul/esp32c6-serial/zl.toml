@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/esp32c6-serial"
+version     = "0.1.0"
+kind        = "probe"
+description = "ESP32-C6 串口烧写探针（CH343/USB-TTL 版）：走芯片 ROM 下载协议（SLIP 帧 + SYNC/FLASH_*），用经典 DTR/RTS 序列进下载模式"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32c6", "esp-rom", "ch343", "probe"]

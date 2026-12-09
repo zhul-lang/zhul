@@ -1,0 +1,26 @@
+[package]
+name = "zl-esp-rom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "ESP32-C3 ROM 串口下载协议（backend = \"serial-bootloader\" + protocol = \"esp-rom\"）：SLIP 帧与 SYNC / FLASH_BEGIN / FLASH_DATA / FLASH_END / READ_FLASH_SLOW，逐帧照 espressif/esptool v4.8.1 原文"
+
+[dependencies]
+zl-diag.workspace = true
+# 芯片包 / 板级包的**每型号事实**（`[boot.*]` / `[flash] len`）：本 crate 自己解释自己的那段。
+zl-pkg.workspace = true
+zl-probe-core.workspace = true
+# 应用镜像头 / 分区表的**格式**（`ESP_IMAGE_MAGIC` / `chip_id` 偏移 / 0x50AA 分区表）
+# 来自本仓库的唯一实现（Step 3 起在 `zl-esp-image`）。
+zl-esp-image.workspace = true
+
+[dev-dependencies]
+# 单元测试直接断言报告里的 JSON 取值（`zl_json::Json`）。
+zl-json.workspace = true
+# `examples/esp8266_blink.rs`：点灯那 20 条指令是 `zl-cgen-xtensa::blink` 手写出来的
+# 机器码（**只在示例里**用，库本身不依赖 codegen —— 烧写协议不该拖着编译器走）。
+zl-cgen-xtensa.workspace = true
+
+[lints]
+workspace = true

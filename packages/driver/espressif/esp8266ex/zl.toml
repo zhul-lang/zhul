@@ -1,0 +1,9 @@
+[package]
+name        = "espressif/esp8266ex"
+version     = "0.1.0"
+kind        = "driver"
+description = "ESP8266EX WiFi 模块的 AT 指令驱动：初始化/连 AP/TCP 连接/收发（含 +IPD 帧解析）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp8266", "wifi", "at", "uart", "driver"]

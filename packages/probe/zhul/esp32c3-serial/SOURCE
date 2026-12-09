@@ -1,0 +1,140 @@
+# 事实来源
+
+本包的事实**只有两类**，每一类都点名到"文件 + 行/章节"：
+
+1. **协议事实**（帧格式、命令码、校验和、复位序列、寄存器地址）：`espressif/esptool`
+   的**原文入库**（见下面第 1 节），`ref = v4.8.1`；
+2. **每型号硬件事实**（烧写偏移、芯片识别魔数、`chip_id`、走不走内置 USB Serial/JTAG）：
+   **不写在本包里**，写在芯片包 `espressif/esp32c3` 的 `[boot.esp-rom]`（同一份 esptool 原文
+   加官方文档），`zl` 拿不到就点名 `E9320` + `missing = boot.esp-rom`。
+
+实现：`crates/zl-esp-rom/src/lib.rs`（**每个常量与函数上方都标了文件与行**）。
+包与实现的分工与 STM32 那条线（`packages/probe/zhul/stm32-an3155`）**完全一样**。
+
+## 1 上游原文（入库副本，逐字节；URL + ref + SHA-256）
+
+- **ref**：`espressif/esptool` tag **`v4.8.1`** ⇒ commit
+  **`8567885ff1e8549439e55a188a3ee3cbdf1d495b`**（`https://api.github.com/repos/espressif/esptool/git/ref/tags/v4.8.1` 的 `object.sha`）
+- **取法**：`https://raw.githubusercontent.com/espressif/esptool/v4.8.1/<上游路径>`
+- **许可证**：GPL-2.0-or-later（每份原文的文件头都带 SPDX 标识，**未改动**）—— 只作**事实核对**
+  入库（当我们实现的依据，不进任何二进制、不做构建依赖；`zl` 一个字节都不需要它）。
+- **入库的副本是逐字节的原文**（因此实现注释里引用的行号可直接在上面复核）：
+
+| 入库路径 | 上游路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| `vendor/esptool-loader.py` | `esptool/loader.py` | 65152 | `b414c11d181e1e7737aacb4ec86ea3c492d2913abfd26a7c3058f3d051917eff` |
+| `vendor/esptool-reset.py` | `esptool/reset.py` | 6893 | `0256107015b35f53b0b88407f1c3603d669d4fd7e5cf77430b9c7065f0d12238` |
+| `vendor/esptool-cmds.py` | `esptool/cmds.py` | 56091 | `4211a9f9a6c180aed52a74d084c95f766562c0cb6997f7ef350d4e7c1d660a09` |
+| `vendor/esptool-util.py` | `esptool/util.py` | 6392 | `660a651100320860f9b757d31c0d10614aa54b220680858d094ee202b6692743` |
+| `vendor/esptool-targets-esp32c3.py` | `esptool/targets/esp32c3.py` | 9936 | `75e4602efab16e5e4b8e1f07506e2ade5a54e791029ce8c402fd7a64fc442826` |
+| `vendor/esptool-targets-esp32.py` | `esptool/targets/esp32.py` | 16717 | `b145af1a25e9b303318793a527aa8c6fe7e2e36b26807de7a58dc2734f3a6a61` |
+| `vendor/esptool-__init__.py` | `esptool/__init__.py` | 45504 | `8e0a49bc208965ca0c3c40188003e0758c4aac475d00684541eddaa429b06ab3` |
+
+### 1.1 逐条事实 → 出处（行号指上面那两份入库副本）
+
+| 事实 | 值 | 出处（入库文件:行） |
+| --- | --- | --- |
+| SLIP 定界/转义 | `0xC0` / `0xDB` `0xDC` `0xDD`，先转 `0xDB` 再转 `0xC0` | `esptool-loader.py:414-421`、`:1596-1610` |
+| 命令帧 | `<BBHI>` `0x00 op len(data) chk` ＋ data（**chk 是 4 字节小端**） | `esptool-loader.py:481` |
+| 应答帧 | `<BBHI>` `resp`(==1) `op_ret` `len_ret` `val` ＋ data | `esptool-loader.py:492-499` |
+| 状态字 2 字节、非 0 即错 | `STATUS_BYTES_LENGTH = 2` | `esptool-loader.py:284`、`:511-520` |
+| 校验和 | 初值 `0xEF`，逐字节 XOR | `esptool-loader.py:265`、`:436-441` |
+| `SYNC 0x08` | 载荷 `07 07 12 20` + `0x55`×32，之后 7 个空命令应答 | `esptool-loader.py:223`、`:538-549` |
+| `READ_REG 0x0A` / `WRITE_REG 0x09` | `<I` addr / `<IIII` addr,value,mask,delay_us | `esptool-loader.py:224-225`、`:799-822` |
+| `FLASH_BEGIN 0x02` | `<IIII` erase_size,num_blocks,**0x400**,offset ＋（C3 支持加密⇒多 4 字节 0） | `esptool-loader.py:217`、`:894-922`；`esptool-targets-esp32c3.py` 的 `SUPPORTS_ENCRYPTED_FLASH = True` |
+| `FLASH_DATA 0x03` | `<IIII` len,seq,0,0 ＋ data；chk = 数据 XOR | `esptool-loader.py:218`、`:923-942` |
+| `FLASH_END 0x04` | `<I` `int(not reboot)` | `esptool-loader.py:219`、`:970-974` |
+| `READ_FLASH_SLOW 0x0E` | `<II` offset, block_len；**≤64 B/次** | `esptool-loader.py:230`、`esptool-targets-esp32.py:392-424` |
+| `GET_SECURITY_INFO 0x14` | `<IBBBBBBBBII`（flags, flash_crypt_cnt, 7×key_purposes, chip_id, api_version） | `esptool-loader.py:238`、`:993-1004` |
+| 末块补满 | 每块都写满 `0x400`，最后一块补 `0xFF` | `esptool-cmds.py:651-657` |
+| 4 字节对齐 / 4096 对齐前缀 | `pad_to(image,4)`（`0xFF`）／地址下对齐 + 前置 `0xFF` | `esptool-cmds.py:582`、`:587-591`；`esptool-util.py:52-57` |
+| 擦除范围 = `size`、擦除超时 30 s/MB | `get_erase_size` 返回 size；`timeout_per_mb(30, size)` | `esptool-targets-esp32.py:330`；`esptool-loader.py:90`、`:105-111`、`:903-907` |
+| **`SPI_ATTACH 0x0D`（ROM 模式必须先发）** | `<I` value ＋ `is_legacy`(1) ＋ 3 个 `0`；`--no-stub` 分支："ROM loader doesn't enable flash unless we explicitly do it" | `esptool-loader.py:229`、`:1253-1266`；`esptool-__init__.py:885-890` |
+| 连接重试 | 复位后 5 次 sync、整轮 7 次 | `esptool-loader.py:590-641`、`:98` |
+| **USB Serial/JTAG 复位序列** | `RTS=0,DTR=0`→100 ms→`DTR=1`→`RTS=0`→100 ms→`RTS=1`,`DTR=0`,`RTS=1`→100 ms→`DTR=0`,`RTS=0` | `esptool-reset.py:110-131` |
+| 硬复位（跑应用） | `RTS=1`→100 ms→`RTS=0` | `esptool-reset.py:133-152` |
+| 芯片识别魔数寄存器 | `0x40001000` | `esptool-loader.py:275` |
+| ESP32-C3 魔数表 | `0x6921506F` / `0x1B31506F` / `0x4881606F` / `0x4361606F` | `esptool-targets-esp32c3.py` 的 `CHIP_DETECT_MAGIC_VALUE` |
+| ESP32-C3 的 `IMAGE_CHIP_ID` | `5` | `esptool-targets-esp32c3.py` 的 `IMAGE_CHIP_ID = 5`（与 `zl_link::image::C3_CHIP_ID` 同一个数） |
+| USB-JTAG-Serial 的判据 | 读 `UARTDEV_BUF_NO = 0x3FCDF07C`，低 8 位 == 3 | `esptool-targets-esp32c3.py`、`esptool-loader.py:1017-1025` |
+| USB-JTAG-Serial 下关看门狗 | `WDTWPROTECT(0x600080A8)=0x50D83AA1`、`WDTCONFIG0(0x60008090)=0`、WPROTECT=0；`SWD_WPROTECT(0x600080B0)=0x8F1D312A`、`SWD_CONF(0x600080AC) \|= 1<<31`、WPROTECT=0 | `esptool-targets-esp32c3.py` 的 `disable_watchdogs` |
+| ROM 整片擦除是 **stub 专属**（所以本探针不声明 `erase`） | `ESP_ERASE_FLASH = 0xD0` 属 "Some commands supported by stub only"；`erase_flash` 带 `@stub_function_only` | `esptool-loader.py:240-241`、`:1190-1194` |
+
+## 2 官方文档（入库副本；用于"怎么进下载模式"这类**操作**事实）
+
+| 入库路径 | URL | ref | 字节 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `vendor/esptool-troubleshooting.html` | `https://docs.espressif.com/projects/esptool/en/latest/troubleshooting.html` | `latest`（**espressif 的文档站不提供版本化路径**，2026-10-17 抓取） | 40330 | `507916772180fa5cd1d2dc3a8ee1ce1939acb39b05e66231232cd51858a6a18c` |
+| `vendor/espidf-establish-serial.html` | `https://docs.espressif.com/projects/esp-idf/en/v5.3/esp32c3/get-started/establish-serial-connection.html` | `v5.3`（ESP-IDF 的版本化文档） | 32126 | `859d8fa45d4cd57cea628c6d72c0ece363a505a1d6fe2ef047e82da3cb171ff8` |
+
+- **手动进下载模式**（写进了 `download-mode` 那条点名错误的提示里）：
+  "press and hold the **BOOT** button and then press the **RESET** button once. After that
+  release the **BOOT** button."（`espidf-establish-serial.html`，原文可 `grep -n "press and hold"` 复核）
+- **走 USB Serial/JTAG 时的复位限制**（写进了 `reset` 的报告提示）：
+  "the USB Serial/JTAG peripheral can only trigger a core reset, which does not re-sample
+  the state of the boot strapping pin"（`esptool-troubleshooting.html` 的
+  "Leaving Download Mode in USB-Serial/JTAG Mode" 一节）⇒ 复位后若仍停在下载模式，
+  按板上的 **RST/EN** 或重新插拔（原文同节还写了 `--after watchdog-reset` 这条路，
+  **我们不实现**：那是"劫持 RTC WDT"的做法，v4.8.1 里根本没有它，不能凭后来的版本编一条）。
+
+## 3 没写进本包的（缺来源，不猜）
+
+- **加密烧写 / 安全启动 / Secure Download Mode**：一个字都没实现（`SUPPORTS_ENCRYPTED_FLASH`
+  只用来决定 `FLASH_BEGIN` 参数要不要多那 4 字节 `0`）。用到就点名（ROM 会回 status/0x05）。
+- **厂商 flasher stub**（`targets/stub_flasher/1|2`）：不链、不烧、不用 —— 所以
+  `erase` / `read_flash`（快路径）/ `flash_defl_*` 这些 stub 专属命令**不声明**。
+- **压缩烧写（`FLASH_DEFL_*`）**：ROM 不支持（`loader.py:231-234` 的注释把
+  `ESP_FLASH_DEFL_*` 归在 "Some commands supported by ESP32 and later chips ROM bootloader
+  **(or -8266 w/ stub)**"），我们不实现。
+- **USB 枚举名字与 PID 的对应**：macOS 上是 `/dev/tty.usbmodem3101` 这类名字（**接口号**，
+  不是 USB PID），`esptool-loader.py:297` 的 `USB_JTAG_SERIAL_PID = 0x1001` 只作信息性记录；
+  判断"是不是走内置 USB Serial/JTAG"我们走**寄存器**（`UARTDEV_BUF_NO == 3`），不靠名字猜。
+
+## 4 未验证（如实标注）
+
+- **真板**：本机实测过"进下载模式 + 只读识别（魔数/chip_id）+ 真烧一次 + 读回逐字节对账"
+  （见 `crates/zl/tests/esp32c3_serial.rs` 与 `docs/15` §6.8）。
+- **"烧完复位真的跑起我们的 app" 未验证** ✗：我们的应用镜像**缺少引导链**
+  （见 `spec/packages.md` §4.5 的三层表：镜像格式 ✓ / 烧写偏移 ✓ / 板上启动 ✗）。
+- **看门狗寄存器写（`disable_watchdogs`）只有在 `UARTDEV_BUF_NO == 3` 时才发生**，
+  本机实测该值为 3（内置 USB Serial/JTAG），所以那 6 次寄存器写在真板上真的跑过；
+  但"不写它会不会被复位"没有对照实验。
+
+## 5 「实测」：三条只有真板能量出来的事实（照实测写，不照命名猜）
+
+本机（macOS，合宙 CORE ESP32-C3，`/dev/tty.usbmodem3101` = 芯片内置 USB Serial/JTAG）2026-10-17
+实测。**这三条都写进了实现与报告**，因为它们与 esptool 的**参数命名**相反或没写：
+
+1. **`SPI_ATTACH 0x0D` 不是可选项**（`__init__.py:885-890` 的 `--no-stub` 分支：
+   "ROM loader doesn't enable flash unless we explicitly do it"）。实测：**不发它**，
+   `FLASH_BEGIN 0x02` 与 `READ_FLASH_SLOW 0x0E` **都不应答**（不是报错，是沉默），
+   而且芯片要重新进一次下载模式才恢复。⇒ 实现在任何 Flash 操作之前发它，
+   报告里 `result.spiAttach` 写明。
+2. **`FLASH_END 0x04` 的取值**：实测参数 **`0` = 留在下载模式**（紧接着 `SYNC` 能通）、
+   **`1` = 离开下载模式去跑用户代码**（紧接着 `SYNC` 不通，线上能看到 ROM 打印
+   `user code done` 与随后的 panic 转储）。这与 esptool 的 `flash_finish(reboot=False)` 发 `1`
+   的**命名**读起来是反的 ⇒ 实现把它做成显式的 `FlashFinish::{StayInDownloadMode, RunUserCode}`，
+   `flash` 用 `0`、`reset` 用 `1`，报告里 `result.flashEndArg` 写清。
+3. **只要真的擦了/写了 Flash，芯片都会离开下载模式**（4 KiB 与 131120 B 各测一次；
+   `FLASH_END` 那个参数管不了这件事）⇒ **读回逐字节对账不指望同一次会话**：
+   写完 → **重新进一次下载模式**（`Rom::connect` 的 DTR/RTS 复位序列 + `SPI_ATTACH`）→
+   `READ_FLASH_SLOW` 读回比对。报告里 `result.readbackReenterDownloadMode = true`。
+   这一段复位是 **USB Serial/JTAG 外设自己处理的**，所以 CPU 正卡在 panic 里也能重新进下载模式
+   （实测有效）。
+
+**实测到的芯片身份**（只读，`READ_REG` / `GET_SECURITY_INFO`）：魔数 `0x1B31506F`
+（在 `CHIP_DETECT_MAGIC_VALUE` 的 eco3 那一项里）、`chip_id = 5`、`api_version = 3`、
+`UARTDEV_BUF_NO = 3`（= 内置 USB Serial/JTAG ⇒ 与 `[boot.esp-rom] usb_serial_jtag = true` 一致）。
+`Flash @0` 前 16 字节 = `E9 03 02 2F 10 C7 3C 40 EE 00 00 00 05 00 03 00`（出厂二级引导，
+偏移 12 的 `05 00` 也是 `chip_id = 5`）。
+
+**真烧一次**：`app.espimage.bin` 131120 B → 偏移 `0x10000` → `FLASH_BEGIN`（擦 131120 B）
+→ 129 块 × `0x400` `FLASH_DATA` → `FLASH_END` 参数 0 → 重新进下载模式 → `READ_FLASH_SLOW`
+读回 131120 B → **`mismatches = 0`**（逐字节相同）。原始输出见 `docs/15` §6.8 的 R15 行。
+
+**未验证** ✗：**"烧完复位真的跑起我们的 app"** —— 我们的应用镜像**缺引导链**
+（`spec/packages.md` §4.5 三层表）。实测 `reset`（`FLASH_END` 参数 1 + RTS 硬复位）之后芯片
+确实离开下载模式去执行 Flash 里的代码，但线上看到的是
+`Guru Meditation Error: Core 0 panic'ed (Illegal instruction)` 与寄存器转储（PC = 0）——
+与"没有二级引导把我们的段装进 IROM/DRAM"一致。**加密烧写 / Secure Download Mode /
+厂商 stub / 压缩传输（`FLASH_DEFL_*`）都没做**。

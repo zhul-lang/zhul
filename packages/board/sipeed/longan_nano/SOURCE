@@ -1,0 +1,68 @@
+板级包：Sipeed Longan Nano（主控 GD32VF103CBT6，RISC-V RV32IMAC）
+来源：Sipeed 产品页与 Nuclei SDK 的板级支持（Nuclei-Software/nuclei-sdk，Apache-2.0）
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用下面逐条列出的资料
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处
+
+### 1 型号 = GD32VF103CBT6（128KB Flash / 32KB SRAM）
+
+* Sipeed 产品页 <https://longan.sipeed.com/en/>
+  * ref：正文「The chip has built-in 128KB Flash, 32KB SRAM, and peripherals listes below」
+    （同一页也写了板子的外设清单与"onboard 8M passive crystal"）
+* Nuclei SDK 板级文档 <https://doc.nucleisys.com/nuclei_sdk/_sources/design/board/gd32vf103c_longan_nano.rst.txt>
+  * ref：「The Sipeed Longan Nano is a board made by Sipeed using a **GD32VF103CBT6** as main MCU」
+    ＋「GD32VF103C**B**T6 with 128k Flash / 32k RAM」（同款还有 C8T6 的 lite 版 —— 本包只覆盖 CBT6）
+  * SHA-256：25102c453f6af4df40403a6a7ff6c84fc281ff851801b4125712acb8438d22fc
+* 与芯片包 `gigadevice/gd32vf103cbt6` 的 `flash_len = 131072` / `ram_len = 32768` 一致。
+
+### 2 板载 8MHz 无源晶振（→ `[clock] hse_hz = 8_000_000`）
+
+* Sipeed 产品页 <https://longan.sipeed.com/en/>
+  * ref：正文「It has onboard **8M passive crystal**, 32.768KHz RTC low-speed crystal,
+    mini TF card slot, and use the latest Type-C USB interface.」
+  * 没有 SHA-256：这是一个**在线 HTML 页面**（内容随站点更新而变），引用的是页面原文句子；
+    稳定的文件级来源见下面两条。
+* 厂商固件库 `Template/Makefile`
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Template/Makefile>
+  * ref：`SYSTEM_CLOCK := 8000000U` ＋ `C_DEFS = … -DHXTAL_VALUE=$(SYSTEM_CLOCK)`；
+    `LDSCRIPT = …/GD32VF103x**B**.lds`（xB = 128KB，正是 CBT6）
+  * SHA-256：6a772a219ec799ff51d522f5d30b9941cfa3ad254d67a26adbb648911e960347
+    （与芯片包 `SOURCE` 里引同一份文件时记的值一致 —— 两处引用同一事实）
+* 厂商设备头 `Firmware/GD32VF103_standard_peripheral/gd32vf103.h`
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Firmware/GD32VF103_standard_peripheral/gd32vf103.h>
+  * ref：`#elif defined(GD32VF103V_EVAL) || defined(GD32VF103C_START)` →
+    `#define HXTAL_VALUE ((uint32_t)8000000)`（厂商自己的板级分支就按 8MHz 晶振算；
+    另一支 `GD32VF103R_START` 是 25MHz —— 与 "8M passive crystal" 一致）
+  * SHA-256：a544488b3490b94889b2b0fd4b023e674e7078c4a8eb9143e6457a7ee6e0a3f0
+
+### 3 `[clock] sysclk_hz = 8_000_000`（HXTAL **直连**，不启 PLL）
+
+* 这是**本仓库的选择**，不是板子的限制：厂商/Nuclei 默认把 PLL 拉到 108MHz，
+  而芯片包目前**只实现了 HXTAL 直连**（PLL 序列**未提供**，见芯片包 SOURCE）。
+  因此目标主频就如实写 8MHz；补上 PLL 序列后可以改这两行。
+* 节拍依赖它：GD32VF103 的系统时基是核内 SysTimer（`0xD1000000`），
+  计数频率 = 核心时钟 / 4（厂商 `RISCV/drivers/n200_timer.h` 的 `TIMER_FREQ`，
+  SHA-256 b0fc29f1ef638c0aa58895302e515f035d374ed71c849010eb3aa252362a6d56）。
+
+### 4 板载 RGB LED（`pub periph led_g` / `led_b`）
+
+* Nuclei SDK 板级头 `SoC/gd32vf103/Board/gd32vf103c_longan_nano/Include/gd32vf103c_longan_nano.h`
+  * URL：<https://raw.githubusercontent.com/Nuclei-Software/nuclei-sdk/master/SoC/gd32vf103/Board/gd32vf103c_longan_nano/Include/gd32vf103c_longan_nano.h>
+  * ref：commit `c5d7fda3b7dd487c92d00d082b3166ff69ec3343`（master，2026-06-10）里的
+    `LEDG_PIN GPIO_PIN_1` / `LEDG_GPIO_PORT GPIOA`、`LEDB_PIN GPIO_PIN_2` / `LEDB_GPIO_PORT GPIOA`、
+    `LEDR_PIN GPIO_PIN_13` / `LEDR_GPIO_PORT GPIOC`
+  * SHA-256：ac57c3ba9fb8383ed14a6ec52203fdf241e1386276c16d812596d45098ba37ee
+* 与 SDK 板级文档 §Extensions 一致：「The green LED is controlled via PA1 … The blue LED is
+  controlled via PA2 … The red LED is controlled via PC13」。
+* 许可证：Nuclei SDK 是 Apache-2.0（见其仓库根 LICENSE）。
+
+## 本包**没有**写的（缺来源，不猜）
+
+* **红灯（PC13）**：芯片包 `chip.toml` 的引脚表里没有 PC13（见芯片包 SOURCE 的「未核实」：
+  PC13/PC14/PC15 与位置号不唯一的几脚没进表）⇒ 本包绑不了它。要用红灯先给芯片包补 PC13。
+* **按键 / 排针 / TF 卡 / LCD 的引脚**：没拿到原理图原文（Nuclei SDK 文档只说"两个按键：
+  复位 + 启动，都不能当用户输入"），因此一个都不写。
+* **108MHz 档的时钟配置**：需要芯片包补 PLL 序列（厂商库的 `system_gd32vf103.c` 序列）——
+  在补出来之前，`[clock]` 保持 HXTAL 直连。
+* **硅上未验证**：没有 Longan Nano 开发板；本包全部数字来自上面列出的原文。

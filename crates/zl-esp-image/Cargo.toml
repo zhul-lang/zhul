@@ -1,0 +1,16 @@
+[package]
+name = "zl-esp-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "ESP 应用镜像与分区表的**格式**实现（头/段表/校验和/SHA-256、分区表条目与 MD5、引导链形状判定）——逐项照 espressif/esptool 与 esp-idf，不含任何「按配置打包」的上层编排"
+
+[dependencies]
+# SHA-256 只有一份（`zl-pkg/src/sha256.rs`，NIST 向量验过）。
+zl-pkg.workspace = true
+# ELF 的通用读取（程序头 / 入口点）：**不是** ESP 格式知识，所以留在 `zl-link`。
+zl-link.workspace = true
+
+[lints]
+workspace = true

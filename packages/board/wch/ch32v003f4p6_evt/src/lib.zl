@@ -1,0 +1,35 @@
+// wch/ch32v003f4p6_evt —— 板级包：把芯片引脚绑成板级名字（docs/07 §5）
+//
+// 事实来源（逐条见 SOURCE）：
+//   • 板上 Y1 = 24 MHz 晶振 → `[clock]`（见 zl.toml）
+//   • 用户 LED 在 **PD0**：厂商 EVT 的 `EVT/EXAM/GPIO/GPIO_Toggle/User/main.c`
+//     就是 `GPIO_Init(GPIOD, GPIO_Pin_0)` + 循环翻转它（评估板原理图里 LED1 串 1K）
+//
+// 只声明**一个** LED：原理图上还有 LED2（网络 PD4），但我没有拿到能确认
+// "LED2 = PD4" 的原文（只有 PDF 文本抽取的零碎网络名），所以**不写**（宁缺不猜）。
+
+import "wch/ch32v003" as chip
+
+pub periph led1: Gpio.Output on chip.pd0   // 板载用户 LED（高电平点亮）
+pub periph usart1: Uart on chip.pd5        // USART1：PD5 = TX、PD6 = RX（厂商 USART 示例的默认映射）
+
+// ── 外设脚（2026-10-19 补；**全部按芯片包的 AFIO 重映射表与 ADC 通道表挑**）────────────
+//
+// 芯片包 `packages/chip/wch/ch32v003` 现在有 I²C1 / SPI1 / ADC1 / PWM / µs 时基的真驱动，
+// 但应用只能通过**板级名字**拿引脚（芯片包的 `chip.pcN` 只有直接 import 芯片包时才可用，
+// 而 CH32V003 的构建**必须**有一个声明 `[clock]` 的包 —— E9132 又不允许同时 import 板级包
+// 与它依赖的芯片包）。所以这里把评估板排针上确实能用的那几个脚绑成板级名字：
+//
+//   · i2c1：SCL=PC2、SDA=PC1 —— 芯片包 AFIO 表的**默认档**（`I2C1_RM=0, I2C1_RM1=0`）；
+//     语言层只写 SCL，SDA 由芯片包按表推导。两脚要外部 4.7kΩ 上拉。
+//   · spi1：SCK=PC5、MOSI=PC6、MISO=PC7（`SPI1_RM` 的两档只动 NSS，本包走软件 NSS）。
+//   · cs1：PC3（普通 GPIO 片选；这颗芯片的 SPI 片选**不**由硬件驱动）。
+//   · adc1：PC4 = ADC_IN2。
+//   · pwm1：PD2 = TIM1_CH1（**不要用 PA1/PA2**：那两脚是 24MHz 晶振的 XI/XO）。
+//
+// `Pwm` 的 1 kHz 是本包的选择（评估板上没有接 PWM 器件；接一个 LED + 限流电阻即可看呼吸）。
+pub periph i2c1: I2c.Master(speed = Standard) on chip.pc2
+pub periph spi1: Spi.Master(mode = 0, hz = 1_000_000) on chip.pc5
+pub periph cs1: Gpio.Output on chip.pc3
+pub periph adc1: Adc on chip.pc4
+pub periph pwm1: Pwm(hz = 1_000) on chip.pd2

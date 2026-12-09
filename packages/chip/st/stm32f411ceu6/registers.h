@@ -1,0 +1,743 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改寄存器请改 SVD 后重新生成） */
+/* 来源：STM32F411（CPU CM4，优先级位宽 4） */
+#ifndef ZL_CHIP_REGISTERS_H
+#define ZL_CHIP_REGISTERS_H
+
+#include <stdint.h>
+
+typedef struct {
+  volatile uint32_t RESERVED_0;
+  volatile uint32_t CCR;
+} zl_adc_common_t;
+
+#define ZL_ADC_Common ((zl_adc_common_t *)0x40012300u)
+typedef struct {
+  volatile uint32_t SR;
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t SMPR1;
+  volatile uint32_t SMPR2;
+  volatile uint32_t JOFR1;
+  volatile uint32_t JOFR2;
+  volatile uint32_t JOFR3;
+  volatile uint32_t JOFR4;
+  volatile uint32_t HTR;
+  volatile uint32_t LTR;
+  volatile uint32_t SQR1;
+  volatile uint32_t SQR2;
+  volatile uint32_t SQR3;
+  volatile uint32_t JSQR;
+  volatile uint32_t JDR1;
+  volatile uint32_t JDR2;
+  volatile uint32_t JDR3;
+  volatile uint32_t JDR4;
+  volatile uint32_t DR;
+} zl_adc1_t;
+
+#define ZL_ADC1 ((zl_adc1_t *)0x40012000u)
+typedef struct {
+  volatile uint32_t DR;
+  volatile uint32_t IDR;
+  volatile uint32_t CR;
+} zl_crc_t;
+
+#define ZL_CRC ((zl_crc_t *)0x40023000u)
+typedef struct {
+  volatile uint32_t IDCODE;
+  volatile uint32_t CR;
+  volatile uint32_t APB1_FZ;
+  volatile uint32_t APB2_FZ;
+} zl_dbgmcu_t;
+
+#define ZL_DBGMCU ((zl_dbgmcu_t *)0xE0042000u)
+typedef struct {
+  volatile uint32_t IMR;
+  volatile uint32_t EMR;
+  volatile uint32_t RTSR;
+  volatile uint32_t FTSR;
+  volatile uint32_t SWIER;
+  volatile uint32_t PR;
+} zl_exti_t;
+
+#define ZL_EXTI ((zl_exti_t *)0x40013C00u)
+typedef struct {
+  volatile uint32_t ACR;
+  volatile uint32_t KEYR;
+  volatile uint32_t OPTKEYR;
+  volatile uint32_t SR;
+  volatile uint32_t CR;
+  volatile uint32_t OPTCR;
+} zl_flash_t;
+
+#define ZL_FLASH ((zl_flash_t *)0x40023C00u)
+typedef struct {
+  volatile uint32_t KR;
+  volatile uint32_t PR;
+  volatile uint32_t RLR;
+  volatile uint32_t SR;
+} zl_iwdg_t;
+
+#define ZL_IWDG ((zl_iwdg_t *)0x40003000u)
+typedef struct {
+  volatile uint32_t DCFG;
+  volatile uint32_t DCTL;
+  volatile uint32_t DSTS;
+  volatile uint32_t RESERVED_C;
+  volatile uint32_t DIEPMSK;
+  volatile uint32_t DOEPMSK;
+  volatile uint32_t DAINT;
+  volatile uint32_t DAINTMSK;
+  volatile uint32_t RESERVED_20[2];
+  volatile uint32_t DVBUSDIS;
+  volatile uint32_t DVBUSPULSE;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t DIEPEMPMSK;
+  volatile uint32_t RESERVED_38[50];
+  volatile uint32_t DIEP0_CTL;
+  volatile uint32_t RESERVED_104;
+  volatile uint32_t DIEP0_INT;
+  volatile uint32_t RESERVED_10C;
+  volatile uint32_t DIEP0_TSIZ;
+  volatile uint32_t RESERVED_114;
+  volatile uint32_t DIEP0_TXFSTS;
+  volatile uint32_t RESERVED_11C;
+  volatile uint32_t DIEP1_CTL;
+  volatile uint32_t RESERVED_124;
+  volatile uint32_t DIEP1_INT;
+  volatile uint32_t RESERVED_12C;
+  volatile uint32_t DIEP1_TSIZ;
+  volatile uint32_t RESERVED_134;
+  volatile uint32_t DIEP1_TXFSTS;
+  volatile uint32_t RESERVED_13C;
+  volatile uint32_t DIEP2_CTL;
+  volatile uint32_t RESERVED_144;
+  volatile uint32_t DIEP2_INT;
+  volatile uint32_t RESERVED_14C;
+  volatile uint32_t DIEP2_TSIZ;
+  volatile uint32_t RESERVED_154;
+  volatile uint32_t DIEP2_TXFSTS;
+  volatile uint32_t RESERVED_15C;
+  volatile uint32_t DIEP3_CTL;
+  volatile uint32_t RESERVED_164;
+  volatile uint32_t DIEP3_INT;
+  volatile uint32_t RESERVED_16C;
+  volatile uint32_t DIEP3_TSIZ;
+  volatile uint32_t RESERVED_174;
+  volatile uint32_t DIEP3_TXFSTS;
+  volatile uint32_t RESERVED_17C[97];
+  volatile uint32_t DOEP0_CTL;
+  volatile uint32_t RESERVED_304;
+  volatile uint32_t DOEP0_INT;
+  volatile uint32_t RESERVED_30C;
+  volatile uint32_t DOEP0_TSIZ;
+  volatile uint32_t RESERVED_314[3];
+  volatile uint32_t DOEP1_CTL;
+  volatile uint32_t RESERVED_324;
+  volatile uint32_t DOEP1_INT;
+  volatile uint32_t RESERVED_32C;
+  volatile uint32_t DOEP1_TSIZ;
+  volatile uint32_t RESERVED_334[3];
+  volatile uint32_t DOEP2_CTL;
+  volatile uint32_t RESERVED_344;
+  volatile uint32_t DOEP2_INT;
+  volatile uint32_t RESERVED_34C;
+  volatile uint32_t DOEP2_TSIZ;
+  volatile uint32_t RESERVED_354[3];
+  volatile uint32_t DOEP3_CTL;
+  volatile uint32_t RESERVED_364;
+  volatile uint32_t DOEP3_INT;
+  volatile uint32_t RESERVED_36C;
+  volatile uint32_t DOEP3_TSIZ;
+} zl_otg_fs_device_t;
+
+#define ZL_OTG_FS_DEVICE ((zl_otg_fs_device_t *)0x50000800u)
+typedef struct {
+  volatile uint32_t GOTGCTL;
+  volatile uint32_t GOTGINT;
+  volatile uint32_t GAHBCFG;
+  volatile uint32_t GUSBCFG;
+  volatile uint32_t GRSTCTL;
+  volatile uint32_t GINTSTS;
+  volatile uint32_t GINTMSK;
+  union {
+    volatile uint32_t GRXSTSR_Device;
+    volatile uint32_t GRXSTSR_Host;
+  };
+  union {
+    volatile uint32_t GRXSTSP_Device;
+    volatile uint32_t GRXSTSP_Host;
+  };
+  volatile uint32_t GRXFSIZ;
+  union {
+    volatile uint32_t DIEPTXF0;
+    volatile uint32_t HNPTXFSIZ;
+  };
+  volatile uint32_t GNPTXSTS;
+  volatile uint32_t RESERVED_30[2];
+  volatile uint32_t GCCFG;
+  volatile uint32_t CID;
+  volatile uint32_t RESERVED_40[48];
+  volatile uint32_t HPTXFSIZ;
+  volatile uint32_t DIEPTXF1;
+  volatile uint32_t DIEPTXF2;
+  volatile uint32_t DIEPTXF3;
+} zl_otg_fs_global_t;
+
+#define ZL_OTG_FS_GLOBAL ((zl_otg_fs_global_t *)0x50000000u)
+typedef struct {
+  volatile uint32_t HCFG;
+  volatile uint32_t HFIR;
+  volatile uint32_t HFNUM;
+  volatile uint32_t RESERVED_C;
+  volatile uint32_t HPTXSTS;
+  volatile uint32_t HAINT;
+  volatile uint32_t HAINTMSK;
+  volatile uint32_t RESERVED_1C[9];
+  volatile uint32_t HPRT;
+  volatile uint32_t RESERVED_44[47];
+  volatile uint32_t HC0_CHAR;
+  volatile uint32_t RESERVED_104;
+  volatile uint32_t HC0_INT;
+  volatile uint32_t HC0_INTMSK;
+  volatile uint32_t HC0_TSIZ;
+  volatile uint32_t RESERVED_114[3];
+  volatile uint32_t HC1_CHAR;
+  volatile uint32_t RESERVED_124;
+  volatile uint32_t HC1_INT;
+  volatile uint32_t HC1_INTMSK;
+  volatile uint32_t HC1_TSIZ;
+  volatile uint32_t RESERVED_134[3];
+  volatile uint32_t HC2_CHAR;
+  volatile uint32_t RESERVED_144;
+  volatile uint32_t HC2_INT;
+  volatile uint32_t HC2_INTMSK;
+  volatile uint32_t HC2_TSIZ;
+  volatile uint32_t RESERVED_154[3];
+  volatile uint32_t HC3_CHAR;
+  volatile uint32_t RESERVED_164;
+  volatile uint32_t HC3_INT;
+  volatile uint32_t HC3_INTMSK;
+  volatile uint32_t HC3_TSIZ;
+  volatile uint32_t RESERVED_174[3];
+  volatile uint32_t HC4_CHAR;
+  volatile uint32_t RESERVED_184;
+  volatile uint32_t HC4_INT;
+  volatile uint32_t HC4_INTMSK;
+  volatile uint32_t HC4_TSIZ;
+  volatile uint32_t RESERVED_194[3];
+  volatile uint32_t HC5_CHAR;
+  volatile uint32_t RESERVED_1A4;
+  volatile uint32_t HC5_INT;
+  volatile uint32_t HC5_INTMSK;
+  volatile uint32_t HC5_TSIZ;
+  volatile uint32_t RESERVED_1B4[3];
+  volatile uint32_t HC6_CHAR;
+  volatile uint32_t RESERVED_1C4;
+  volatile uint32_t HC6_INT;
+  volatile uint32_t HC6_INTMSK;
+  volatile uint32_t HC6_TSIZ;
+  volatile uint32_t RESERVED_1D4[3];
+  volatile uint32_t HC7_CHAR;
+  volatile uint32_t RESERVED_1E4;
+  volatile uint32_t HC7_INT;
+  volatile uint32_t HC7_INTMSK;
+  volatile uint32_t HC7_TSIZ;
+} zl_otg_fs_host_t;
+
+#define ZL_OTG_FS_HOST ((zl_otg_fs_host_t *)0x50000400u)
+typedef struct {
+  volatile uint32_t PCGCCTL;
+} zl_otg_fs_pwrclk_t;
+
+#define ZL_OTG_FS_PWRCLK ((zl_otg_fs_pwrclk_t *)0x50000E00u)
+typedef struct {
+  volatile uint32_t CR;
+  volatile uint32_t CSR;
+} zl_pwr_t;
+
+#define ZL_PWR ((zl_pwr_t *)0x40007000u)
+typedef struct {
+  volatile uint32_t CR;
+  volatile uint32_t PLLCFGR;
+  volatile uint32_t CFGR;
+  volatile uint32_t CIR;
+  volatile uint32_t AHB1RSTR;
+  volatile uint32_t AHB2RSTR;
+  volatile uint32_t RESERVED_18[2];
+  volatile uint32_t APB1RSTR;
+  volatile uint32_t APB2RSTR;
+  volatile uint32_t RESERVED_28[2];
+  volatile uint32_t AHB1ENR;
+  volatile uint32_t AHB2ENR;
+  volatile uint32_t RESERVED_38[2];
+  volatile uint32_t APB1ENR;
+  volatile uint32_t APB2ENR;
+  volatile uint32_t RESERVED_48[2];
+  volatile uint32_t AHB1LPENR;
+  volatile uint32_t AHB2LPENR;
+  volatile uint32_t RESERVED_58[2];
+  volatile uint32_t APB1LPENR;
+  volatile uint32_t APB2LPENR;
+  volatile uint32_t RESERVED_68[2];
+  volatile uint32_t BDCR;
+  volatile uint32_t CSR;
+  volatile uint32_t RESERVED_78[2];
+  volatile uint32_t SSCGR;
+  volatile uint32_t PLLI2SCFGR;
+  volatile uint32_t RESERVED_88;
+  volatile uint32_t DCKCFGR;
+} zl_rcc_t;
+
+#define ZL_RCC ((zl_rcc_t *)0x40023800u)
+typedef struct {
+  volatile uint32_t TR;
+  volatile uint32_t DR;
+  volatile uint32_t CR;
+  volatile uint32_t ISR;
+  volatile uint32_t PRER;
+  volatile uint32_t WUTR;
+  volatile uint32_t CALIBR;
+  volatile uint32_t ALRMAR;
+  volatile uint32_t ALRMBR;
+  volatile uint32_t WPR;
+  volatile uint32_t SSR;
+  volatile uint32_t SHIFTR;
+  volatile uint32_t TSTR;
+  volatile uint32_t TSDR;
+  volatile uint32_t TSSSR;
+  volatile uint32_t CALR;
+  volatile uint32_t TAFCR;
+  volatile uint32_t ALRMASSR;
+  volatile uint32_t ALRMBSSR;
+  volatile uint32_t RESERVED_4C;
+  volatile uint32_t BKP0R;
+  volatile uint32_t BKP1R;
+  volatile uint32_t BKP2R;
+  volatile uint32_t BKP3R;
+  volatile uint32_t BKP4R;
+  volatile uint32_t BKP5R;
+  volatile uint32_t BKP6R;
+  volatile uint32_t BKP7R;
+  volatile uint32_t BKP8R;
+  volatile uint32_t BKP9R;
+  volatile uint32_t BKP10R;
+  volatile uint32_t BKP11R;
+  volatile uint32_t BKP12R;
+  volatile uint32_t BKP13R;
+  volatile uint32_t BKP14R;
+  volatile uint32_t BKP15R;
+  volatile uint32_t BKP16R;
+  volatile uint32_t BKP17R;
+  volatile uint32_t BKP18R;
+  volatile uint32_t BKP19R;
+} zl_rtc_t;
+
+#define ZL_RTC ((zl_rtc_t *)0x40002800u)
+typedef struct {
+  volatile uint32_t POWER;
+  volatile uint32_t CLKCR;
+  volatile uint32_t ARG;
+  volatile uint32_t CMD;
+  volatile uint32_t RESPCMD;
+  volatile uint32_t RESP1;
+  volatile uint32_t RESP2;
+  volatile uint32_t RESP3;
+  volatile uint32_t RESP4;
+  volatile uint32_t DTIMER;
+  volatile uint32_t DLEN;
+  volatile uint32_t DCTRL;
+  volatile uint32_t DCOUNT;
+  volatile uint32_t STA;
+  volatile uint32_t ICR;
+  volatile uint32_t MASK;
+  volatile uint32_t RESERVED_40[2];
+  volatile uint32_t FIFOCNT;
+  volatile uint32_t RESERVED_4C[13];
+  volatile uint32_t FIFO;
+} zl_sdio_t;
+
+#define ZL_SDIO ((zl_sdio_t *)0x40012C00u)
+typedef struct {
+  volatile uint32_t MEMRMP;
+  volatile uint32_t PMC;
+  volatile uint32_t EXTICR1;
+  volatile uint32_t EXTICR2;
+  volatile uint32_t EXTICR3;
+  volatile uint32_t EXTICR4;
+  volatile uint32_t RESERVED_18[2];
+  volatile uint32_t CMPCR;
+} zl_syscfg_t;
+
+#define ZL_SYSCFG ((zl_syscfg_t *)0x40013800u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t SMCR;
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  union {
+    volatile uint32_t CCMR2_Output;
+    volatile uint32_t CCMR2_Input;
+  };
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RCR;
+  volatile uint32_t CCR1;
+  volatile uint32_t CCR2;
+  volatile uint32_t CCR3;
+  volatile uint32_t CCR4;
+  volatile uint32_t BDTR;
+  volatile uint32_t DCR;
+  volatile uint32_t DMAR;
+} zl_tim1_t;
+
+#define ZL_TIM1 ((zl_tim1_t *)0x40010000u)
+#define ZL_TIM8 ((zl_tim1_t *)0x40010400u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t RESERVED_4[2];
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  volatile uint32_t RESERVED_1C;
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t CCR1;
+} zl_tim10_t;
+
+#define ZL_TIM10 ((zl_tim10_t *)0x40014400u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t RESERVED_4[2];
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  volatile uint32_t RESERVED_1C;
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t CCR1;
+  volatile uint32_t RESERVED_38[6];
+  volatile uint32_t OR;
+} zl_tim11_t;
+
+#define ZL_TIM11 ((zl_tim11_t *)0x40014800u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t SMCR;
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  union {
+    volatile uint32_t CCMR2_Output;
+    volatile uint32_t CCMR2_Input;
+  };
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t CCR1;
+  volatile uint32_t CCR2;
+  volatile uint32_t CCR3;
+  volatile uint32_t CCR4;
+  volatile uint32_t RESERVED_44;
+  volatile uint32_t DCR;
+  volatile uint32_t DMAR;
+  volatile uint32_t OR;
+} zl_tim2_t;
+
+#define ZL_TIM2 ((zl_tim2_t *)0x40000000u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t SMCR;
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  union {
+    volatile uint32_t CCMR2_Output;
+    volatile uint32_t CCMR2_Input;
+  };
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t CCR1;
+  volatile uint32_t CCR2;
+  volatile uint32_t CCR3;
+  volatile uint32_t CCR4;
+  volatile uint32_t RESERVED_44;
+  volatile uint32_t DCR;
+  volatile uint32_t DMAR;
+} zl_tim3_t;
+
+#define ZL_TIM3 ((zl_tim3_t *)0x40000400u)
+#define ZL_TIM4 ((zl_tim3_t *)0x40000800u)
+#define ZL_TIM5 ((zl_tim2_t *)0x40000C00u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t RESERVED_4;
+  volatile uint32_t SMCR;
+  volatile uint32_t DIER;
+  volatile uint32_t SR;
+  volatile uint32_t EGR;
+  union {
+    volatile uint32_t CCMR1_Output;
+    volatile uint32_t CCMR1_Input;
+  };
+  volatile uint32_t RESERVED_1C;
+  volatile uint32_t CCER;
+  volatile uint32_t CNT;
+  volatile uint32_t PSC;
+  volatile uint32_t ARR;
+  volatile uint32_t RESERVED_30;
+  volatile uint32_t CCR1;
+  volatile uint32_t CCR2;
+} zl_tim9_t;
+
+#define ZL_TIM9 ((zl_tim9_t *)0x40014000u)
+typedef struct {
+  volatile uint32_t SR;
+  volatile uint32_t DR;
+  volatile uint32_t BRR;
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t CR3;
+  volatile uint32_t GTPR;
+} zl_usart1_t;
+
+#define ZL_USART1 ((zl_usart1_t *)0x40011000u)
+#define ZL_USART2 ((zl_usart1_t *)0x40004400u)
+#define ZL_USART6 ((zl_usart1_t *)0x40011400u)
+typedef struct {
+  volatile uint32_t CR;
+  volatile uint32_t CFR;
+  volatile uint32_t SR;
+} zl_wwdg_t;
+
+#define ZL_WWDG ((zl_wwdg_t *)0x40002C00u)
+typedef struct {
+  volatile uint32_t LISR;
+  volatile uint32_t HISR;
+  volatile uint32_t LIFCR;
+  volatile uint32_t HIFCR;
+  volatile uint32_t ST0_CR;
+  volatile uint32_t ST0_NDTR;
+  volatile uint32_t ST0_PAR;
+  volatile uint32_t ST0_M0AR;
+  volatile uint32_t ST0_M1AR;
+  volatile uint32_t ST0_FCR;
+  volatile uint32_t ST1_CR;
+  volatile uint32_t ST1_NDTR;
+  volatile uint32_t ST1_PAR;
+  volatile uint32_t ST1_M0AR;
+  volatile uint32_t ST1_M1AR;
+  volatile uint32_t ST1_FCR;
+  volatile uint32_t ST2_CR;
+  volatile uint32_t ST2_NDTR;
+  volatile uint32_t ST2_PAR;
+  volatile uint32_t ST2_M0AR;
+  volatile uint32_t ST2_M1AR;
+  volatile uint32_t ST2_FCR;
+  volatile uint32_t ST3_CR;
+  volatile uint32_t ST3_NDTR;
+  volatile uint32_t ST3_PAR;
+  volatile uint32_t ST3_M0AR;
+  volatile uint32_t ST3_M1AR;
+  volatile uint32_t ST3_FCR;
+  volatile uint32_t ST4_CR;
+  volatile uint32_t ST4_NDTR;
+  volatile uint32_t ST4_PAR;
+  volatile uint32_t ST4_M0AR;
+  volatile uint32_t ST4_M1AR;
+  volatile uint32_t ST4_FCR;
+  volatile uint32_t ST5_CR;
+  volatile uint32_t ST5_NDTR;
+  volatile uint32_t ST5_PAR;
+  volatile uint32_t ST5_M0AR;
+  volatile uint32_t ST5_M1AR;
+  volatile uint32_t ST5_FCR;
+  volatile uint32_t ST6_CR;
+  volatile uint32_t ST6_NDTR;
+  volatile uint32_t ST6_PAR;
+  volatile uint32_t ST6_M0AR;
+  volatile uint32_t ST6_M1AR;
+  volatile uint32_t ST6_FCR;
+  volatile uint32_t ST7_CR;
+  volatile uint32_t ST7_NDTR;
+  volatile uint32_t ST7_PAR;
+  volatile uint32_t ST7_M0AR;
+  volatile uint32_t ST7_M1AR;
+  volatile uint32_t ST7_FCR;
+} zl_dma1_t;
+
+#define ZL_DMA1 ((zl_dma1_t *)0x40026000u)
+#define ZL_DMA2 ((zl_dma1_t *)0x40026400u)
+typedef struct {
+  volatile uint32_t MODER;
+  volatile uint32_t OTYPER;
+  volatile uint32_t OSPEEDR;
+  volatile uint32_t PUPDR;
+  volatile uint32_t IDR;
+  volatile uint32_t ODR;
+  volatile uint32_t BSRR;
+  volatile uint32_t LCKR;
+  volatile uint32_t AFRL;
+  volatile uint32_t AFRH;
+} zl_gpioh_t;
+
+#define ZL_GPIOH ((zl_gpioh_t *)0x40021C00u)
+#define ZL_GPIOE ((zl_gpioh_t *)0x40021000u)
+#define ZL_GPIOD ((zl_gpioh_t *)0x40020C00u)
+#define ZL_GPIOC ((zl_gpioh_t *)0x40020800u)
+#define ZL_GPIOB ((zl_gpioh_t *)0x40020400u)
+#define ZL_GPIOA ((zl_gpioh_t *)0x40020000u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t OAR1;
+  volatile uint32_t OAR2;
+  volatile uint32_t DR;
+  volatile uint32_t SR1;
+  volatile uint32_t SR2;
+  volatile uint32_t CCR;
+  volatile uint32_t TRISE;
+  volatile uint32_t FLTR;
+} zl_i2c1_t;
+
+#define ZL_I2C1 ((zl_i2c1_t *)0x40005400u)
+#define ZL_I2C3 ((zl_i2c1_t *)0x40005C00u)
+#define ZL_I2C2 ((zl_i2c1_t *)0x40005800u)
+typedef struct {
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t SR;
+  volatile uint32_t DR;
+  volatile uint32_t CRCPR;
+  volatile uint32_t RXCRCR;
+  volatile uint32_t TXCRCR;
+  volatile uint32_t I2SCFGR;
+  volatile uint32_t I2SPR;
+} zl_spi1_t;
+
+/* SPI1：以下寄存器不是 32 位，**未进结构体**（只出 32 位成员；要用请按字节/半字访问）：
+   DR8@0xC(8 位)
+ */
+#define ZL_SPI1 ((zl_spi1_t *)0x40013000u)
+#define ZL_I2S2ext ((zl_spi1_t *)0x40003400u)
+#define ZL_I2S3ext ((zl_spi1_t *)0x40004000u)
+#define ZL_SPI2 ((zl_spi1_t *)0x40003800u)
+#define ZL_SPI3 ((zl_spi1_t *)0x40003C00u)
+#define ZL_SPI4 ((zl_spi1_t *)0x40013400u)
+#define ZL_SPI5 ((zl_spi1_t *)0x40015000u)
+
+#define ZL_RCC_AHB1EN_GPIOA (1u << 0)
+#define ZL_RCC_AHB1EN_DMA2 (1u << 22)
+#define ZL_RCC_AHB1EN_DMA1 (1u << 21)
+#define ZL_RCC_AHB1EN_CRC (1u << 12)
+#define ZL_RCC_AHB1EN_GPIOH (1u << 7)
+#define ZL_RCC_AHB1EN_GPIOE (1u << 4)
+#define ZL_RCC_AHB1EN_GPIOD (1u << 3)
+#define ZL_RCC_AHB1EN_GPIOC (1u << 2)
+#define ZL_RCC_AHB1EN_GPIOB (1u << 1)
+#define ZL_RCC_AHB2EN_OTGFS (1u << 7)
+#define ZL_RCC_APB1EN_TIM2 (1u << 0)
+#define ZL_RCC_APB1EN_PWR (1u << 28)
+#define ZL_RCC_APB1EN_I2C3 (1u << 23)
+#define ZL_RCC_APB1EN_I2C2 (1u << 22)
+#define ZL_RCC_APB1EN_I2C1 (1u << 21)
+#define ZL_RCC_APB1EN_USART2 (1u << 17)
+#define ZL_RCC_APB1EN_SPI3 (1u << 15)
+#define ZL_RCC_APB1EN_SPI2 (1u << 14)
+#define ZL_RCC_APB1EN_WWDG (1u << 11)
+#define ZL_RCC_APB1EN_TIM5 (1u << 3)
+#define ZL_RCC_APB1EN_TIM4 (1u << 2)
+#define ZL_RCC_APB1EN_TIM3 (1u << 1)
+#define ZL_RCC_APB2EN_TIM1 (1u << 0)
+#define ZL_RCC_APB2EN_USART1 (1u << 4)
+#define ZL_RCC_APB2EN_USART6 (1u << 5)
+#define ZL_RCC_APB2EN_ADC1 (1u << 8)
+#define ZL_RCC_APB2EN_SDIO (1u << 11)
+#define ZL_RCC_APB2EN_SPI1 (1u << 12)
+#define ZL_RCC_APB2EN_SPI4 (1u << 13)
+#define ZL_RCC_APB2EN_SYSCFG (1u << 14)
+#define ZL_RCC_APB2EN_TIM9 (1u << 16)
+#define ZL_RCC_APB2EN_TIM10 (1u << 17)
+#define ZL_RCC_APB2EN_TIM11 (1u << 18)
+#define ZL_RCC_APB2EN_SPI5 (1u << 20)
+#define ZL_RCC_AHB1LPEN_GPIOALP (1u << 0)
+#define ZL_RCC_AHB1LPEN_DMA2LP (1u << 22)
+#define ZL_RCC_AHB1LPEN_DMA1LP (1u << 21)
+#define ZL_RCC_AHB1LPEN_SRAM1LP (1u << 16)
+#define ZL_RCC_AHB1LPEN_FLITFLP (1u << 15)
+#define ZL_RCC_AHB1LPEN_CRCLP (1u << 12)
+#define ZL_RCC_AHB1LPEN_GPIOHLP (1u << 7)
+#define ZL_RCC_AHB1LPEN_GPIOELP (1u << 4)
+#define ZL_RCC_AHB1LPEN_GPIODLP (1u << 3)
+#define ZL_RCC_AHB1LPEN_GPIOCLP (1u << 2)
+#define ZL_RCC_AHB1LPEN_GPIOBLP (1u << 1)
+#define ZL_RCC_AHB2LPEN_OTGFSLP (1u << 7)
+#define ZL_RCC_APB1LPEN_TIM2LP (1u << 0)
+#define ZL_RCC_APB1LPEN_PWRLP (1u << 28)
+#define ZL_RCC_APB1LPEN_I2C3LP (1u << 23)
+#define ZL_RCC_APB1LPEN_I2C2LP (1u << 22)
+#define ZL_RCC_APB1LPEN_I2C1LP (1u << 21)
+#define ZL_RCC_APB1LPEN_USART2LP (1u << 17)
+#define ZL_RCC_APB1LPEN_SPI3LP (1u << 15)
+#define ZL_RCC_APB1LPEN_SPI2LP (1u << 14)
+#define ZL_RCC_APB1LPEN_WWDGLP (1u << 11)
+#define ZL_RCC_APB1LPEN_TIM5LP (1u << 3)
+#define ZL_RCC_APB1LPEN_TIM4LP (1u << 2)
+#define ZL_RCC_APB1LPEN_TIM3LP (1u << 1)
+#define ZL_RCC_APB2LPEN_TIM1LP (1u << 0)
+#define ZL_RCC_APB2LPEN_USART1LP (1u << 4)
+#define ZL_RCC_APB2LPEN_USART6LP (1u << 5)
+#define ZL_RCC_APB2LPEN_ADC1LP (1u << 8)
+#define ZL_RCC_APB2LPEN_SDIOLP (1u << 11)
+#define ZL_RCC_APB2LPEN_SPI1LP (1u << 12)
+#define ZL_RCC_APB2LPEN_SPI4LP (1u << 13)
+#define ZL_RCC_APB2LPEN_SYSCFGLP (1u << 14)
+#define ZL_RCC_APB2LPEN_TIM9LP (1u << 16)
+#define ZL_RCC_APB2LPEN_TIM10LP (1u << 17)
+#define ZL_RCC_APB2LPEN_TIM11LP (1u << 18)
+#define ZL_RCC_APB2LPEN_SPI5LP (1u << 20)
+
+#define ZL_PORT_A 0u /* 与编译器的字母序编号一致 */
+#define ZL_PORT_B 1u /* 与编译器的字母序编号一致 */
+#define ZL_PORT_C 2u /* 与编译器的字母序编号一致 */
+#define ZL_PORT_D 3u /* 与编译器的字母序编号一致 */
+#define ZL_PORT_E 4u /* 与编译器的字母序编号一致 */
+#define ZL_PORT_H 7u /* 与编译器的字母序编号一致 */
+
+#endif /* ZL_CHIP_REGISTERS_H */

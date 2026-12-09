@@ -1,0 +1,606 @@
+// maxim/ds18b20 —— DS18B20（1-Wire 数字温度计）驱动：**协议 + 位时序**
+//
+// 本轮补上了位时序（语言层这一版有了 `busy_wait_us`，宿主档是**记录型假微秒时钟**）：
+//   · `reset()`   —— 复位脉冲 tRSTL ≥ 480µs + **测量存在脉冲**（tPDHIGH 15–60 / tPDLOW 60–240），
+//                    返回 `Presence`（`seen` + 实测的两个宽度），窗口判据用本包已有的
+//                    `presence_high_ok` / `presence_low_ok`；
+//   · `write_bit` —— 写 1：低 2µs（tLOW1 1–15）；写 0：低 60µs（tLOW0 60–120）；时隙 60–70µs；
+//   · `read_bit`  —— 拉低 2µs → 释放 → **12µs 处采样**（tRDV ≤ 15µs）→ 补足 60µs 时隙；
+//   · `write_byte` / `read_byte` —— **LSB first**（1-Wire 先发最低位）。
+//   宿主档的断言是**逐微秒的等待序列**（`fake_wait_us(i)`）+ 假 1-Wire 从机模型
+//   （`line.onewire([...])` / `line.onewire_presence(high, low)`）：存在脉冲宽度、
+//   写 1/写 0 的低电平宽度、读时隙的采样点都是可断言的事实，不靠"看起来对"。
+//
+// ⚠️ **真板未验证**（本机没有 DS18B20，也没有逻辑分析仪）：真机上跑的是芯片包的
+//   `zl_delay_us`（STM32F1 = DWT 周期计数器），它的精度、上拉电阻下的边沿、
+//   从机器件的实际 tPDHIGH/tPDLOW 分布都没有硅上数据 —— README「未验证」逐条列着。
+//   `us_now()`/`us_since()` 仍未实现（本包不依赖它们：位时序只需要"等"）。
+//
+// 器件事实（出处：同目录 vendor/DS18B20.pdf = Maxim 19-7487; Rev 6; 7/19）：
+//   · 单总线（1-Wire）：一条数据线 + 强上拉，器件寄生供电时总线要强上拉（p.1「Features」/
+//     §「Parasite Power」）—— 语言层用 `Gpio.OpenDrain` 表达开漏 + 外部上拉
+//   · ROM 命令（§「ROM Commands」，p.10-12）：Search ROM [F0h]、Read ROM [33h]、
+//     Match ROM [55h]、Skip ROM [CCh]、Alarm Search [ECh]
+//   · 功能命令（§「DS18B20 Function Commands」Table 3，p.13-14）：
+//     Convert T [44h]、Write Scratchpad [4Eh]、Read Scratchpad [BEh]、
+//     Copy Scratchpad [48h]、Recall E2 [B8h]、Read Power Supply [B4h]
+//   · 暂存器布局（§「Memory」，p.5-6）：byte0 = 温度 LSB、byte1 = MSB、byte2 = TH、
+//     byte3 = TL、byte4 = 配置寄存器、byte5..7 = 保留、**byte8 = CRC**
+//   · 温度格式（Figure 4，p.6）：16 位二进制补码、**分辨率 1/16 °C**（低 4 位是小数）
+//   · Table 1「Temperature/Data Relationship」（p.6）：+125 = 07D0h、+85 = 0550h（上电默认）、
+//     +25.0625 = 0191h、+10.125 = 00A2h、+0.5 = 0008h、0 = 0000h、-0.5 = FFF8h、
+//     -10.125 = FF5Eh、-25.0625 = FE6Fh、-55 = FC90h
+//   · CRC：多项式 **X^8 + X^5 + X^4 + 1**，从**最低位**开始移入，寄存器初值 0；
+//     校验通过时把 CRC 再移进去，寄存器应为 0（§「CRC Generation」，p.9）
+//   · 位时序（AC Electrical Characteristics，p.4）：
+//       tRSTL 复位低 ≥ 480 µs / tRSTH 复位高 ≥ 480 µs /
+//       tPDHIGH 存在脉冲高 15–60 µs / tPDLOW 存在脉冲低 60–240 µs /
+//       tSLOT 时隙 60–120 µs / tREC 恢复 ≥ 1 µs /
+//       tLOW0 写 0 低 60–120 µs / tLOW1 写 1 低 1–15 µs / tRDV 读数据有效 ≤ 15 µs
+//   · 转换时间（Table 2，p.9）：9 位 93.75 ms、10 位 187.5 ms、11 位 375 ms、12 位 750 ms
+//   · 上电默认 +85 °C（Table 1 注释）；配置寄存器 bit6:5 = R1:R0（Table 2）
+
+// ── ROM 命令（§「ROM Commands」）──────────────────────────────────────────
+/// 读 ROM [33h]：总线上只有一个器件时读 8 字节 ROM（族码 + 48 位序列号 + CRC）
+pub const CMD_READ_ROM: u8 = 0x33
+/// 跳过 ROM [CCh]：只有一个器件时最省事（后面直接跟功能命令）
+pub const CMD_SKIP_ROM: u8 = 0xCC
+/// 匹配 ROM [55h]：多器件时先发 8 字节 ROM 再发功能命令
+pub const CMD_MATCH_ROM: u8 = 0x55
+/// 搜索 ROM [F0h]
+pub const CMD_SEARCH_ROM: u8 = 0xF0
+/// 报警搜索 [ECh]
+pub const CMD_ALARM_SEARCH: u8 = 0xEC
+
+// ── 功能命令（Table 3）────────────────────────────────────────────────────
+/// 启动温度转换 [44h]
+pub const CMD_CONVERT_T: u8 = 0x44
+/// 写暂存器 [4Eh]（TH、TL、配置 共 3 字节）
+pub const CMD_WRITE_SCRATCHPAD: u8 = 0x4E
+/// 读暂存器 [BEh]（最多 9 字节）
+pub const CMD_READ_SCRATCHPAD: u8 = 0xBE
+/// 复制暂存器到 EEPROM [48h]
+pub const CMD_COPY_SCRATCHPAD: u8 = 0x48
+/// 从 EEPROM 召回 [B8h]
+pub const CMD_RECALL_E2: u8 = 0xB8
+/// 读供电方式 [B4h]（0 = 寄生供电，1 = 外部供电）
+pub const CMD_READ_POWER_SUPPLY: u8 = 0xB4
+
+/// DS18B20 的族码（ROM 的第 0 字节）
+pub const FAMILY_CODE: u8 = 0x28
+/// ROM 的字节数：族码 1 + 序列号 6 + CRC 1
+pub const ROM_BYTES: u8 = 8
+/// 暂存器的字节数（含 CRC）
+pub const SCRATCH_BYTES: u8 = 9
+/// 暂存器里各字节的下标（§「Memory」）
+pub const SCRATCH_TEMP_LSB: u8 = 0
+pub const SCRATCH_TEMP_MSB: u8 = 1
+pub const SCRATCH_TH: u8 = 2
+pub const SCRATCH_TL: u8 = 3
+pub const SCRATCH_CONFIG: u8 = 4
+pub const SCRATCH_CRC: u8 = 8
+/// 上电默认温度：+85 °C（Table 1 注释）
+pub const POWER_ON_RAW: i16 = 1360
+
+/// 配置寄存器 R1:R0 → 分辨率（Table 2）
+pub const RES_9BIT: u8 = 0x1F
+pub const RES_10BIT: u8 = 0x3F
+pub const RES_11BIT: u8 = 0x5F
+pub const RES_12BIT: u8 = 0x7F
+
+// ── 位时序常量（AC Electrical Characteristics，单位 µs；见文件头出处）──────
+/// tRSTL：复位脉冲拉低 ≥ 480 µs
+pub const T_RSTL_US: u16 = 480
+/// tRSTH：复位后释放 ≥ 480 µs
+pub const T_RSTH_US: u16 = 480
+/// tPDHIGH：存在脉冲高电平 15–60 µs
+pub const T_PDHIGH_MIN_US: u16 = 15
+pub const T_PDHIGH_MAX_US: u16 = 60
+/// tPDLOW：存在脉冲低电平 60–240 µs
+pub const T_PDLOW_MIN_US: u16 = 60
+pub const T_PDLOW_MAX_US: u16 = 240
+/// tSLOT：写/读时隙长度 60–120 µs
+pub const T_SLOT_MIN_US: u16 = 60
+pub const T_SLOT_MAX_US: u16 = 120
+/// tREC：时隙之间的恢复 ≥ 1 µs
+pub const T_REC_US: u16 = 1
+/// tLOW0：写 0 拉低 60–120 µs
+pub const T_LOW0_MIN_US: u16 = 60
+pub const T_LOW0_MAX_US: u16 = 120
+/// tLOW1：写 1 拉低 1–15 µs
+pub const T_LOW1_MIN_US: u16 = 1
+pub const T_LOW1_MAX_US: u16 = 15
+/// tRDV：主机在时隙开始后 ≤ 15 µs 采样
+pub const T_RDV_US: u16 = 15
+
+/// 一枚字节（写 ROM/命令用）
+pub type One = u8[1]
+/// ROM 8 字节
+pub type Rom = u8[8]
+/// 暂存器 9 字节
+pub type Scratch = u8[9]
+
+/// Dallas/Maxim 的 CRC8（多项式 X^8+X^5+X^4+1，LSB first，初值 0）—— §「CRC Generation」。
+///
+/// 实现是手册图 11 那个移位寄存器的逐位展开：每字节先异或进寄存器，再逐位移出；
+/// 位为 1 时异或 0x8C（= 0x31 的位反转，正是 X^8+X^5+X^4+1 的反馈项）。
+pub fn crc8_step(crc: u8, b: u8) -> u8 {
+  let c: u8 = crc xor b
+  let i: u8 = 0
+  while i < 8u8 {
+    if (c and 0x01u8) != 0u8 {
+      c = (c >> 1) xor 0x8Cu8
+    } else {
+      c = c >> 1
+    }
+    i = i + 1u8
+  }
+  c
+}
+
+/// 8 字节缓冲的 CRC8（逐字节走 [`crc8_step`]）。
+pub fn crc8(in data: Rom) -> u8 {
+  let crc: u8 = 0
+  let i: u8 = 0
+  while i < 8u8 {
+    crc = crc8_step(crc, data[i])
+    i = i + 1u8
+  }
+  crc
+}
+
+/// 暂存器 9 字节里「前 8 字节的 CRC」是否等于 byte8（§「CRC Generation」：
+/// 校验通过时把 CRC 也移进移位寄存器，结果应为 0）。
+pub fn scratch_crc_ok(in sp: Scratch) -> bool {
+  let buf: Rom = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let i: u8 = 0
+  while i < 8u8 {
+    buf[i] = sp[i]
+    i = i + 1u8
+  }
+  crc8(buf) == sp[SCRATCH_CRC]
+}
+
+/// 暂存器的原始温度（16 位二进制补码，**单位 1/16 °C**）—— Figure 4。
+pub fn raw_temp(in sp: Scratch) -> i16 {
+  let u: u16 = ((sp[SCRATCH_TEMP_MSB] as u16) << 8) or (sp[SCRATCH_TEMP_LSB] as u16)
+  if u >= 0x8000u16 { ((u as i32) - 65536) as i16 } else { u as i16 }
+}
+
+/// 原始温度 → **毫摄氏度**（`0x0191` = 25062.5 ⇒ 25062；`0xFFF8` = -500）。
+///
+/// 1/16 °C ⇒ 1/1000 °C 要乘 62.5；本函数用整数：`raw * 1000 / 16`（截断到毫度）。
+pub fn temp_milli_c(raw: i16) -> i32 {
+  ((raw as i32) * 1000) / 16
+}
+
+/// 配置寄存器 → 分辨率位数（Table 2：R1:R0 = 00/01/10/11 ⇒ 9/10/11/12 位）
+pub fn resolution_bits(config: u8) -> u8 {
+  let r: u8 = (config >> 5) and 0x03u8
+  9u8 + r
+}
+
+/// 分辨率 → 最大转换时间的毫秒数（Table 2：93.75 / 187.5 / 375 / 750）
+pub fn conv_time_ms_x100(config: u8) -> u32 {
+  let bits: u8 = resolution_bits(config)
+  if bits == 9u8 {
+    9375u32
+  } else if bits == 10u8 {
+    18750u32
+  } else if bits == 11u8 {
+    37500u32
+  } else {
+    75000u32
+  }
+}
+
+/// 存在脉冲的低电平宽度是否落在手册窗口内（60–240 µs，tPDLOW）。
+///
+/// 这个函数是**位时序唯一能断言的部分**：真机量到的宽度交给它判，
+/// 而不是让驱动自己"觉得"存在脉冲来了。
+pub fn presence_low_ok(us: u16) -> bool {
+  us >= T_PDLOW_MIN_US and us <= T_PDLOW_MAX_US
+}
+
+/// 存在脉冲的高电平宽度是否落在手册窗口内（15–60 µs，tPDHIGH）。
+pub fn presence_high_ok(us: u16) -> bool {
+  us >= T_PDHIGH_MIN_US and us <= T_PDHIGH_MAX_US
+}
+
+/// 复位低电平是否够长（≥ 480 µs，tRSTL）。
+pub fn reset_low_ok(us: u16) -> bool {
+  us >= T_RSTL_US
+}
+
+/// 写 0 位的低电平宽度是否合法（60–120 µs，tLOW0）。
+pub fn write0_ok(us: u16) -> bool {
+  us >= T_LOW0_MIN_US and us <= T_LOW0_MAX_US
+}
+
+/// 写 1 位的低电平宽度是否合法（1–15 µs，tLOW1）。
+pub fn write1_ok(us: u16) -> bool {
+  us >= T_LOW1_MIN_US and us <= T_LOW1_MAX_US
+}
+
+/// 读时隙的采样时刻是否在窗口内（≤ 15 µs，tRDV）。
+pub fn sample_ok(us: u16) -> bool {
+  us <= T_RDV_US
+}
+
+// ── 位时序（1-Wire：一条线 + 外部上拉，开漏形态由应用侧给；出处：AC 表 p.4）──────
+//
+// 时间基是 `busy_wait_us`：真机档落到芯片包的 `zl_delay_us`（STM32F1 = DWT 周期计数器），
+// 宿主档落到**记录型假微秒时钟**（只记账，不真睡）—— 所以下面每个函数在 `zl test` 里
+// 都能逐微秒断言（`fake_wait_us(i)`），而这正是 1-Wire 唯一能被单元测试抓住的部分。
+
+/// 一次复位的**观测结果**：总线上有没有器件 + 实测的存在脉冲形状（µs）。
+///
+/// 为什么不只返回 `bool`：存在脉冲的**宽度**是手册给的窗口（tPDHIGH 15–60、
+/// tPDLOW 60–240），只回 bool 就把"宽度对不对"丢掉了 —— 那正是真机上最常错的地方。
+/// 有了这两个数，调用方（或测试）可以直接用 `presence_high_ok` / `presence_low_ok` 判。
+pub type Presence = { seen: bool
+                      high_us: u16
+                      low_us: u16 }
+// 仅本文件末尾的 `test` 块 `bind` 用（不被应用继承）。
+// 1-Wire 是**一条**线：**一个** `Gpio.OpenDrain` 句柄既驱动又读回（`is_high()` 读 IDR，
+// 写 1 = 释放、由外部上拉拉高；写 0 = 强拉低）。
+//
+// 为什么形参是 `Gpio.OpenDrain` 而不是 `Gpio.Output`（2026-10-18 改）：开漏是 1-Wire 的
+// **电气形态**，不是"应用侧记得就好"。以前芯片包的 `[pin.*].caps` 里没有 `Gpio.OpenDrain`、
+// `Gpio.Output(open_drain = true)` 也被芯片驱动静默忽略 ⇒ 这条线实际是推挽：主机输出高、
+// 从机拉低时对灌电流。现在 STM32F1 的 `zl_gpio_init_pin_od` 真的把 CRL/CRH 配成 CNF=01
+// （RM0008 §9.1.4 Table 20），`pin.*.caps` 也声明了 `Gpio.OpenDrain`；用 `Gpio.Output`
+// 传进来会在**类型检查**就被拒（不是上板才炸）。
+periph line: Gpio.OpenDrain
+
+/// 复位 + 存在脉冲（§「Initialization」p.11 + AC 表 p.4）。
+///
+/// 步骤：拉低 `tRSTL`(480µs) → 释放 → 从机在 `tPDHIGH`(15–60µs) 内把线拉低 →
+/// 保持 `tPDLOW`(60–240µs) → 释放 → 至少 `tREC`(1µs) 恢复。
+/// 采样用 **1µs 步长**（有界：探测窗口 ≤ 60 次、低电平窗口 ≤ 240 次），
+/// 这样"从机第几微秒响应"和"脉冲多宽"都是实测出来的，不是猜的。
+pub fn reset(line: Gpio.OpenDrain) -> Presence {
+  line.low()
+  busy_wait_us(T_RSTL_US as u32)
+  line.high()
+  // ① 等从机应答：tPDHIGH 窗口内拉低才算"有器件"（超过 T_PDHIGH_MAX 就是没有）
+  let seen: bool = false
+  let high_us: u16 = 0u16
+  for i in 0u16..T_PDHIGH_MAX_US {
+    if line.is_low() {
+      seen = true
+      break
+    }
+    busy_wait_us(1u32)
+    high_us = high_us + 1u16
+  }
+  if not seen {
+    // 没有器件：只花了 tRSTL + 探测窗口，**不假装**读到存在脉冲
+    Presence(seen = false, high_us = high_us, low_us = 0u16)
+  } else {
+    // ② 量存在脉冲的低电平宽度（tPDLOW 窗口，1µs 步长）
+    let low_us: u16 = 0u16
+    for i in 0u16..T_PDLOW_MAX_US {
+      if line.is_high() {
+        break
+      }
+      busy_wait_us(1u32)
+      low_us = low_us + 1u16
+    }
+    busy_wait_us(T_REC_US as u32)
+    Presence(seen = true, high_us = high_us, low_us = low_us)
+  }
+}
+
+/// 写一位（§「Write Time Slots」p.14 + AC 表）。
+///
+/// · 写 **1**：拉低 2µs（tLOW1 = 1–15µs）后释放，补足 60µs 时隙；
+/// · 写 **0**：拉低 60µs（tLOW0 = 60–120µs）后释放，再加 10µs 恢复（时隙 70µs）。
+pub fn write_bit(line: Gpio.OpenDrain, b: bool) {
+  line.low()
+  if b {
+    busy_wait_us(2u32)
+    line.high()
+    busy_wait_us(58u32)
+  } else {
+    busy_wait_us(60u32)
+    line.high()
+    busy_wait_us(10u32)
+  }
+}
+
+/// 读一位（§「Read Time Slots」p.14）：拉低 2µs → 释放 → **12µs 处采样**（tRDV ≤ 15µs）
+/// → 补足 60µs 时隙。从机在采样窗口里决定电平（0 = 拉低、1 = 放开）。
+pub fn read_bit(line: Gpio.OpenDrain) -> bool {
+  line.low()
+  busy_wait_us(2u32)
+  line.high()
+  busy_wait_us(10u32)
+  let v: bool = line.is_high()
+  busy_wait_us(48u32)
+  v
+}
+
+/// 写一字节：**LSB first**（1-Wire 先发最低位）
+pub fn write_byte(line: Gpio.OpenDrain, b: u8) {
+  for i in 0u8..8u8 {
+    write_bit(line, ((b >> i) and 0x01u8) != 0u8)
+  }
+}
+
+/// 读一字节：**LSB first**（先读到的是最低位）
+pub fn read_byte(line: Gpio.OpenDrain) -> u8 {
+  let v: u8 = 0u8
+  for i in 0u8..8u8 {
+    if read_bit(line) {
+      v = v or (1u8 << i)
+    } else {
+    }
+  }
+  v
+}
+
+/// 一次事务的**字节级计划**（ROM 命令 + 功能命令）。
+///
+/// 单器件（跳过 ROM）读一次温度的顺序就是这两个字节，位时序层
+/// （`reset` / `write_byte` / `read_byte`）把它们一位一位发出去。
+pub fn plan_skip_rom() -> u8 {
+  CMD_SKIP_ROM
+}
+
+/// 读温度用的功能命令（`CONVERT T` → 等转换 → `READ SCRATCHPAD`）
+pub fn plan_convert_t() -> u8 {
+  CMD_CONVERT_T
+}
+
+/// 读暂存器用的功能命令
+pub fn plan_read_scratchpad() -> u8 {
+  CMD_READ_SCRATCHPAD
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 这些断言**不需要任何硬件**：CRC8 与温度解码都是纯函数；时序窗口判据也是纯函数。
+// 逐字节事务（1-Wire 的那些 S/位）**没有** —— 因为忙等延时在语言层不存在（见文件头）。
+
+test "CRC8：公开校验值「123456789」→ 0xA1（CRC-8/MAXIM 目录值，逐字节走 crc8_step）" {
+  // 9 个 ASCII 字节是 "123456789"；用标量累加（`crc8` 只吃 8 字节缓冲）
+  let c: u8 = 0u8
+  let i: u8 = 0x31u8
+  while i <= 0x39u8 {
+    c = crc8_step(c, i)
+    i = i + 1u8
+  }
+  assert c == 0xA1u8
+  // 8 字节缓冲的几个小向量（同一实现算出，用来钉住"逐字节"这条路径）
+  let zero: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert crc8(zero) == 0x00u8
+  let ff: u8[8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+  assert crc8(ff) == 0xC9u8
+  let one: u8[8] = [0x01u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert crc8(one) == 0x43u8
+}
+
+test "CRC8：手算的两组 8 字节向量（独立实现给出）" {
+  // data = 28 EC 5A 3C 00 00 00 91（族码 0x28 + 序列号 6 字节 + 末字节）
+  let a: u8[8] = [0x91u8, 0x01u8, 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8]
+  assert crc8(a) == 0x14u8
+  let b: u8[8] = [0x91u8, 0x01u8, 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0x0Cu8, 0x10u8]
+  assert crc8(b) == 0x70u8
+}
+
+test "暂存器 CRC：byte8 == crc8(前 8 字节) 才算读对（错的抓得住）" {
+  let good: u8[9] = [0x91u8, 0x01u8, 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x14u8]
+  assert scratch_crc_ok(good) == true
+  let bad: u8[9] = [0x91u8, 0x01u8, 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x15u8]
+  assert scratch_crc_ok(bad) == false
+}
+
+test "温度解码：Table 1 的九个点全对（07D0/0550/0191/00A2/0008/0000/FFF8/FF5E/FE6F/FC90）" {
+  assert raw_temp([0xD0u8, 0x07u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 2000
+  assert temp_milli_c(2000) == 125000
+  assert raw_temp([0x50u8, 0x05u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 1360
+  assert temp_milli_c(1360) == 85000
+  assert raw_temp([0x91u8, 0x01u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 401
+  assert temp_milli_c(401) == 25062
+  assert raw_temp([0xA2u8, 0x00u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 162
+  assert temp_milli_c(162) == 10125
+  assert raw_temp([0x08u8, 0x00u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 8
+  assert temp_milli_c(8) == 500
+  assert raw_temp([0x00u8, 0x00u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 0
+  assert raw_temp([0xF8u8, 0xFFu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == -8
+  assert temp_milli_c(-8) == -500
+  assert raw_temp([0x5Eu8, 0xFFu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == -162
+  assert temp_milli_c(-162) == -10125
+  assert raw_temp([0x6Fu8, 0xFEu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == -401
+  assert raw_temp([0x90u8, 0xFCu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == -880
+  assert temp_milli_c(-880) == -55000
+  assert raw_temp([0x50u8, 0x05u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == POWER_ON_RAW
+}
+
+test "分辨率与转换时间：R1:R0 = 00/01/10/11 ⇒ 9/10/11/12 位与 93.75/187.5/375/750 ms" {
+  assert resolution_bits(RES_9BIT) == 9u8
+  assert resolution_bits(RES_10BIT) == 10u8
+  assert resolution_bits(RES_11BIT) == 11u8
+  assert resolution_bits(RES_12BIT) == 12u8
+  assert conv_time_ms_x100(RES_9BIT) == 9375u32
+  assert conv_time_ms_x100(RES_10BIT) == 18750u32
+  assert conv_time_ms_x100(RES_11BIT) == 37500u32
+  assert conv_time_ms_x100(RES_12BIT) == 75000u32
+}
+
+test "时序窗口判据：存在脉冲/复位/写 0/写 1/采样点（手册 AC 表的 min/max）" {
+  assert presence_low_ok(60u16) == true
+  assert presence_low_ok(240u16) == true
+  assert presence_low_ok(59u16) == false
+  assert presence_low_ok(241u16) == false
+  assert presence_high_ok(15u16) == true
+  assert presence_high_ok(60u16) == true
+  assert presence_high_ok(14u16) == false
+  assert presence_high_ok(61u16) == false
+  assert reset_low_ok(480u16) == true
+  assert reset_low_ok(479u16) == false
+  assert write0_ok(60u16) == true
+  assert write0_ok(120u16) == true
+  assert write0_ok(121u16) == false
+  assert write1_ok(1u16) == true
+  assert write1_ok(15u16) == true
+  assert write1_ok(16u16) == false
+  assert sample_ok(15u16) == true
+  assert sample_ok(16u16) == false
+  assert T_RSTL_US == 480u16
+  assert T_RSTH_US == 480u16
+  assert T_SLOT_MIN_US == 60u16
+  assert T_SLOT_MAX_US == 120u16
+  assert T_REC_US == 1u16
+}
+
+test "命令字节与 ROM/暂存器布局（34h/CC/55/F0/EC、44/4E/BE/48/B8/B4、族码 28h）" {
+  assert CMD_READ_ROM == 0x33u8
+  assert CMD_SKIP_ROM == 0xCCu8
+  assert CMD_MATCH_ROM == 0x55u8
+  assert CMD_SEARCH_ROM == 0xF0u8
+  assert CMD_ALARM_SEARCH == 0xECu8
+  assert CMD_CONVERT_T == 0x44u8
+  assert CMD_WRITE_SCRATCHPAD == 0x4Eu8
+  assert CMD_READ_SCRATCHPAD == 0xBEu8
+  assert CMD_COPY_SCRATCHPAD == 0x48u8
+  assert CMD_RECALL_E2 == 0xB8u8
+  assert CMD_READ_POWER_SUPPLY == 0xB4u8
+  assert FAMILY_CODE == 0x28u8
+  assert ROM_BYTES == 8u8
+  assert SCRATCH_BYTES == 9u8
+  assert SCRATCH_TEMP_LSB == 0u8
+  assert SCRATCH_TEMP_MSB == 1u8
+  assert SCRATCH_TH == 2u8
+  assert SCRATCH_TL == 3u8
+  assert SCRATCH_CONFIG == 4u8
+  assert SCRATCH_CRC == 8u8
+  assert plan_skip_rom() == 0xCCu8
+  assert plan_convert_t() == 0x44u8
+  assert plan_read_scratchpad() == 0xBEu8
+}
+
+// ── 微秒延时与位时序的断言（宿主档假时钟；不需要任何硬件）───────────────
+
+test "busy_wait_us：假时钟逐次记录（480 + 70 + 1 = 551）" {
+  fake_clock_reset()
+  busy_wait_us(480u32)
+  busy_wait_us(70u32)
+  busy_wait_us(1u32)
+  // 总和
+  assert fake_waited_us() == 551u32
+  assert fake_clock_us() == 551u32
+  // **序列**：只看总和的话 70+60 与 60+70 分不开
+  assert fake_wait_us(0u32) == 480u32
+  assert fake_wait_us(1u32) == 70u32
+  assert fake_wait_us(2u32) == 1u32
+}
+
+test "busy_wait_us 边界：0 不等待（但记录这次调用）；极大值只是一次记录（真机档由芯片分块）" {
+  fake_clock_reset()
+  busy_wait_us(0u32)
+  assert fake_waited_us() == 0u32
+  assert fake_clock_us() == 0u32
+  assert fake_wait_us(0u32) == 0u32
+  // 4e9µs 远超芯片实现的分块上界（每块 ≤1000µs）：宿主档只是一次记录，
+  // 真机档由 `zl_delay_us` 自己分块（glue 只转发、不做算术 ⇒ 不可能溢出）
+  busy_wait_us(4_000_000_000u32)
+  assert fake_waited_us() == 4_000_000_000u32
+  assert fake_wait_us(1u32) == 4_000_000_000u32
+}
+
+test "假时钟的推进：advance 进当前值、不进累计等待" {
+  fake_clock_reset()
+  busy_wait_us(10u32)
+  fake_clock_advance_us(90u32)
+  assert fake_clock_us() == 100u32
+  assert fake_waited_us() == 10u32
+  assert fake_wait_us(0u32) == 10u32
+}
+
+test "1-Wire 复位：tRSTL 480µs + 存在脉冲 tPDHIGH 30 / tPDLOW 120（逐微秒迹）" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  // 从机模型：30µs 后拉低、低电平 120µs（都在 AC 表的窗口里）
+  line.onewire_presence(30u16, 120u16)
+  let p = reset(line)
+  assert p.seen == true
+  assert p.high_us == 30u16
+  assert p.low_us == 120u16
+  // 窗口判据（手册 AC 表）
+  assert presence_high_ok(p.high_us) == true
+  assert presence_low_ok(p.low_us) == true
+  assert reset_low_ok(T_RSTL_US) == true
+  // 逐微秒迹：先 480µs（tRSTL），探测窗口是 30 次 1µs，脉冲低电平 120 次 1µs，最后 1µs 恢复
+  assert fake_wait_us(0u32) == 480u32
+  let i: u32 = 1u32
+  while i <= 30u32 {
+    assert fake_wait_us(i) == 1u32
+    i = i + 1u32
+  }
+  assert fake_wait_us(31u32) == 1u32
+  assert fake_wait_us(150u32) == 1u32
+  assert fake_wait_us(151u32) == 1u32
+  assert fake_waited_us() == 631u32
+}
+
+test "1-Wire 复位：总线上没器件 ⇒ seen = false，只花 tRSTL + 探测窗口 540µs" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  line.onewire_presence(0u16, 0u16)
+  let p = reset(line)
+  assert p.seen == false
+  assert p.high_us == T_PDHIGH_MAX_US
+  assert p.low_us == 0u16
+  assert fake_waited_us() == 540u32
+}
+
+test "1-Wire 写位：写 1 低 2µs、写 0 低 60µs（tLOW1 / tLOW0）" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  write_bit(line, true)
+  assert fake_wait_us(0u32) == 2u32
+  assert fake_wait_us(1u32) == 58u32
+  assert write1_ok(2u16) == true
+  assert fake_waited_us() == 60u32
+  fake_clock_reset()
+  write_bit(line, false)
+  assert fake_wait_us(0u32) == 60u32
+  assert fake_wait_us(1u32) == 10u32
+  assert write0_ok(60u16) == true
+  assert fake_waited_us() == 70u32
+}
+
+test "1-Wire 写字节：LSB first（0xCC = 0 0 1 1 0 0 1 1，逐位迹）" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  write_byte(line, 0xCCu8)
+  // 低 4 位先发：0、0、1、1 ↦ (60,10) (60,10) (2,58) (2,58)
+  assert fake_wait_us(0u32) == 60u32
+  assert fake_wait_us(1u32) == 10u32
+  assert fake_wait_us(2u32) == 60u32
+  assert fake_wait_us(3u32) == 10u32
+  assert fake_wait_us(4u32) == 2u32
+  assert fake_wait_us(5u32) == 58u32
+  // 后 4 位：0、0、1、1
+  assert fake_wait_us(8u32) == 60u32
+  assert fake_wait_us(12u32) == 2u32
+  assert fake_waited_us() == 520u32
+}
+
+test "1-Wire 读字节：按脚本回放位流，采样点 12µs（tRDV ≤ 15）" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  // 位流按读的顺序：1 0 1 0 1 0 1 0（LSB first ⇒ 结果是 0x55）
+  line.onewire([1u8, 0u8, 1u8, 0u8, 1u8, 0u8, 1u8, 0u8])
+  let b = read_byte(line)
+  assert b == 0x55u8
+  // 每个读时隙：拉低 2µs → 释放 → 10µs 后采样（2+10 = 12 ≤ tRDV 15）→ 48µs 补足 60µs 时隙
+  assert fake_wait_us(0u32) == 2u32
+  assert fake_wait_us(1u32) == 10u32
+  assert fake_wait_us(2u32) == 48u32
+  assert sample_ok(12u16) == true
+  assert fake_wait_us(3u32) == 2u32
+  assert fake_waited_us() == 480u32
+}
+

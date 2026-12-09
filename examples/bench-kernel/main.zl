@@ -1,0 +1,78 @@
+// 基准内核：只用**两个后端都覆盖**的构造。
+//
+// 为什么要单独写一个：要比就得比同一个东西。外设、任务、中断、记录构造、
+// 类型转换目前只有 clang 后端支持（见 /reference/capabilities），比不了。
+// 这里限制在交集里：整数与位运算、局部变量、if/while/loop、函数调用、
+// 状态标量字段、状态数组下标（含运行期越界检查）。
+// 于是这几个数字可以横向对比：体积、构建耗时、执行步数（zl 侧由解释器数）。
+
+state S = {
+  buf: u16[16] = 0
+  acc: u16 = 0
+  x: u16 = 1
+  y: u16 = 2
+}
+
+// 变量下标写数组 + 求和
+fn fill_and_sum(n: u16) -> u16 {
+  let i: u16 = 0
+  while i < n {
+    state.buf[i and 15u16] = i
+    i = i +% 1
+  }
+  let j: u16 = 0
+  let sum: u16 = 0
+  while j < 16u16 {
+    sum = sum +% state.buf[j]
+    j = j +% 1
+  }
+  sum
+}
+
+// 函数调用链 + 状态字段读写（点逐步走动）
+fn bump(d: u16) {
+  state.x = state.x +% d
+  state.y = state.y +% (d *% 2u16)
+}
+
+fn walk(n: u16) -> u16 {
+  let i: u16 = 0
+  let acc: u16 = 0
+  while i < n {
+    bump(3u16)
+    acc = acc +% state.x +% state.y
+    i = i +% 1
+  }
+  acc
+}
+
+// 位运算与移位混合
+fn mix_bits(n: u16) -> u16 {
+  let i: u16 = 0
+  let v: u16 = 1u16
+  let k: u16 = 0u16
+  while i < n {
+    v = (v << 1) xor (v >> 2) xor k
+    k = k +% 3u16
+    i = i +% 1
+  }
+  v
+}
+
+// `for` 区间循环 + 记录数组式的逐元素累加。
+//
+// 单独放一条是为了**看住循环变量的寄存器分配**：循环变量若落栈槽，
+// 每轮要多两次访存（实测约 +3 条/轮）。`for` 在两个后端的交集里，可以横向比。
+fn sum_for(n: u16) -> u16 {
+  let acc: u16 = 0u16
+  for i in 0u16..n {
+    acc = acc +% (i *% 3u16)
+  }
+  acc
+}
+
+// 零参入口：`zl build --backend zl --stats` 会跑它并打印执行步数
+fn bench() -> u16 {
+  state.acc = fill_and_sum(64u16) +% walk(32u16) +% mix_bits(64u16) +% sum_for(64u16)
+  state.acc
+}

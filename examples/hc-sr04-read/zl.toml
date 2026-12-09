@@ -1,0 +1,13 @@
+[package]
+name        = "hc-sr04-read"
+version     = "0.1.0"
+kind        = "app"
+description = "elecfreaks/hc_sr04 最小示例：HC-SR04 每 100ms 测一次距离，具名状态与毫米输出"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["hc-sr04", "ultrasonic", "distance", "example"]
+
+[dependencies]
+"elecfreaks/hc_sr04" = { path = "../../packages/driver/elecfreaks/hc_sr04" }
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }

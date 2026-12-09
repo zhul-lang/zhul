@@ -1,0 +1,302 @@
+IDF 组件 vendor：esp-idf 的 WiFi 栈（**进构建链**，见 `idf.toml`）
+
+## 1 这是什么
+
+`zl build` 在芯片包目录下发现 `vendor/idf/idf.toml` 时，就用**这套东西**把 esp-idf 的
+WiFi 栈链进固件（判定与用法见 `crates/zl/src/main.rs` 的 `read_idf_vendor()`）：
+
+| 目录 | 内容 | 谁产出的 |
+| --- | --- | --- |
+| `lib/` | esp-idf 各组件的**预编译归档** + 闭源射频 blob | 见 §2（一个 commit，两种来源） |
+| `ld/` | esp-idf 的链接脚本片段（原样） | 同一个 commit 的 `esp32c3/ld/` |
+| `include/` | 头文件闭包（按 `incdirs.txt` 的顺序布局） | 同一个 commit 的 `esp32c3/include/` |
+| `src/` | **由我们的 clang 编**的源文件（见 §5） | 本仓库 + esp-idf 的 `vectors.S` |
+| `idf.toml` | 构建清单（脚本 / 源文件 / 归档 / 头文件搜索顺序） | 本仓库手写 |
+| `sdkconfig` / `sdkconfig.h` | 与归档**同一份构建**的配置 | 同一个 commit；`sdkconfig.h` 由 `sdkconfig` 机械生成（`tools/gen-idf-sdkconfig.py`），**唯一偏离**是控制台那 7 个符号（见 §4.7） |
+
+## 2 出处（两条，都是**固定 ref**）
+
+**ref（组件归档 + 链接脚本 + 头文件 + sdkconfig）**：
+`espressif/esp32-arduino-libs`，分支 `idf-release/v5.1`，commit
+**`1a029d52a9cbc5863b00d0316124d79be1de2922`**（2024-08-18，提交信息 `IDF release/v5.1 d38afc77db`
+—— 也就是说这套归档是用 **esp-idf release/v5.1 @ d38afc77db** 编出来的）。
+取法：`https://cdn.jsdelivr.net/gh/espressif/esp32-arduino-libs@1a029d52a9cbc5863b00d0316124d79be1de2922/esp32c3/<路径>`
+（与 `https://raw.githubusercontent.com/.../<同一 commit>/esp32c3/<路径>` 逐字节相同）。
+
+**为什么用它而不是 esp-idf 的源码自己编**：这条链的规矩是"clang + rust-lld + **我们生成的**
+链接脚本"，不引入 esp-idf 的 CMake 与 `riscv32-esp-elf` 工具链（≈190 MB，见 §7）。
+组件归档**就是** esp-idf v5.1 的编译产物（Apache-2.0 代码），我们把它们当"预编译的
+第三方库"链进来 —— 与"vendor 一份 `.a`"没有区别，只是**头文件与 sdkconfig 必须同源**
+（否则结构体布局/`CONFIG_*` 与归档对不上）。
+
+**闭源 blob 的来路（单独说清）**：
+`libnet80211.a` / `libpp.a` / `libcoexist.a` / `libcore.a` / `libespnow.a` / `libwapi.a` /
+`libsmartconfig.a` / `libphy.a` 是 **Espressif 的闭源射频库**（在 esp-idf 里位于
+`components/esp_wifi/lib/esp32c3/`，那是个 submodule → `espressif/esp32-wifi-lib`）。
+本目录里的这些文件取自**同一个 commit 的 arduino-libs 构建产物**（它们的字节就是 IDF 那次
+构建用的那几份）。注意 `libphy.a` **不在** `esp32c3/lib/` 而在 **`esp32c3/ld/`**
+（Arduino 的 `platformio-build.py` 把 `ld/` 也放进了库搜索路径）。
+许可证：Espressif 的 WiFi/PHY 二进制库随 esp-idf 分发，**只允许链接到 ESP 芯片**；
+本仓库**不逆向、不修改**它们，也不把它们当开源代码用。
+
+**许可证（逐类）**：
+
+| 内容 | 许可证 | 说明 |
+| --- | --- | --- |
+| esp-idf 组件的**编译产物**（`libesp_*.a` / `libfreertos.a` / `liblwip.a` / `libwpa_supplicant.a` / `libmbed*.a` / …） | **Apache-2.0**（源码许可） | 归档里是 Apache-2.0 代码的编译结果；FreeRTOS 内核是 MIT，lwIP 是 BSD —— 两者都被 Apache-2.0 的 IDF 组件树一起编，产物本身按对应源码许可 |
+| 闭源射频 blob（§2 列表） | **Espressif 专有（仅可链接到 ESP 芯片）** | 不逆向、不改 |
+| `ld/*.ld` | **Apache-2.0** | 文件头 `SPDX-License-Identifier: Apache-2.0` |
+| `include/**`（esp-idf 头文件） | **Apache-2.0** | 逐份文件头声明（少数 `soc/*` 用完整 Apache-2.0 文本） |
+| `sdkconfig` | Apache-2.0（IDF 的 Kconfig 输出） | 构建配置，不是代码 |
+| `src/vectors.S` | **Apache-2.0**（esp-idf 的 `components/riscv/vectors.S`） | 见 §5 的**一行**改动 |
+| `src/zl_esp_*.c` / `src/zl_esp_ctype.c` | **MIT OR Apache-2.0**（本仓库） | 本仓库自写，见 §5 |
+| `include/zl-libc/**` | **MIT OR Apache-2.0**（本仓库） | 本仓库自写的 freestanding 声明头 |
+
+**本包自身**：`MIT OR Apache-2.0`（与芯片包一致）。
+
+## 3 为什么 `include/` 里只有这些头
+
+它是**闭包**，不是全集：从本仓库 C 源真正 `#include` 的种子头（`esp_wifi.h` / `esp_event.h` /
+`esp_netif.h` / `nvs.h` / `nvs_flash.h` / `esp_partition.h` / `esp_timer.h` /
+`freertos/{FreeRTOS,task,event_groups}.h`）出发，按 `#include` 关系递归取。
+复算办法：`python3 tools/fetch-idf-includes.py --list`（幂等；已有的不重下）。
+**非 IDF 的头**（`<stdio.h>` / `<sys/queue.h>` / `<sys/reent.h>` / `<machine/endian.h>` …）
+由本仓库自写的 `include/zl-libc/` 提供 —— 见 §5。
+
+## 4 与 esp-idf 官方构建的**差异**（一条一条）
+
+1. **链接器**：`rust-lld`（`-flavor gnu -m elf32lriscv`）而不是 GNU ld；因此
+   * 需要 `--no-relax`：`libriscv.a(vectors.S.obj)` 的异常向量表是 `j` 指令表，RISC-V 的
+     linker relaxation 会改写它（`mtvec` 按索引跳，每项必须 4 字节）；
+   * `memory.ld` 里 `_data_seg_org = ORIGIN(rtc_data_seg);` 在 `REGION_ALIAS` **之前**，
+     GNU ld 一次读完所有 `-T` 能容忍，rust-lld 逐份处理不行 ⇒ 生成脚本时把那一行挪到
+     `REGION_ALIAS` 之后（语义不变，见 `tools/gen-idf-app-ld.py`）。
+2. **`.exception_vectors.text` 的段标志**：esp-idf 的 `vectors.S` 写的是
+   `.section .exception_vectors.text`（**没有** `"ax"`）。GNU as/ld 宽容（它最终落在
+   可执行的输出段里），rust-lld 按目标文件里的标志判定它是 **非 ALLOC** 段 ⇒ 把里面的
+   `JAL` 当成"非 ALLOC 段里的 PC 相对重定位"，报
+   `relocation R_RISCV_JAL out of range` 并按地址 0 重定位。
+   **改法**：`src/vectors.S` 的那一行加上 `"ax"`（**唯一的源码改动**，见文件头注释）。
+3. **缺 `libspi_flash.a`**：这套归档里**没有** spi_flash 组件的 API 层（逐份核过 103 个
+   归档：只有 `libhal.a` 的 `spi_flash_hal*.c.obj`、`libesp_rom.a` 的
+   `esp_rom_spiflash.c.obj`，没有 `esp_flash_api.c.obj`）。而 IDF 的启动链要求
+   `esp_flash_init_default_chip()` 成功（`components/esp_system/startup.c:348-351` 的
+   `assert`）⇒ 本仓库补了一层薄实现（`src/zl_esp_flash.c`，用 ROM 的
+   `esp_rom_spiflash_*`）。
+4. **没有 newlib / libstdc++ / libgcc 归档**：见 §7。`src/zl_esp_libc.c` /
+   `src/zl_esp_cxx.c` / `src/zl_esp_ctype.c` 补的是**链接期真正缺的那些符号**
+   （判据是"未定义符号 == 0"，不是凭印象列表）。
+5. **入口**：`ENTRY(call_start_cpu0)`（IDF 的启动函数，`IRAM_ATTR`），ZL 的 `main`
+   由 `src/zl_esp_app.c` 的 `app_main()` 调用。
+6. **控制台：主控制台改到内置 USB Serial/JTAG**（这块板的 USB-C 直连的就是它，UART0 只引到
+   排针）。做法：**不动 `sdkconfig`**（上游 Kconfig 的输出，字节不改），在
+   `tools/gen-idf-sdkconfig.py` 里按 Kconfig 求值结果改 `sdkconfig.h` 的那 7 个符号
+   （`ESP_CONSOLE_USB_SERIAL_JTAG=y`、`ESP_CONSOLE_UART_DEFAULT` 取消、次控制台
+   `ESP_CONSOLE_SECONDARY_NONE=y`、派生符号 `ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED=y` …）。
+   出处与互斥关系逐行记在那个脚本的 docstring 里（esp-idf **v5.1.4**
+   `components/esp_system/Kconfig:214-278`，SHA-256 也在那儿）。
+   **效力范围必须说清**：`sdkconfig.h` 只被**我们用 clang 编的**编译单元看到；预编译归档
+   是按上游那份 sdkconfig 编的 ⇒ 覆盖**改变不了归档里的行为**。真正让字节出现在 USB 口上的
+   是芯片包 `registers.c` 的「内置 USB Serial/JTAG」那一节（它用同一个宏开关）。
+
+7. **镜像打包**：按**节**（`pack_esp_image_from_sections`，= esptool `elf2image` 缺省行为），
+   不是按程序头 —— IDF 在 DROM 起始处放了一个 64 KiB 的 `.flash_rodata_dummy`（`NOBITS`），
+   按程序头打会把那个空洞当数据写进镜像。
+
+## 5 `src/` 里我们自己写的东西（与"编出来的"分开记）
+
+| 文件 | 是什么 | 出处 |
+| --- | --- | --- |
+| `src/vectors.S` | esp-idf 的异常向量表 + trap 入口 | `espressif/esp-idf` **v5.1.4** 的 `components/riscv/vectors.S`（Apache-2.0），**唯一改动**是 `.section .exception_vectors.text, "ax"`（见 §4.2） |
+| `src/zl_esp_libc.c` | freestanding libc 子集（`printf` 家族 / `errno` / `FILE` 面 / `localtime_r` / 两个 lwIP+mesh 符号） | 本仓库自写 |
+| `src/zl_esp_flash.c` | spi_flash 的薄 API 层（ROM 原语之上） | 本仓库自写 |
+| `src/zl_esp_app.c` | `app_main` → ZL 的 `zl_main`，以及 vfs console / coredump 的空壳 | 本仓库自写 |
+| `src/zl_esp_cxx.c` | C++ 运行时的最小入口（异常人格函数 / `operator new,delete` / `std::nothrow`） | 本仓库自写 |
+| `src/zl_esp_ctype.c` | newlib 的 `_ctype_` 表（ASCII / C locale） | 本仓库自写（由脚本按标准分类生成，见文件头） |
+| `include/zl-libc/**` | freestanding 声明头（`stdio.h` / `stdlib.h` / `string.h` / `errno.h` / `time.h` / `assert.h` / `inttypes.h` / `sys/{queue,param,reent,types}.h` / `machine/endian.h` / `reent.h`） | 本仓库自写；`sys/queue.h` 是 BSD 那几组宏的标准实现 |
+
+## 6 逐文件 SHA-256（复核：`shasum -a 256 <文件>`）
+
+> 生成方式：`python3` 逐个文件 `sha256`（本表是**生成物**，改文件后要重新生成）。
+> `ld/zl-esp32c3-app.ld` 是**拼出来的**（`tools/gen-idf-app-ld.py`），它的输入是上表的
+> `ld/esp32c3.*` / `ld/memory.ld` / `ld/sections.ld`，复核用
+> `python3 tools/gen-idf-app-ld.py --check`。
+
+| 文件 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `lib/libbootloader_support.a` | 749972 | `8b9543e6b51718c1c2fd13dcecb798e77f1bdf20696ec257e8d95ab34c444976` |
+| `lib/libcoexist.a` | 79530 | `d1542ff9d6376a74b9b6cbe2cf7ade7f09bfb8543f5406a214b252c3db8db1f8` |
+| `lib/libcore.a` | 3972 | `3433079a5fb36ef580e1777309a125d78b53f713b96015edf241d5d03ee83271` |
+| `lib/libcxx.a` | 61750 | `ec27c3d7f7c0d89db781624e560f2d12ca3d02068cda91fbaf1d0fe6252ce5b0` |
+| `lib/libefuse.a` | 498498 | `6b614d7014e7f72dcf1195b33d172a54ee0c11d0516a796e74faa206c337abe3` |
+| `lib/libesp_app_format.a` | 14624 | `f9ae07dc701a339ffae627acef008c135f63b99a0d7036efe737bca8ace9aeb9` |
+| `lib/libesp_coex.a` | 38996 | `2e2abe4ec15c4ce3f31b898251d3e867bc644da3bc346ca6b1eec6784e10e50b` |
+| `lib/libesp_common.a` | 29146 | `35d6c92ab067c7bb9553dfecfb0da55e1d2e090ca653a623cb89ecdffe2f9d7b` |
+| `lib/libesp_event.a` | 198764 | `5df97ef5cdc77f245be543d658b8a400abd12a56060de380ad73afb434a46f74` |
+| `lib/libesp_hw_support.a` | 2230874 | `af0657fe0c989328ea78e99b243a6838779f224ef89f4ca6196c80cdc5104b2f` |
+| `lib/libesp_mm.a` | 174912 | `742f33fb2eba05aa0bb24168811920b1c7879278e337e715af3cb6df22135be0` |
+| `lib/libesp_netif.a` | 697960 | `41bfe5a95cb2bd3770c84268546a69bd1e668fd769665106a5980b64bf2d3b23` |
+| `lib/libesp_partition.a` | 136804 | `a7dbf59fa19ccbe1d286df71c2b8443147c4847227cf405e64c02c9de174c39a` |
+| `lib/libesp_phy.a` | 161036 | `0455bdb80d04866ca0ad9cf0c7e840b4b21a7055cf93ed84c548f849e9d4995e` |
+| `lib/libesp_pm.a` | 103062 | `c3d763098ff702e6765389ec04c0dd4246f4f586c5d1cc049a965c4ad72efdd5` |
+| `lib/libesp_ringbuf.a` | 216938 | `d8bf4bb1206a602a7d6917a7909f8cfbf481e5332be47b5b27eda4e26de18870` |
+| `lib/libesp_rom.a` | 51120 | `0061cfe519fa888fb9e833ca9fe2c20613bd1c0de874a06fb55756591cc14e40` |
+| `lib/libesp_system.a` | 1213330 | `ddc0ce945ea94cc944a2341a492b97386545fb3755c3de121bec315ecd60e645` |
+| `lib/libesp_timer.a` | 210100 | `2e9eb9fba9c0aee7b02df61ea793aabf159e58f122caa9b6fea0d2b961c56005` |
+| `lib/libesp_wifi.a` | 398746 | `f41c6a7ad9a0aec82d9eae6602db6bdbccfaff054a3bde22f71a7184ed568e94` |
+| `lib/libespnow.a` | 58982 | `8af0c4683dce803135e3f0b7ec5ae788211dff03c7da72d34afe06c60136f38e` |
+| `lib/libfreertos.a` | 1082160 | `c271fb363cd0c1e394b037ff730d8e43cd9990cb418bff19c450d6f1c48990f3` |
+| `lib/libhal.a` | 2362546 | `2686e33318adc455fba887a8d204e4ab5313eff18a9f984ce4c30a6b6209212c` |
+| `lib/libheap.a` | 695274 | `7f7529c6b0692d3cad636e81b826957fee813de501919ddf6bc72b99954400c6` |
+| `lib/liblog.a` | 105548 | `63d3889cd1ee3b20f63df269774ebee7effde06a3d543e828e5f33c6b29da75c` |
+| `lib/liblwip.a` | 5799122 | `94862632a2a7464a6cf313c4c95812a47783ede55bfca4a6b9bf2bc158f52628` |
+| `lib/libmbedcrypto.a` | 6800738 | `d5271ec59ff5fdc286179478c493a91386c64936270b10c1bce38584fc09ac57` |
+| `lib/libmbedtls.a` | 132226 | `cd2a2d1a61b8f5753c81057ac982b896ab139169d5a581386de4e8cf24b5abb1` |
+| `lib/libmbedx509.a` | 1003210 | `11aa68d0839fec69f63644d90c592ef37938359459efdbc1801c7525742bbf39` |
+| `lib/libnet80211.a` | 1059676 | `1eca83486e151440f235ab2939585407ca495cd2f85e92d3e1c1b9782278ffe6` |
+| `lib/libnewlib.a` | 658100 | `8f0f5de467acd69c5dd3dd7afb931bb0aead9a758b2083b95b5cf68eae483e2c` |
+| `lib/libnvs_flash.a` | 1831620 | `99af29b5b21bbc39db9409194617176d63eea81f02ec943b5f21b4764f215bc0` |
+| `lib/libphy.a` | 196906 | `75ef0f7d268fc7b74c9887631b329cadc44f8dd8a707211a5191f550a790969f` |
+| `lib/libpp.a` | 495044 | `40c3da79e1b67239c3ddfe64a1fcf64067bc5aac0a2ba6e92252d0da3a5b7ef1` |
+| `lib/libpthread.a` | 271458 | `a9dd21adee325e5d3747a13fbe31328759ce4a7d5bd497f9e617b58c25a3b49d` |
+| `lib/libriscv.a` | 29964 | `52d0fd2314c5270ba637218a74527ffb15e86fae8fe85907bc96748d1631bb7d` |
+| `lib/libsmartconfig.a` | 192836 | `a8f744576c245cf859e8370ee3701f13affeb52f82bd0505725461c0b46213de` |
+| `lib/libsoc.a` | 147514 | `24c32fe27f0e5a143ec7f99e44e54bfaf42f47ce02345282fc976d8f4a079f8a` |
+| `lib/libvfs.a` | 851434 | `875bde4227175a538c9d65f9005d14057542e4b52dd518ff81ea7dc59e9151f3` |
+| `lib/libwapi.a` | 46634 | `d1b3b28ad16e2f2bdb9243e2c8015b68d92c79aec3a143f6c71bcb17f7b19c2e` |
+| `lib/libwpa_supplicant.a` | 7560296 | `a0d7922938bdb725e6083dc868a92a26e0c95dd7c0d9fe6e9ac8e8100785eb29` |
+| `ld/esp32c3.peripherals.ld` | 1078 | `0ecae5334020e7116e3c222d29cebab7de393d9812d29f4b5f86ccfcd8fb6273` |
+| `ld/esp32c3.rom.api.ld` | 2489 | `2a4850dafd1415389f3d525f534d82098a6bc45288e849d36024eedc93c99364` |
+| `ld/esp32c3.rom.eco3.ld` | 4154 | `e490f1626b4e5693ec1eab66030112c0e9978481be59eb21e0a13833280ad568` |
+| `ld/esp32c3.rom.eco7.ld` | 8175 | `4a839e7ce5637ecbea02c018575983b3e19a8f0d678cf165d4bf453a4a730be6` |
+| `ld/esp32c3.rom.ld` | 69212 | `cb602122cb97c52f32665d3ee309f4ade5190f01be0384d70d7205ed6cb8b160` |
+| `ld/esp32c3.rom.libgcc.ld` | 2568 | `5f39f099ad408b7500408684be32f12e0a6b88a7cf2a6457597af81ab485c775` |
+| `ld/esp32c3.rom.newlib-nano.ld` | 704 | `91a6019ad970eb718fb236b01314791221ac81d4d8f7e5c370e160d73e7d9a39` |
+| `ld/esp32c3.rom.newlib-time.ld` | 576 | `53aec2ffe3836250fddd161108e7751b85990a27f376528f1c5cf99b68a29f99` |
+| `ld/esp32c3.rom.newlib.ld` | 2119 | `5da934f9438f78de8798a637c502e3ec0f7f26bd9b9da38748277d3a659bc462` |
+| `ld/esp32c3.rom.version.ld` | 236 | `da6f68007ada4ad205ba9e740365e7baf8e1df7f5bca1009c5aa4363a8f26552` |
+| `ld/memory.ld` | 4287 | `7cd4e216d2189733a639686d65df9a71874e781866ec7dc1ef0428fdc5cded1a` |
+| `ld/sections.ld` | 46765 | `a97b62d704a5919f9d27ce8ac56d4afab0e3df4733a6344f644d3916b0f545f1` |
+| `include/esp_common/include/esp_assert.h` | 1599 | `9865cbe68baa22c458d3b1fa1ad34d12686d6b1e58f61b6cc10a5cb25e3c941b` |
+| `include/esp_common/include/esp_attr.h` | 7572 | `3614d96c598b6c466ff2fd985a311ff67dea6af046df41c9166cd7149dec1b44` |
+| `include/esp_common/include/esp_bit_defs.h` | 2515 | `7623c540e2b27a93f199869c948aad00db51e2015bd77f3ba2ae83520d5075a9` |
+| `include/esp_common/include/esp_compiler.h` | 1822 | `23b2b2714dbc87aa22fe413bb1d4903697c1b1839707fe106196a943cc47ec4d` |
+| `include/esp_common/include/esp_err.h` | 6733 | `c0a5e64703805b631d0eb15f402a2ee1e29a4ceca399178a0dcee4b5392aa92f` |
+| `include/esp_common/include/esp_idf_version.h` | 1520 | `7292379c910b9220f72541a671fcb8a0e74ac3df8c63174c5b584805efe58d45` |
+| `include/esp_common/include/esp_macros.h` | 4222 | `12a08d99349f31f21c89a28adb905140f6431e814cca7def193abecd0d2d09f2` |
+| `include/esp_event/include/esp_event.h` | 24533 | `65a1951e5a683a33001a284bd36290099537605cb29f1ce7a1af9b53d5e16ad6` |
+| `include/esp_event/include/esp_event_base.h` | 1378 | `c0a687d335c37b0605b94681859c3873395948642be4bcbdaf12682674cff88f` |
+| `include/esp_hw_support/include/esp_cpu.h` | 17397 | `db18524940798e9b64296e85270528f453464c08b9c94c70b237b499884e67b5` |
+| `include/esp_hw_support/include/esp_etm.h` | 5266 | `8a9b3d97e49e3e3469dc639d7cb8131f8548b873c5f4482ff364b7f157d0d4be` |
+| `include/esp_hw_support/include/esp_interface.h` | 578 | `0d982214d16c8c1fd6ebc06a546c6c62fea02a8ff106f0be0131f1047e9aaf3e` |
+| `include/esp_hw_support/include/esp_intr_alloc.h` | 13387 | `ae580510856ff94317271d0f6449c19e5169bb0cf2a5e95594b0b77d43431317` |
+| `include/esp_hw_support/include/spinlock.h` | 5821 | `e6f2b76fcb8a913ab7b88d9263a64521a797322d242486c6fb720d29aa567693` |
+| `include/esp_netif/include/esp_netif.h` | 35001 | `dd9afc0a9db37c8bed9e47f2ca0c4f3103f67f2c9256fcb49ccfccd16230d086` |
+| `include/esp_netif/include/esp_netif_defaults.h` | 9125 | `b478b796c258188ea33b7fa93f1297469907bc5af5610a5334025a9aafc4da88` |
+| `include/esp_netif/include/esp_netif_ip_addr.h` | 6154 | `864b8f37c8b7c8d9a602a96f1e02ad4d2c9c410ce7b5067654628d1e11bdb706` |
+| `include/esp_netif/include/esp_netif_types.h` | 10314 | `db7811cf7540507fce1df726aeb1d70d45d4719ed2d7f171fc8557040fac0f35` |
+| `include/esp_partition/include/esp_partition.h` | 22698 | `a215cf9ffb0a4a158f5ab7a57fd0ebc00c60e4171c04eaf1acd7d61e442ca182` |
+| `include/esp_rom/include/esp_rom_sys.h` | 3030 | `fdd5638d07eb3e157741cb1e9116cd7b6d2423c5a56d7db7643030ddc91c7d0d` |
+| `include/esp_system/include/esp_system.h` | 3816 | `14f3a693da228c652d51d4e0018ab0b040c6b1d51fb19f7540497ad158d37898` |
+| `include/esp_timer/include/esp_timer.h` | 11959 | `8fbe9a2854699ccdbe4828267d350429c4f25e74445cdc4f48e14dda000b90db` |
+| `include/esp_wifi/include/esp_private/esp_wifi_private.h` | 519 | `7f229f11a2440f03c4a1d82306680b0ae933753230c179573731c08ea2a7273c` |
+| `include/esp_wifi/include/esp_private/esp_wifi_types_private.h` | 829 | `8b8e30038743328fd07c1763420e348e0ab0e2d6e69a13d8318d9ce84724c1c1` |
+| `include/esp_wifi/include/esp_private/wifi_os_adapter.h` | 7819 | `5ce888a8d031d97446eb643c5bb77346453a30726c22060196784ed662671181` |
+| `include/esp_wifi/include/esp_wifi.h` | 62445 | `f4458bb393ee9f48dc0080c51319eed89d4ad01495b7c4c1c7649233b81f3765` |
+| `include/esp_wifi/include/esp_wifi_crypto_types.h` | 19071 | `9df00aafd381dcb3ea0254fbe5fd67c8c7058204bfa3d39b726a8a66555f28f0` |
+| `include/esp_wifi/include/esp_wifi_default.h` | 4918 | `91b4d5168f0c027d78bfa969069bfadca1c1fcb9cba738146c9f1dd3f7e12cfb` |
+| `include/esp_wifi/include/esp_wifi_he_types.h` | 15586 | `49ebdbad4f1244511956e4f514542a60e8d8c2808bb8c096f1c850d32ca3737a` |
+| `include/esp_wifi/include/esp_wifi_types.h` | 61912 | `93d316d8cf39afe6ec4748f1aa0760c66e04955766d267cd4a771306283107c0` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h` | 48287 | `23f2e6cfe55ab05c28fd73e0c065d51e2a5de56f18a3442bc19d4351d9b5802e` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/deprecated_definitions.h` | 7668 | `80616f89431b0dde70b88b68e86cf810253f1e17ca64d334572493972ce8e949` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/event_groups.h` | 34220 | `4f459f8aa39b39c9364b57fbbd4145fcd8809d9221a5cfd640e5456edea5084e` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/list.h` | 19483 | `4a556bfdc92e0950e684fefef983d139658e19229e70f8c947afa5cc10677661` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/mpu_wrappers.h` | 11279 | `e389678d4d7ca9ac2ef36b7739ac5a79bb93d972fc6a22af711a5cb83d225936` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/portable.h` | 9170 | `43da2bd0b06aada8b173dbe05d833db72fd78375cecd7cfef2361e46900bad94` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/projdefs.h` | 6570 | `412e0339f0de7ebe2f8a34fa07881580dc6803cb31bad3890a688740821ef1fc` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/queue.h` | 69307 | `0382923f7018ca7810fec4480c3694752c15ea00135533cf4702b95d855e37b3` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/semphr.h` | 51168 | `13cbe468d7f0effb3558adb40a4c5e5f29d3748b9994de2d6753c76329f62978` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/task.h` | 159157 | `a4b2b599340eaf7bf99602eb95e032d9dfbe78401e5ce9882ce7d7225c98d75c` |
+| `include/freertos/FreeRTOS-Kernel/include/freertos/timers.h` | 63840 | `5a3f211d5c915134c6044e89b1ab9e2e0115c585cde8e915f6fe2f144d327b29` |
+| `include/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos/portmacro.h` | 18742 | `a42237351f2cb9dbd7232b2f27462f6a9afee7c7a1852d9529b3fb460decff9c` |
+| `include/freertos/esp_additions/arch/riscv/include/freertos/FreeRTOSConfig_arch.h` | 2352 | `7422b6070fc6a6b52e420234cad163a0856551b6fbd7272c424a4124575ce0c0` |
+| `include/freertos/esp_additions/include/freertos/FreeRTOSConfig.h` | 12443 | `096cd0943ee2129a386dee0935cae2af4bc60ba2d76f427b7bf55799b94f3f15` |
+| `include/heap/include/esp_heap_caps.h` | 17567 | `f61d2ebff42665566e8999016c5d58b16b20556d2f38000ba2945f423cf6361f` |
+| `include/heap/include/multi_heap.h` | 7203 | `b8c42c67baa3de64cd4c6646a87f7a657b4f6db8b12e62e925362247860cbcdb` |
+| `include/newlib/platform_include/assert.h` | 1367 | `c0579173e9274566b2c0aaecaa33230f4e8d6147eac224035d83a3dcb9b46309` |
+| `include/newlib/platform_include/esp_newlib.h` | 1382 | `d910275e4c1ccb4d85c5cb848586be7b9c756081d02a8590a5bdc85d75d598e9` |
+| `include/newlib/platform_include/sys/reent.h` | 485 | `d8164754801f93cffd381fc8d7b5cca2881f96728d6f44efc02056ca29a1904a` |
+| `include/nvs_flash/include/nvs.h` | 34135 | `56cbbea9a4bf1e812a8ae93b6ca2e842fb5b8a9249e14bc0bd3f499adcac48f0` |
+| `include/nvs_flash/include/nvs_flash.h` | 10286 | `8035ade893c584923415a825ca72cd36031b57cac1247d85251d5916fa73135a` |
+| `include/riscv/include/riscv/csr.h` | 8382 | `dc9cecb40c0e3a2c063d59ad2c9a8dfc0723ed560a2d339c149d1ad83fdb6f4d` |
+| `include/riscv/include/riscv/encoding.h` | 7554 | `9b6b7e35f76ef7cda7b1de6541995b6d477cb275b40d90e4b1ac89065f9f67d2` |
+| `include/riscv/include/riscv/interrupt.h` | 3625 | `c17e27a088bfd67b1c798cec9301295bdad0fb339925ab2af2611b6efe5a0263` |
+| `include/riscv/include/riscv/rv_utils.h` | 7998 | `0aea139bbb63fda20ccad3644ef24dfde8bc03c52671465b845531daf5cb3c01` |
+| `include/riscv/include/riscv/rvruntime-frames.h` | 4321 | `7e9025f98e7f59ffcae77283f3a8839b7838e9f062ebafc1a9e0b6b38c0a2575` |
+| `include/soc/esp32c3/include/soc/assist_debug_reg.h` | 37772 | `cc9aee14754383cc5b86c83f13794644a57fb4417ac60c1cba99f74226ed23e2` |
+| `include/soc/esp32c3/include/soc/interrupt_core0_reg.h` | 48074 | `00509f52b5d6bcb7a634086feeab62fe0cfa6c240050586bc40e92549aaff16d` |
+| `include/soc/esp32c3/include/soc/interrupt_reg.h` | 33 | `782a8e17dbd5973464d2623393f012e9b0a44eecb6b5e62dc43567ffdd01ec27` |
+| `include/soc/esp32c3/include/soc/reg_base.h` | 2639 | `6efed522b833a1e8828a3ecb1a6c3c7b476b010b6eaee5d0cfa918033897ea72` |
+| `include/soc/esp32c3/include/soc/reset_reasons.h` | 3718 | `0f39a84ef1ea99c4292b9b34f2207aedb6f990d9ecd511b294574013a2af0b34` |
+| `include/soc/esp32c3/include/soc/soc.h` | 11545 | `5c3178596dde5ec57e49bfbb1d3aa6ed9b9f6f151772cd7ce83f311b97bd8992` |
+| `include/soc/esp32c3/include/soc/soc_caps.h` | 21522 | `5b2bd7cca4ffc0874675b2557c28735f88b69a94d25223567a2f13b2bc1c352c` |
+| `include/zl-libc/assert.h` | 631 | `0310cdf64f34eb5843e959917f63d55c7d226efedd0d9dd993e82f19ff842e68` |
+| `include/zl-libc/errno.h` | 255 | `deb1eb414a15999724c29c7b91c069029f466eda8340273ed0b303184be63a15` |
+| `include/zl-libc/inttypes.h` | 251 | `95a80c57ccea422b3dc5a9c4ed1eba884e039a84f8e47eb346f9dc16f3f28741` |
+| `include/zl-libc/machine/endian.h` | 774 | `3c30eb1ca9ae0dc17c99cb4635317db79a2f2d89f357c9169b41ed5a1e2f786a` |
+| `include/zl-libc/reent.h` | 199 | `0dc7bb4e189bac2ac932b01dda53a9c94557949122fd8b029f0d78d4810c8924` |
+| `include/zl-libc/stdio.h` | 1339 | `14ef9c8c21b491e4ef9e533e69bf5b81abd721ea0cc97656a4c0b9a77cf13dcb` |
+| `include/zl-libc/stdlib.h` | 516 | `595b0348e8e88bb6c613467663ac598657f7eb7ebccd82a1c1a7b77781a206a5` |
+| `include/zl-libc/string.h` | 1101 | `ff4c8c34e06dbbc7b86fc790051c5673dd5e1af46905c7f1df6564874717a9ce` |
+| `include/zl-libc/sys/param.h` | 617 | `909ff77dbc4ed990bc8bf46a7f5e6a394904e151b01e214a59eaf09758253787` |
+| `include/zl-libc/sys/queue.h` | 10417 | `608df4d5a429673802c71be2449c74e0b10b5feb07fd01622c247cb7b4a6cb92` |
+| `include/zl-libc/sys/reent.h` | 928 | `6aefbb2ffabe235eeac25a1fe5ff492c691ecc1ba7a2105e950b2dbabed65f67` |
+| `include/zl-libc/sys/types.h` | 173 | `38eeec713e60f97f24aab79a40418bafd8218257fb468a09440a01491e5f3401` |
+| `include/zl-libc/time.h` | 665 | `c51ab51a8af4a7324058a4ff054910fc6faf8658efe1b0708bafe19ec41da22e` |
+| `src/vectors.S` | 10136 | `798c9fc58440893fa43e15bccb5ea22d1a2efc5708d8048343d34c2680035301` |
+| `src/zl_esp_app.c` | 3864 | `6ac9e04512625d0ccbed8c58079dbbde81b10a62ca8d5100beadbc62ff659474` |
+| `src/zl_esp_ctype.c` | 2394 | `e0f78c1208cd3fb228c97f4bb67a64705b9ea48ad40f963530a1a80b52e2ef82` |
+| `src/zl_esp_cxx.c` | 5346 | `dc3fa72eac7e1afecd2dde90a6dd4fd2f886d66c8f34991fe5b0de757264ab09` |
+| `src/zl_esp_flash.c` | 6723 | `a60d5b030d90f107c2e7c7e5a52946d10de8d1c044813b307bf58ab6788e3715` |
+| `src/zl_esp_libc.c` | 11229 | `2b23a2f6bc464def4055b1bd60063a040a69508c8f7ee7bd9a9f87bfc5592060` |
+| `incdirs.txt` | 6263 | `eb10afa537424325d143753f49e4a2561590b608f7fbd57277e70263d03305eb` |
+| `sdkconfig` | 90074 | `454ba2f1aabb16e4742aa95f0d2214ddd9a113ed159b266d440947ffb3e0b6c6` |
+| `sdkconfig.h` | 52036 | `838c5490e75689757b8077e8a6fd86f8d30751f378ec1d5f402fcd9dee6312d7` |
+| `idf.toml` | 3370 | `0abe01506993322b3b3d298de1289cfb9ad82c227bd647e51c2380bc295a1db6` |
+| `ld/zl-esp32c3-app.ld` | 133881 | `970815409bf200b11c2563e2c4188d947a518d0d949feb84388e142740e8ffa5` |
+
+## 7 没接进来的（如实登记，不假装有）
+
+* **esp-idf 的 `riscv32-esp-elf` 工具链**（≈190 MB）：它提供 `libc.a` / `libm.a` /
+  `libstdc++.a` / `libgcc.a`。本轮**不引入**（下载体积 + 许可面都太重），改由 §5 的三个
+  文件补链接期缺的符号。**代价**：
+  * `printf` 的 `%f` / 宽字符 / locale **没有**（我们的 `vsnprintf` 只做整型/字符串/指针）；
+  * 没有文件系统（`fopen` 返回 NULL）；
+  * 时间函数返回**零时间**（未接 SNTP / RTC）；
+  * C++ 异常**不能展开**（`_Unwind_RaiseException` 直接 `abort()`）——NVS 正常路径不抛。
+* **BLE**（`libbtdm_app.a` / `libbtbb.a` / `libbt.a`）：本轮只做 WiFi，BT 的归档**没有**
+  vendor 进来（它们在同一个 `esp32c3/ld/` 与 `esp32c3/lib/` 里，要接时按同样的办法取）。
+* **`libmesh.a` / Zigbee**：不用。
+* ~~**NVS 的 `phy_init` 校准分区**：本仓库的分区表只有 `factory` app 一跳……~~
+  **已补（2026-10-19，语言层 WiFi 那一轮）**：分区表现在是 IDF 默认单 app 表的**三条**
+  （`nvs` @0x9000 +0x6000 / `phy_init` @0xF000 +0x1000 / `factory` @0x10000，见
+  `crates/zl-link/src/boot_chain.rs` 与 `spec/packages.md` §4.5.1），所以 `nvs_flash_init()`
+  能找到 data/nvs 分区、PHY 校准数据可以持久化；产物与入库的 `gen_esp32part.py` **逐字节
+  相同**。**但"`nvs_flash_init()` 在硅上真的成功、校准真的被写回"仍未验证**（见 §8：
+  这一轮真板还是进不了下载模式）。
+
+## 8 未验证（一条都不含糊）
+
+* **这一整套没有在硅上跑过**：真板（合宙 AirM2M CORE ESP32-C3，`/dev/tty.usbmodem3101`）
+  在收尾阶段**进不了下载模式**（DTR/RTS 的自动复位序列对这块板子无效：置 RTS=1 时 USB
+  设备不消失 ⇒ EN 没被拉低），因此**烧写没能执行**。现象与排查过程记在
+  `examples/wifi-scan/README.md` 的「卡点」一节。
+* 已**验证到**的边界：`zl build --boot-chain` 产出**格式合法**的合并镜像
+  （831392 B = 二级引导 17824 + 分区表 3072 + 应用 765856，偏移 0 / 0x8000 / 0x10000），
+  应用镜像 `esptool` 的字段口径（校验和/SHA-256/段表）由本仓库的实现产出；
+  ELF 里 `call_start_cpu0` / `app_main` / `zl_main` / `esp_wifi_init` /
+  `esp_wifi_scan_start` / `nvs_flash_init` / `zl_wifi_*` 全部在，未定义符号只有 3 个 **weak**。
+* **PHY 校准 / RF 参数**（`libphy.a` 的内部行为）：未验证。
+* `_ctype_` 表按 ASCII/C locale 生成：非 ASCII 的分类未验证（也没打算支持 locale）。
+* `struct _reent` 的布局是**最小替身**（只有 `_errno`）：若哪天有代码按 newlib 的真实布局
+  访问字段，这里必须换成真定义（见 `include/zl-libc/sys/reent.h` 的头注释）。

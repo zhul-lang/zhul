@@ -1,0 +1,43 @@
+{
+  "note": "本文件由 `python3 tools/backend-compare.py --write` 在**本机生成**；build_seconds_median / size_bytes / interp_steps 含本机数值（随 CPU、C 编译器与链接器版本变化），只能在同一台机器上横向比较，不是跨机性能基线（基线见 tools/perf-baseline.json）；support 与 model 取自仓库内的能力矩阵与独立模型，与机器无关。",
+  "kernel": "examples/bench-kernel/main.zl",
+  "backends": [
+    {
+      "backend": "clang",
+      "ok": true,
+      "build_seconds_median": 1.9184310840209946,
+      "size_bytes": 710,
+      "interp_steps": null,
+      "result_r0": null
+    },
+    {
+      "backend": "zl",
+      "ok": true,
+      "build_seconds_median": 2.4608949170215055,
+      "size_bytes": 710,
+      "interp_steps": 6061,
+      "result_r0": 47574
+    }
+  ],
+  "support": {
+    "both": 49,
+    "only_clang": 48,
+    "only_zl": 0,
+    "neither": 4,
+    "only_clang_examples": [
+      "外设声明与引脚绑定（经板级包）",
+      "引脚能力不符：编译期报 E9010",
+      "外设配置参数拼错：报 E9210",
+      "外设访问在 zl 后端：明确报 E8002",
+      "外设句柄作函数参数",
+      "外设事件 `on <句柄>.<事件>`",
+      "`panic \"消息\"`（显式停机）",
+      "`test \"…\" { }` 块的**运行**（`zl test`）"
+    ]
+  },
+  "model": {
+    "expected": 47574,
+    "zl_result": 47574,
+    "agree": true
+  }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "zl-probe-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "探针后端的共享契约：统一报告、可注入的串口传输层、读回逐字节比对与后端注册表类型（不含任何厂商协议实现）"
+
+[dependencies]
+zl-diag.workspace = true
+zl-json.workspace = true
+# 芯片包 / 板级包的**事实**（`facts`）：只读包里写好的数据，不解释任何协议。
+# 依赖方向仍是单向的（`zl-pkg` 不依赖探针层），不成环。
+zl-pkg.workspace = true
+# 串口传输层（`serial_bootloader` 的真串口实现）。**不是新依赖**：`probe-rs` 本来就依赖它，
+# 它已经在 Cargo.lock 的依赖图里。特性与 `probe-rs` 一致（`default-features = false`），
+# 不拉 Linux 的 libudev 系统库。
+serialport = { version = "4.10", default-features = false, features = ["usbportinfo-interface"] }
+
+[lints]
+workspace = true

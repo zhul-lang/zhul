@@ -1,0 +1,41 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.9）
+#
+# 后端 = "serial-bootloader"（**与 STM32 AN3155 / ESP32-C3 同一个后端取值**：字节都从同一条
+# 串口线出去），协议 = "wch-isp"（WCH 的 ISP 下载协议）：`57 AB` 请求帧 / `55 AA` 应答帧 +
+# 命令码 `0xA1` IDENTIFY / `0xA2` ISP_END / `0xA3` ISP_KEY / `0xA4` ERASE / `0xA5` PROGRAM /
+# `0xA6` VERIFY / `0xA7` READ_CONFIG / `0xAB` DATA_READ / `0xC5` SET_BAUD，
+# 逐帧照 `ch32-rs/wchisp` 的原文（入库副本在 vendor/，URL + ref + SHA-256 见 SOURCE），
+# 另有第二份**独立**实现（COKPOWEHEU/wch-isp，C）与 CH55xtool 交叉核对同一组帧。
+#
+# 实现：crates/zl-wch-isp/src/lib.rs（每个常量都标了文件与行号）。
+# **每型号的硬件事实不在这里**：`device_type` / `chip_id` / 进下载模式的条件 / 串口引脚，
+# 写在芯片包的 `[boot.wch-isp]`（CH59x 的来源是 wchisp 的 devices/0x22-CH59x.yaml 与 WCH 官方
+# 《CH592EVT Evaluation Board Manual》§4；CH32V003 的来源是 wchisp 的 devices/0x21-CH32V00x.yaml
+# 与 WCH 官方《CH32V00x Evaluation Board Reference》V1.3 §3.3 + CH32V003 RM V1.6）—— 拿不到就
+# 点名报错（E9320 + missing=boot.wch-isp），**不套用别的型号**（CH591 是 0x91、CH592 是 0x92、
+# CH32V003F4P6 是 0x30；而且 CH32V003 **没有下载引脚**，见 notes）。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它（会提示一句）。
+
+[probe]
+name       = "zhul/wch-isp"
+backend    = "serial-bootloader"
+protocol   = "wch-isp"
+artifact   = "bin"          # 按字节写：吃 `zl build` 产出的 app.bin
+interface  = "uart"
+
+# 支持的能力（spec/probes.md §2）：
+#   flash  = ISP_KEY → ERASE → 逐块 PROGRAM（56 B/块，末块补到 8 的倍数）→ 收尾空写
+#   verify = ISP_KEY → 逐块 VERIFY —— **比对在芯片里做**（本协议没有"读 CodeFlash"的命令，
+#            报告里 verifyMethod = "wch-isp-chip-verify"、readbackChecked = false 如实写清）
+#   reset  = ISP_END reason=1（复位并跑用户程序）
+#   read   = DATA_READ，**只读 DataFlash**（芯片内部数据区，0 起算的区域偏移）
+#   erase  = ERASE，整片 CodeFlash（扇区数 = flash_len / 1024，下限 8）
+# **没有 halt/run/step/regs/bp/debug/write**（ISP 下载协议没有调试通道，也没有任意写内存的
+# 命令）—— 问就是点名 E9308，**不静默换动作**。
+# **不声明内置 USB 下载**：那条路是 WCH 自有 vendor USB 设备（VID 0x4348/0x1A86 + PID 0x55E0），
+# 要引 libusb 一类的新依赖（本仓库硬规矩：离线即可构建、不加依赖）⇒ 本后端只做串口。
+capabilities = ["flash", "verify", "reset", "read", "erase"]
+
+notes = "WCH ISP 串口下载，**每型号事实全在芯片包的 `[boot.wch-isp]`**，本包一条也不写死：①CH59x（本包按 CH592F 接）= 进下载模式 **PB22 接地 → 上电/复位 → 松开**（WCH《CH592EVT Evaluation Board Manual》§4）、串口 UART1 **PA9(TX)/PA8(RX)**、115200 8N1；②CH32V003F4P6（`chip_id 0x30` / `device_type 0x21`）= **没有下载引脚**（wchisp README：「ISP bootloader entry cannot be controlled via external pin state at reset」），进 BOOT 只能由用户区代码置 `FLASH_STATR.MODE=1` 后软复位（RM V1.6 §16.3.4 p.173）或冷上电按 `USER.START_MODE`（§16.5 p.180），串口 USART1 **PD5(TX)/PD6(RX)**、115200 8N1（官方《CH32V00x Evaluation Board Reference》V1.3 §3.3 p.7）。flash 只擦写、**不跳转**（`reset` 才是 ISP_END reason=1）。CodeFlash **读不回来**（协议里没有读 CodeFlash 的命令）⇒ verify 走芯片内部比对。内置 USB 下载未做（缺依赖，问就点名 E9320）。`--dry-run` 的计划与 `E9321`/`E9322` 的提示里的进法与引脚**逐字来自芯片包**（不写死任何一个型号）。"

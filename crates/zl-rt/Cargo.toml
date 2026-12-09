@@ -1,0 +1,15 @@
+[package]
+name = "zl-rt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "项目 manifest 与板级包解析、启动文件、时钟 / SysTick 生成、链接脚本生成"
+
+[dependencies]
+zl-diag.workspace = true
+# RP2040 / RP2350 的**引导 ROM 契约**（二级引导槽位与校验和、IMAGE_DEF）：Step 3 起在独立 crate。
+zl-rp-boot.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,48 @@
+// zhul/ws2812 的最小示例（**真机档**）：
+//   zl build --target thumbv7m-none-eabi examples/ws2812-rgb/main.zl
+//
+// 接线：WS2812B 的 DIN → BluePill 的 **PA7（SPI1_MOSI）**；SCK（PA5）**不用接**。
+//       LED 用独立 5V 电源，地与 BluePill 共地。
+//       ⚠️ F103 输出 3.3V，而 WS2812B（5V 供电）的 VIH = 3.5V —— 可能不够，
+//          要可靠需电平转换（未验证，见包 README）。
+//
+// **真板未验证**：本机没有 WS2812B 灯珠，也没有逻辑分析仪 —— 这里只证明
+// "SPI 帧编码 / 临界区 / 复位等待"在生成物与宿主档都对，不证明灯真的亮。
+
+import "st/stm32f103c8t6" as chip
+import "zhul/ws2812" as ws
+
+// **必须 2.25 MHz、mode 0**：hz 只是请求值，F103 的 BR 分频实际给 2.25 MHz
+// （`zl_f1_spi_br` 取不超过请求值的最小分频）。SCK 无用途，数据在 MOSI。
+periph bus: Spi.Master(hz = 2_250_000, mode = 0) on chip.pa7
+
+state Blink = {
+  r: u8 = 0x20u8
+  g: u8 = 0x00u8
+  b: u8 = 0x00u8
+}
+
+every 1s {
+  let rgb: u8[24] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  rgb[0] = state.r
+  rgb[1] = state.g
+  rgb[2] = state.b
+  let rc: u8 = ws.send_pixels(bus, 1u8, rgb)
+  if rc != ws.OK {
+    // 参数/灯珠数错误是**具名错误码**；示例选择点名停机，绝不静默
+    panic "WS2812 发帧失败：参数越界或灯珠数超限（见 zhul/ws2812 的 OK/ERR_*）"
+  } else { }
+  // 颜色缓慢变化：R→G→B→R（每次只加一档，避免溢出用 +%）
+  if state.r > 0u8 {
+    state.r = state.r -% 1u8
+  } else if state.g < 0x20u8 {
+    state.g = state.g +% 1u8
+  } else if state.b < 0x20u8 {
+    state.b = state.b +% 1u8
+  } else {
+    state.r = 0x20u8
+    state.g = 0u8
+    state.b = 0u8
+  }
+}

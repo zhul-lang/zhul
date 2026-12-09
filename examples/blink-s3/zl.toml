@@ -1,0 +1,13 @@
+# ESP32-S3（Xtensa LX7）下译链路的端到端样本（走自研后端 `zl-cgen-xtensa`）。
+[package]
+name        = "examples/blink-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 GPIO45 电平序列：Xtensa 自研后端（MIR→机器码→Intel HEX）的端到端样本"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "gpio", "blink", "codegen"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

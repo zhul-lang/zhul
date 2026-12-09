@@ -1,0 +1,243 @@
+// zhul/sg90 —— SG90（TowerPro 9g 模拟舵机）的协议侧驱动
+//
+// 分工（与其它 driver 包一致）：
+//   · 本包只描述**器件协议**：角度 ↔ 脉宽、脉宽 → 50Hz 下的占空比、行程边界与具名错误码。
+//   · 不认识芯片包/板级包：`set_angle` / `set_pulse_us` 收一个 **`Pwm` 句柄**
+//     （真机档由芯片包的 `zl_pwm_init_pin` / `zl_pwm_write_pin` 落到定时器通道）。
+//   · **调用方必须声明 `Pwm(hz = 50)`**：语言层没有"读取句柄配置"的方法，本包无法在
+//     运行期验证句柄的频率。这是如实登记的限制；`set_angle_at` / `set_pulse_us_at`
+//     收显式 `hz` 并拒绝非 50Hz（`ERR_BAD_HZ`），给"用别的周期"的调用方一条点名路。
+//
+// ── 器件事实与出处（同目录 vendor/SG90-Servo-Handsontec.pdf）──────────────────
+//   Handson Technology《SG90 TowerPro Micro Servo Motor》User Guide（SKU EMH1140），
+//   6 页；SHA-256 7ac9770130ab9dd38ad573197ca802e0d0213be02ee3de7250041896b370bb7d。
+//   · **Pulse Width: 500-2400 µs**（p.1「Brief Data」）——这是本包行程端点的唯一依据。
+//   · "Position 0 (1.5ms pulse) is middle, 90 (~2ms pulse) is all the way to the right,
+//     -90 (~1ms pulse) is all the way to the left."（p.2「Electrical Control Signal」）
+//     ⇒ 中位 **1500 µs**、两端 **-90° / +90°** 有出处；**500/2400 是器件的脉宽行程**，
+//     1ms/2ms 是同一页的"~"近似值（两者不矛盾：500–2400 包含 1–2ms）。
+//   · Dead band width: 1 µs（p.1）—— 这是**手册写的数字**，本包不用它做分辨率承诺
+//     （真正的分辨率受 `Pwm.set(percent)` 的整百分比限制，见下）。
+//   · 0.1 sec/60° @ 4.8V（p.1）—— 速度只用于说明"不是连续旋转舵机"，不影响脉宽。
+//   · **50 Hz（20 ms 周期）不在 Handsontec 这份用户指南里**。第二个公开来源：
+//     M5Stack 的 SG90 文档（https://docs.m5stack.com/en/accessory/SG90_Servo）：
+//     "The commonly used pulse width is 1-2ms ... working at 50Hz."（取回 2026-10-18）
+//     ⇒ 本包 `SERVO_HZ = 50`，并**如实标注**：这是模拟舵机的通用帧率 + 第二来源，
+//     不是 TowerPro 原厂数据手册的原文。
+//   · **未找到 TowerPro 原厂且给出脉宽的 PDF**：TowerPro/经销商版本只给
+//     "0.1sec/60deg、1.8kg·cm、4.8V"一类参数（见 vendor 里那份用户指南的 p.1），
+//     没有逐度的脉宽表 ⇒ **中间角度的映射是分段线性插值，不是逐度标定**。
+//
+// ── 映射（有出处的是端点，中间是插值）─────────────────────────────────────
+//   -90° → 500 µs、0° → 1500 µs、+90° → 2400 µs；两侧分别线性：
+//     负侧 `1500 + deg × 1000 / 90`（-90 → 500）
+//     正侧 `1500 + deg × 900 / 90`（+90 → 2400）
+//   为什么两侧斜率不同：手册只说"~1ms / 1.5ms / ~2ms"，而脉宽行程明确是 500–2400 µs。
+//   把 +90 定成 2400（行程端点）而不是 2000（"~2ms"），是为了**不超出器件行程**；
+//   代价是正侧每度 10 µs。这一取舍写在 README/SOURCE 里，不藏在代码里。
+//
+// ── 占空比的真实分辨率（**必须点名，不许假装精确**）──────────────────────────
+//   语言层 `Pwm.set(percent: u8)` 只有 **整百分比**。50 Hz 的周期是 20000 µs
+//   ⇒ 1% = 200 µs。本包按四舍五入把脉宽换成百分比，实际脉宽最大偏差 **±100 µs**
+//   （约 ±9°，按上面 10 µs/° 的正侧斜率）。这是语言层的能力边界，不是本包的"优化"；
+//   要更细就得给 `Pwm` 加"占空比按 1/10000 或按比较计数值设置"的方法（未做）。
+//   `duty_percent` / `pulse_from_duty` 两个纯函数把这个量化过程**显式**写出来，
+//   测试逐点断言，不靠"差不多"。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 maxim/ds18b20 的同一段注释）──
+periph servo: Pwm(hz = 50)
+
+/// 舵机的帧率（Hz）。出处见文件头：Handsontec 只给脉宽；50 Hz 来自 M5Stack 的 SG90 文档。
+pub const SERVO_HZ: u32 = 50
+/// 50 Hz 的周期（µs）：1_000_000 / 50 = 20000。
+pub const PERIOD_US: u32 = 20_000
+
+/// 脉宽行程的下端（µs）—— Handsontec User Guide p.1「Pulse Width: 500-2400 µs」
+pub const PULSE_MIN_US: u16 = 500
+/// 中位（0°）脉宽（µs）—— 同指南 p.2「Position 0 (1.5ms pulse) is middle」
+pub const PULSE_MID_US: u16 = 1500
+/// 脉宽行程的上端（µs）—— 同指南 p.1「Pulse Width: 500-2400 µs」
+pub const PULSE_MAX_US: u16 = 2400
+
+/// 角度行程的下端（度）—— 同指南 p.2「-90 (~1ms pulse) is all the way to the left」
+pub const ANGLE_MIN: i16 = -90
+/// 角度行程的上端（度）—— 同指南 p.2「90 (~2ms pulse) is all the way to the right」
+pub const ANGLE_MAX: i16 = 90
+
+/// 具名返回码
+pub const OK: u8 = 0
+/// 角度超出 -90..=90（不夹取、不当作 0）
+pub const ERR_BAD_ANGLE: u8 = 0xE1
+/// 脉宽超出 500..=2400 µs（不夹取）
+pub const ERR_BAD_PULSE: u8 = 0xE2
+/// 帧率不是 50 Hz（只有 50 Hz 的占空比换算有出处）
+pub const ERR_BAD_HZ: u8 = 0xE3
+
+/// 角度是否在行程内。
+pub fn angle_ok(deg: i16) -> bool {
+  deg >= ANGLE_MIN and deg <= ANGLE_MAX
+}
+
+/// 脉宽是否在行程内（500..=2400 µs）。
+pub fn pulse_ok(us: u16) -> bool {
+  us >= PULSE_MIN_US and us <= PULSE_MAX_US
+}
+
+/// 帧率是否受支持（只有 50 Hz：占空比换算依赖 20 ms 周期）。
+pub fn hz_ok(hz: u32) -> bool {
+  hz == SERVO_HZ
+}
+
+/// 角度 → 脉宽（µs）。越界 **点名 panic**（不夹取、不返回 0 糊过去）。
+///
+/// 端点有出处（500 / 1500 / 2400）；中间是分段线性插值，见文件头。
+pub fn pulse_us(deg: i16) -> u16 {
+  if not angle_ok(deg) {
+    panic "SG90 角度越界：必须在 -90..=90 度（数据手册的行程；不夹取）"
+  } else { }
+  if deg < 0i16 {
+    (PULSE_MID_US as i32 + (deg as i32) * 1000i32 / 90i32) as u16
+  } else {
+    (PULSE_MID_US as i32 + (deg as i32) * 900i32 / 90i32) as u16
+  }
+}
+
+/// 脉宽 → 50 Hz 下的**四舍五入**整百分比（`Pwm.set` 的唯一入口格式）。
+///
+/// 例：500 → 3（600 µs）、1500 → 8（1600 µs）、2400 → 12（2400 µs）。
+/// 越界 **点名 panic**（调用方若要返回值用 `set_pulse_us` 的具名错误码）。
+pub fn duty_percent(us: u16) -> u8 {
+  if not pulse_ok(us) {
+    panic "SG90 脉宽越界：必须在 500..=2400 微秒（不夹取）"
+  } else { }
+  (((us as u32) * 100u32 + (PERIOD_US / 2u32)) / PERIOD_US) as u8
+}
+
+/// 百分比 → 该百分比在 50 Hz 下的实际脉宽（µs）：`percent × 200`。
+///
+/// 用于把"量化后的真实波形"写进日志/断言，而不是拿请求值当实际值。
+pub fn pulse_from_duty(percent: u8) -> u16 {
+  ((percent as u32) * PERIOD_US / 100u32) as u16
+}
+
+/// 纯函数：角度 → **实际会写进 `Pwm.set` 的百分比**（含越界 panic）。
+pub fn angle_to_duty(deg: i16) -> u8 {
+  duty_percent(pulse_us(deg))
+}
+
+/// 纯函数：角度在 50 Hz 下**实际输出**的脉宽（量化之后，µs）。
+///
+/// 例：0° 请求 1500 µs，量化成 8% ⇒ 实际 1600 µs（偏差 +100 µs）。
+pub fn actual_pulse_us(deg: i16) -> u16 {
+  pulse_from_duty(angle_to_duty(deg))
+}
+
+/// 设置角度（度）。返回 `OK` 或具名错误码；**越界不写寄存器**。
+///
+/// 调用方必须把句柄声明成 `Pwm(hz = 50)`（本包无法运行期读句柄配置；
+/// 要显式校验帧率用 `set_angle_at`）。
+pub fn set_angle(dev: Pwm, deg: i16) -> u8 {
+  if not angle_ok(deg) {
+    ERR_BAD_ANGLE
+  } else {
+    dev.set(angle_to_duty(deg))
+    OK
+  }
+}
+
+/// 设置脉宽（µs）。返回 `OK` 或具名错误码；**越界不写寄存器**。
+pub fn set_pulse_us(dev: Pwm, us: u16) -> u8 {
+  if not pulse_ok(us) {
+    ERR_BAD_PULSE
+  } else {
+    dev.set(duty_percent(us))
+    OK
+  }
+}
+
+/// 设置角度，并**显式校验帧率**（只接受 50 Hz）。返回 `OK` / `ERR_BAD_HZ` / `ERR_BAD_ANGLE`。
+pub fn set_angle_at(dev: Pwm, hz: u32, deg: i16) -> u8 {
+  if not hz_ok(hz) {
+    ERR_BAD_HZ
+  } else if not angle_ok(deg) {
+    ERR_BAD_ANGLE
+  } else {
+    dev.set(angle_to_duty(deg))
+    OK
+  }
+}
+
+/// 设置脉宽，并**显式校验帧率**（只接受 50 Hz）。
+pub fn set_pulse_us_at(dev: Pwm, hz: u32, us: u16) -> u8 {
+  if not hz_ok(hz) {
+    ERR_BAD_HZ
+  } else if not pulse_ok(us) {
+    ERR_BAD_PULSE
+  } else {
+    dev.set(duty_percent(us))
+    OK
+  }
+}
+
+// ── 测试（`zl test`；纯函数 + 边界，不需要硬件）─────────────────────────────
+
+test "角度 → 脉宽：三个有出处的点（-90→500 / 0→1500 / +90→2400）" {
+  assert pulse_us(-90i16) == 500u16
+  assert pulse_us(0i16) == 1500u16
+  assert pulse_us(90i16) == 2400u16
+  // 区间内单调不减（分段线性）
+  assert pulse_us(-45i16) == 1000u16
+  assert pulse_us(45i16) == 1950u16
+  assert pulse_us(-1i16) <= pulse_us(0i16)
+  assert pulse_us(0i16) <= pulse_us(1i16)
+}
+
+test "角度边界：-91 / +91 / 量程外都是 angle_ok = false（不夹取）" {
+  assert angle_ok(-90i16)
+  assert angle_ok(90i16)
+  assert not angle_ok(-91i16)
+  assert not angle_ok(91i16)
+  assert not angle_ok(32767i16)
+  assert not angle_ok(-1000i16)
+}
+
+test "脉宽边界：500 与 2400 合法，499 与 2401 非法" {
+  assert pulse_ok(500u16)
+  assert pulse_ok(1500u16)
+  assert pulse_ok(2400u16)
+  assert not pulse_ok(499u16)
+  assert not pulse_ok(2401u16)
+  assert not pulse_ok(0u16)
+  assert not pulse_ok(20000u16)
+}
+
+test "50Hz 的占空比：500→3% / 1500→8% / 2400→12%，实际脉宽 600 / 1600 / 2400" {
+  assert SERVO_HZ == 50u32
+  assert PERIOD_US == 20_000u32
+  assert duty_percent(500u16) == 3u8
+  assert duty_percent(1500u16) == 8u8
+  assert duty_percent(2400u16) == 12u8
+  assert pulse_from_duty(3u8) == 600u16
+  assert pulse_from_duty(8u8) == 1600u16
+  assert pulse_from_duty(12u8) == 2400u16
+  // 量化误差的最大值：每个输出点与请求值的差 ≤ 100 µs
+  assert pulse_from_duty(duty_percent(500u16)) - 500u16 <= 100u16
+  assert pulse_from_duty(duty_percent(1500u16)) - 1500u16 <= 100u16
+  assert pulse_from_duty(12u8) == 2400u16
+}
+
+test "角度量化后的实际脉宽：0° 是 1600 µs（请求 1500，+100），±90° 见端点" {
+  assert actual_pulse_us(0i16) == 1600u16
+  assert actual_pulse_us(-90i16) == 600u16
+  assert actual_pulse_us(90i16) == 2400u16
+  assert angle_to_duty(0i16) == 8u8
+  assert angle_to_duty(-90i16) == 3u8
+  assert angle_to_duty(90i16) == 12u8
+}
+
+test "帧率判据：只有 50 Hz 受支持（0 / 60 / 400 都是 false）" {
+  assert hz_ok(50u32)
+  assert not hz_ok(0u32)
+  assert not hz_ok(60u32)
+  assert not hz_ok(400u32)
+}

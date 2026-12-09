@@ -1,0 +1,733 @@
+// aosong/dht —— 奥松（Aosong）DHT11 / DHT22（AM2302）单总线温湿度驱动
+//
+// 一个包管两个型号：**协议骨架相同**（主机拉低起始 → 响应 80µs 低 + 80µs 高 →
+// 40 位、高位先出、8 位校验和），但**起始低电平、数据布局与出厂精度不同** ⇒
+// 型号是 `read()` 的参数（`MODEL_DHT11` / `MODEL_DHT22`），不是"猜"出来的。
+//
+// 器件事实（逐条来自同目录 vendor/ 里的公开数据手册；页码与 SHA-256 见 SOURCE）：
+//   · DHT11（Aosong《DHT11 Product Manual》英文版；另一份 2022-12 中文版交叉核对）
+//       起始：主机拉低 **≥18ms**（英文版 p.6；中文版表 7：Tbe 18–30ms、典型 20ms）
+//       响应：**80µs 低 + 80µs 高**（英文版 p.6；中文版表 6/表 7：低 78–88µs、
+//             高 80–92µs、典型 83/87µs —— 两者的**窗口**本包都接受）
+//       位：低 **50µs**（中文版表 7：50–58µs）；高 **26–28µs = 0 / 70µs = 1**
+//             （英文版 p.7；中文版表 7：TH0 23–27µs、TH1 68–74µs）
+//       40 位 = 湿度整数 + 湿度小数 + 温度整数 + 温度符号/小数 + 校验和
+//             （英文版 p.5；中文版 §5.2 表 6、§5.2 算例）
+//       精度：±5 %RH、±2 ℃（英文版 p.2；中文版表 1/表 3）
+//       采样间隔：**≥2s**（英文版 p.3「Sampling period ... greater than 2 seconds」；
+//             中文版表 2 TS 最小 2s、§5.1 注 2「通信最小间隔时间为 2s」）
+//   · DHT22 / AM2302（Aosong《DHT22 (AM2302)》英文版 +《数字温湿度传感器 AM2302》中文版）
+//       起始：主机拉低 **≥1ms**（英文版 p.6「must beyond at least 1ms」；中文版 p.4
+//             的老版本文写 **500µs** —— 两份不一致，本包取**更严的 ≥1ms**，见 SOURCE）
+//       响应：**80µs 低 + 80µs 高**（英文版 p.7；中文版 p.4）
+//       位：低 **50µs**；高 **26–28µs = 0 / 70µs = 1**（英文版 p.8–p.9；中文版 p.4）
+//       16 位湿度（0.1 %RH）+ 16 位温度（0.1 ℃、**最高位 = 符号位**）+ 8 位校验和
+//             （中文版 p.3「当温度低于 0℃ 时温度数据的最高位置 1」+ 例：-10.1℃ =
+//              0x8065；英文版 p.5 的字段布局）
+//       精度：±2 %RH、<±0.5 ℃（中文版 p.2；英文版 p.2 同量级）
+//       采样间隔：**≥2s**（中文版 p.5；英文版 p.9「>2 second」）
+//
+// **任务书里 DHT11 写的是"采样间隔 ≥1s"**：本包实现 2s —— 两份入库手册都写 2s
+// （英文版 p.3、中文版表 2/§5.1），2s 也满足"≥1s"这条更强的约束；依据写进 SOURCE，
+// 没有凭记忆取 1s。
+//
+// 解码选择（都点名，不夹取）：
+//   · DHT11 的湿度低字节按 **0.1 %RH**、温度低字节（去掉符号位）按 **0.01 ℃** 解释 ——
+//     依据是中文版 §5.2 的算例：`34H + 01H = 52.1 %RH`、`18H + 8CH = -24.12 ℃`
+//     （`0x8C` 的最高位是符号，低 7 位 `0x0C` = 12 ⇒ 24.12）。常见 DHT11 的这两个
+//     字节恒为 0（英文版 p.5「the fractional portion ... is 0」），于是退化成整数。
+//   · DHT22 的温度按 **二进制补码的符号位**（中文版 p.3）：最高位 1 ⇒ 负；
+//     数值 = `低 15 位 × 0.1 ℃`。湿度 = 16 位无符号 × 0.1 %RH。**不夹取**到 0..100 %RH
+//     或 -40..80 ℃：传感器读数是事实，越界由调用方判（`range_ok` 只给判据，不改值）。
+//
+// API（状态由调用方持有，包静态 RAM = 0）：
+//   `pub type St = u32[2]`    —— `st[ST_LAST_US]` 上次通信开始时刻、`st[ST_PRIMED]` 有没有读过
+//   `pub type Out = i32[2]`   —— 成功时写 `out[OUT_RH]`/`out[OUT_T]`（毫单位）
+//   `read(line, model, inout st, inout out) -> u8` 返回具名状态：
+//     `OK` / `NO_RESPONSE` / `BUS_TIMEOUT` / `BAD_CHECKSUM` / `TOO_SOON` / `BAD_MODEL`
+//   **失败时 `out` 一个字节都不写**（不静默塞 0 或旧值）；`TOO_SOON` 连总线都不碰。
+//
+// ⚠️ **真器件一律未验证**：本机没有 DHT11/DHT22，也没有逻辑分析仪。宿主档用
+//   「假微秒时钟 + 假波形回放（FakeGpio.onewire_wave）」把起始/响应/40 位脉宽/
+//   校验和逐微秒断言；真机档只证明能编进固件（`llvm-nm -u` 空、包静态 RAM 0）。
+//   真板上的上拉、边沿、传感器实际脉宽分布都没有硅上数据。
+
+// ── 型号 ───────────────────────────────────────────────────────────────────
+/// DHT11：起始低 ≥18ms，8 位整数 + 小数布局，±5 %RH / ±2 ℃。
+pub const MODEL_DHT11: u8 = 11
+/// DHT22 / AM2302：起始低 ≥1ms，16 位 0.1 布局（温度最高位是符号），±2 %RH / ±0.5 ℃。
+pub const MODEL_DHT22: u8 = 22
+
+// ── 状态码（具名；不是布尔，也不是"猜一个值"）─────────────────────────────
+pub const OK: u8 = 0
+/// 释放总线后响应窗口内没有低电平（没器件 / 接线错 / 传感器没上电）。
+pub const NO_RESPONSE: u8 = 1
+/// 等边沿时总线一直停在对面电平（拉死 / 不是 DHT / 响应不合格）。
+pub const BUS_TIMEOUT: u8 = 2
+/// 40 位收到了，但第 5 字节 != 前 4 字节之和（改一位就抓得住）。
+pub const BAD_CHECKSUM: u8 = 3
+/// 采样间隔未到：**不阻塞**、不碰总线，直接返回。
+pub const TOO_SOON: u8 = 4
+/// 型号参数不是 DHT11/DHT22（不猜默认型号）。
+pub const BAD_MODEL: u8 = 5
+
+// ── `St` / `Out` 的下标与常量 ─────────────────────────────────────────────
+/// `St[ST_LAST_US]`：上一次通信**开始**的 µs 时刻（`us_now()` 同一时基）。
+pub const ST_LAST_US: u8 = 0
+/// `St[ST_PRIMED]`：0 = 还没通信过；1 = 上一次通信的时刻有效。
+pub const ST_PRIMED: u8 = 1
+/// `Out[OUT_RH]`：相对湿度，**毫 %RH**（55.5 %RH ⇒ 55500）。
+pub const OUT_RH: u8 = 0
+/// `Out[OUT_T]`：温度，**毫 ℃**（-12.3 ℃ ⇒ -12300）。
+pub const OUT_T: u8 = 1
+
+/// 驱动状态仓（调用方持有；2 × u32 = 8 字节，包静态 RAM 0）。
+pub type St = u32[2]
+/// 读出的两个量（毫 %RH / 毫 ℃；成功时才写）。
+pub type Out = i32[2]
+/// 一帧的 5 个字节（湿度高/低、温度高/低、校验和）。
+pub type Raw = u8[5]
+/// 40 位（高位先出；下标 0 是第 1 位）。
+pub type Bits = u8[40]
+
+// 仅本文件末尾 `test` 块 `bind` 用（不被应用继承）：DHT 的 DATA 是**一条双向线**，
+/// 主机要拉低起始、再释放后读；电气上是开漏 + 外部上拉（两份手册的典型电路都要求
+/// 主机 I/O 配置为开漏/输入切换）。测试里 `bind line = FakeGpio()` 把它换成替身，
+/// 所以这个 periph 声明不会进生产代码。
+periph line: Gpio.OpenDrain
+
+// ── 时序常量（出处见文件头；数值都有页码）────────────────────────────────
+/// DHT11 起始低电平：≥18ms（英文版 p.6；中文版表 7 Tbe 18–30ms）。取 18000µs。
+pub const START_LOW_DHT11_US: u32 = 18_000
+/// DHT22 起始低电平：≥1ms（英文版 p.6）。取 1000µs（中文旧版写 500µs，取更严的）。
+pub const START_LOW_DHT22_US: u32 = 1_000
+/// 采样间隔：≥2s（DHT11 英文版 p.3 / 中文版表 2；DHT22 中文版 p.5 / 英文版 p.9）。
+pub const MIN_INTERVAL_US: u32 = 2_000_000
+/// 响应低电平的典型值（两份手册都写 80µs；DHT11 中文版给 78–88µs）。
+pub const RESP_LOW_TYP_US: u16 = 80
+/// 响应高电平的典型值（两份手册都写 80µs；DHT11 中文版给 80–92µs）。
+pub const RESP_HIGH_TYP_US: u16 = 80
+/// 响应宽度的接受窗口下限：70µs（覆盖 DHT11 中文版的 78µs 与 DHT22 的 80µs）。
+pub const RESP_MIN_US: u16 = 70
+/// 响应宽度的接受窗口上限：100µs（覆盖 DHT11 中文版的 92µs）。
+pub const RESP_MAX_US: u16 = 100
+/// 释放总线后等响应低电平的窗口：200µs。手册说主机等 20–40µs（两份 p.4/p.6），
+/// 200µs 只用于"确认真没有响应"，不与后面的 80µs 响应混淆。
+pub const RESP_WAIT_US: u16 = 200
+/// 量响应低/高宽度时的上界：150µs（80µs 的 1.8 倍；超过 ⇒ 总线被拉死 = BUS_TIMEOUT）。
+pub const RESP_EDGE_MAX_US: u16 = 150
+/// 每位起始低电平的典型值：50µs（DHT22 中文版 p.4；DHT11 中文版表 7 TLOW 50–58µs）。
+pub const BIT_LOW_TYP_US: u16 = 50
+/// 0 位的最大高电平：28µs（DHT22 英文版 p.8 `26-28us`；DHT11 英文版 p.7 同）。
+pub const BIT_HIGH0_MAX_US: u16 = 28
+/// 1 位的典型高电平：70µs（DHT22 英文版 p.9；DHT11 英文版 p.7）。
+pub const BIT_HIGH1_TYP_US: u16 = 70
+/// 判 0/1 的采样点：上升沿之后 **40µs**。
+///
+/// 为什么是 40：0 位的高电平到 28µs（中文版 DHT11 最小 23µs）就结束，之后是下一位
+/// 的 50µs 低电平；1 位的高电平到 68–74µs。40µs 落在 **(28, 68)** 中间，两边余量
+/// 12µs / 28µs。这不是"经验值"，是两根手册给出的区间之间取中点附近的确定判据。
+pub const BIT_SAMPLE_US: u32 = 40
+/// 等"低电平结束、上升沿到来"的上界：80µs（50–58µs 的 1.4 倍）。
+pub const BIT_LOW_MAX_US: u16 = 80
+/// 等"高电平结束、下一位低电平到来"的上界：100µs（70–74µs 的 1.35 倍）。
+pub const BIT_HIGH_MAX_US: u16 = 100
+
+/// 型号参数认得吗（只认 11 / 22；别的**点名** BAD_MODEL，不猜）。
+pub fn model_ok(model: u8) -> bool {
+  model == MODEL_DHT11 or model == MODEL_DHT22
+}
+
+/// 该型号的起始低电平（µs）；未知型号返回 0（`read` 会先报 BAD_MODEL，不会用到 0）。
+pub fn start_low_us(model: u8) -> u32 {
+  if model == MODEL_DHT11 {
+    START_LOW_DHT11_US
+  } else if model == MODEL_DHT22 {
+    START_LOW_DHT22_US
+  } else {
+    0u32
+  }
+}
+
+/// 该型号的最小采样间隔（µs）；未知型号返回 0。
+pub fn min_interval_us(model: u8) -> u32 {
+  if model_ok(model) {
+    MIN_INTERVAL_US
+  } else {
+    0u32
+  }
+}
+
+/// 响应低/高宽度是否落在手册窗口内（DHT11 与 DHT22 的并集：70–100µs）。
+pub fn response_ok(low_us: u16, high_us: u16) -> bool {
+  low_us >= RESP_MIN_US and low_us <= RESP_MAX_US and
+    high_us >= RESP_MIN_US and high_us <= RESP_MAX_US
+}
+
+/// 一位的高电平宽度 → 0/1（≥ 40µs 为 1；0 位 ≤28µs、1 位 ≥68µs）。
+pub fn high_is_one(high_us: u16) -> bool {
+  high_us >= BIT_SAMPLE_US as u16
+}
+
+/// 一组"每位高电平宽度"的脉宽脚本 → 40 位（测试与离线解码共用同一判据）。
+pub fn decode_highs(in highs: u16[40], inout bits: Bits) {
+  let i: u8 = 0u8
+  while i < 40u8 {
+    if high_is_one(highs[i]) {
+      bits[i] = 1u8
+    } else {
+      bits[i] = 0u8
+    }
+    i = i + 1u8
+  }
+}
+
+/// 40 位（高位先出）→ 5 字节。
+pub fn bits_to_bytes(in bits: Bits, inout out: Raw) {
+  let i: u8 = 0u8
+  while i < 5u8 {
+    out[i] = 0u8
+    i = i + 1u8
+  }
+  i = 0u8
+  while i < 40u8 {
+    if bits[i] != 0u8 {
+      let byte: u8 = i / 8u8
+      let sh: u8 = 7u8 - (i % 8u8)
+      out[byte] = out[byte] or (1u8 << sh)
+    } else {
+    }
+    i = i + 1u8
+  }
+}
+
+/// 校验和：前 4 字节之和的末 8 位 == 第 5 字节（两份手册的同一句）。
+pub fn checksum_ok(in raw: Raw) -> bool {
+  let sum: u8 = raw[0] +% raw[1] +% raw[2] +% raw[3]
+  sum == raw[4]
+}
+
+/// 某一位是不是 1（`bits` 是高位先出的 40 位）。
+fn bit_at(in raw: Raw, i: u8) -> bool {
+  let byte: u8 = i / 8u8
+  let sh: u8 = 7u8 - (i % 8u8)
+  ((raw[byte] >> sh) and 0x01u8) != 0u8
+}
+
+/// DHT11 湿度（毫 %RH）：整数字节 × 1000 + 小数字节 × 100（0.1 %RH，中文版 §5.2 算例）。
+pub fn dht11_rh_milli(in raw: Raw) -> i32 {
+  (raw[0] as i32) * 1000 + (raw[1] as i32) * 100
+}
+
+/// DHT11 温度（毫 ℃）：整数字节 × 1000 + 低 7 位 × 10（0.01 ℃，中文版 §5.2 算例
+/// `18H + 8CH = -24.12℃`；`0x8C` 的 bit7 是符号位）。
+pub fn dht11_t_milli(in raw: Raw) -> i32 {
+  let dec: u8 = raw[3] and 0x7Fu8
+  let m: i32 = (raw[2] as i32) * 1000 + (dec as i32) * 10
+  if (raw[3] and 0x80u8) != 0u8 {
+    0i32 - m
+  } else {
+    m
+  }
+}
+
+/// DHT22 湿度（毫 %RH）：16 位无符号 × 0.1 %RH × 1000。
+pub fn dht22_rh_milli(in raw: Raw) -> i32 {
+  let u: u32 = ((raw[0] as u32) << 8) or (raw[1] as u32)
+  (u as i32) * 100
+}
+
+/// DHT22 温度（毫 ℃）：最高位是符号位（中文版 p.3），低 15 位 × 0.1 ℃ × 1000。
+pub fn dht22_t_milli(in raw: Raw) -> i32 {
+  let u: u32 = ((raw[2] as u32) << 8) or (raw[3] as u32)
+  let mag: i32 = ((u and 0x7FFFu32) as i32) * 100
+  if (u and 0x8000u32) != 0u32 {
+    0i32 - mag
+  } else {
+    mag
+  }
+}
+
+/// 5 字节 → 两个毫单位量。校验和不对 ⇒ `BAD_CHECKSUM` 且**不写 out**；
+/// 型号不认识 ⇒ `BAD_MODEL`。成功才写 `out[OUT_RH]`/`out[OUT_T]`。
+pub fn decode(model: u8, in raw: Raw, inout out: Out) -> u8 {
+  let status: u8 = OK
+  if not model_ok(model) {
+    status = BAD_MODEL
+  } else if not checksum_ok(raw) {
+    status = BAD_CHECKSUM
+  } else if model == MODEL_DHT11 {
+    out[OUT_RH] = dht11_rh_milli(raw)
+    out[OUT_T] = dht11_t_milli(raw)
+  } else {
+    out[OUT_RH] = dht22_rh_milli(raw)
+    out[OUT_T] = dht22_t_milli(raw)
+  }
+  status
+}
+
+/// 读数的量程判据（**只判不改**：不夹取）。DHT11：5–95 %RH / -20–60 ℃；
+/// DHT22：0–100 %RH / -40–80 ℃（中文版 p.2；DHT11 中文版表 1/表 3）。
+pub fn range_ok(model: u8, rh_milli: i32, t_milli: i32) -> bool {
+  if model == MODEL_DHT11 {
+    rh_milli >= 5_000 and rh_milli <= 95_000 and t_milli >= -20_000 and t_milli <= 60_000
+  } else if model == MODEL_DHT22 {
+    rh_milli >= 0 and rh_milli <= 100_000 and t_milli >= -40_000 and t_milli <= 80_000
+  } else {
+    false
+  }
+}
+
+// ── 总线层（只在 `read` 里用；1µs 轮询让脉宽可测）────────────────────────
+/// 等线变高；`limit` 微秒内没等到就返回 false（调用方报 BUS_TIMEOUT/NO_RESPONSE）。
+fn wait_for_high(line: Gpio.OpenDrain, limit: u16) -> bool {
+  let seen: bool = false
+  let i: u16 = 0u16
+  while i < limit {
+    if line.is_high() {
+      seen = true
+      break
+    }
+    busy_wait_us(1u32)
+    i = i + 1u16
+  }
+  seen
+}
+
+/// 等线变低；语义同 [`wait_for_high`]。
+fn wait_for_low(line: Gpio.OpenDrain, limit: u16) -> bool {
+  let seen: bool = false
+  let i: u16 = 0u16
+  while i < limit {
+    if line.is_low() {
+      seen = true
+      break
+    }
+    busy_wait_us(1u32)
+    i = i + 1u16
+  }
+  seen
+}
+
+/// 响应之后读 40 位并解码。进这个函数时总线正处在第 1 位的 50µs 低电平里。
+fn read_bits(line: Gpio.OpenDrain, model: u8, inout out: Out) -> u8 {
+  let bits: Bits = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let raw: Raw = [0u8, 0u8, 0u8, 0u8, 0u8]
+  let status: u8 = OK
+  let i: u8 = 0u8
+  while i < 40u8 {
+    // ① 第 i 位先是一段 50µs 低电平：等它结束（上升沿）。
+    if not wait_for_high(line, BIT_LOW_MAX_US) {
+      status = BUS_TIMEOUT
+      break
+    }
+    // ② 上升沿之后 40µs 采样：0 位已回低（≤28µs），1 位仍高（≥68µs）。
+    busy_wait_us(BIT_SAMPLE_US)
+    if line.is_high() {
+      bits[i] = 1u8
+    } else {
+      bits[i] = 0u8
+    }
+    // ③ 对齐到下一位的低电平（最后一位后面是结束信号，不再需要）。
+    if i < 39u8 {
+      if not wait_for_low(line, BIT_HIGH_MAX_US) {
+        status = BUS_TIMEOUT
+        break
+      }
+    }
+    i = i + 1u8
+  }
+  if status == OK {
+    bits_to_bytes(bits, inout raw)
+    status = decode(model, raw, inout out)
+  }
+  status
+}
+
+/// 起始信号之后：响应 + 40 位。返回具名状态（out 只在成功时被写）。
+fn read_frame(line: Gpio.OpenDrain, model: u8, inout out: Out) -> u8 {
+  let status: u8 = OK
+  // ① 释放总线后等传感器拉低（响应开始）。20–40µs（手册），窗口 200µs。
+  if not wait_for_low(line, RESP_WAIT_US) {
+    status = NO_RESPONSE
+  } else {
+    let t_low: u32 = us_now()
+    // ② 量响应低电平（80µs）；拉死不回高 ⇒ BUS_TIMEOUT。
+    if not wait_for_high(line, RESP_EDGE_MAX_US) {
+      status = BUS_TIMEOUT
+    } else {
+      let low_us: u32 = us_since(t_low)
+      let t_high: u32 = us_now()
+      // ③ 量响应高电平（80µs）；拉高不放 ⇒ BUS_TIMEOUT。
+      if not wait_for_low(line, RESP_EDGE_MAX_US) {
+        status = BUS_TIMEOUT
+      } else {
+        let high_us: u32 = us_since(t_high)
+        if not response_ok(low_us as u16, high_us as u16) {
+          status = NO_RESPONSE
+        } else {
+          // ④ 此刻总线正在第 1 位的低电平里。
+          status = read_bits(line, model, inout out)
+        }
+      }
+    }
+  }
+  status
+}
+
+/// 读一次 DHT11 / DHT22。
+///
+/// 顺序：型号 → 采样间隔（未到 ⇒ `TOO_SOON`，**不阻塞、不碰总线**）→
+/// 起始低电平（DHT11 18ms / DHT22 1ms）→ 响应 80+80 → 40 位 → 校验和 → 解码。
+/// 返回 `OK` 时 `out[OUT_RH]`/`out[OUT_T]` 是毫 %RH / 毫 ℃；任何失败都**不写 out**。
+/// `st[ST_LAST_US]` 在真正开始通信时更新（失败也算一次通信 ⇒ 仍受 2s 间隔约束）。
+pub fn read(line: Gpio.OpenDrain, model: u8, inout st: St, inout out: Out) -> u8 {
+  let status: u8 = OK
+  if not model_ok(model) {
+    status = BAD_MODEL
+  } else if st[ST_PRIMED] != 0u32 and us_since(st[ST_LAST_US]) < min_interval_us(model) {
+    status = TOO_SOON
+  } else {
+    st[ST_LAST_US] = us_now()
+    st[ST_PRIMED] = 1u32
+    line.low()
+    busy_wait_us(start_low_us(model))
+    line.high()
+    status = read_frame(line, model, inout out)
+  }
+  status
+}
+
+// ── 语言级单元测试（`zl test`；全部无硬件）─────────────────────────────────
+// 假时钟：`busy_wait_us` 记账并推进；假波形：`line.onewire_wave([...])` 按 µs 回放
+// 一条"高-低-高-低…"的完整电平脚本（起始低 ≥1000µs 后释放 = 从第 0 段开始）。
+
+/// 把 5 字节的一帧变成一条 84 段的波形脚本（只给 `test` 块用）：
+/// 高 20µs → 低 resp_low → 高 resp_high → 40 ×（低 50 + 高 26/70）→ 低 50。
+/// 电平从高开始交替，所以只需要一个时长数组。
+fn build_wave(in raw: Raw, resp_low: u16, resp_high: u16, inout durs: u16[84]) {
+  durs[0] = 20u16
+  durs[1] = resp_low
+  durs[2] = resp_high
+  let k: u8 = 3u8
+  let i: u8 = 0u8
+  while i < 40u8 {
+    durs[k] = BIT_LOW_TYP_US
+    k = k + 1u8
+    if bit_at(raw, i) {
+      durs[k] = BIT_HIGH1_TYP_US
+    } else {
+      durs[k] = BIT_HIGH0_MAX_US
+    }
+    k = k + 1u8
+    i = i + 1u8
+  }
+  durs[83] = BIT_LOW_TYP_US
+}
+
+test "型号与时间常量：起始 18ms/1ms、间隔 2s、0/1 门限 40µs（页码见文件头）" {
+  assert model_ok(MODEL_DHT11) == true
+  assert model_ok(MODEL_DHT22) == true
+  assert model_ok(0u8) == false
+  assert start_low_us(MODEL_DHT11) == 18_000u32
+  assert start_low_us(MODEL_DHT22) == 1_000u32
+  assert start_low_us(7u8) == 0u32
+  assert min_interval_us(MODEL_DHT11) == 2_000_000u32
+  assert min_interval_us(MODEL_DHT22) == 2_000_000u32
+  assert min_interval_us(7u8) == 0u32
+  assert START_LOW_DHT11_US == 18_000u32
+  assert START_LOW_DHT22_US == 1_000u32
+  assert MIN_INTERVAL_US == 2_000_000u32
+  assert RESP_LOW_TYP_US == 80u16
+  assert RESP_HIGH_TYP_US == 80u16
+  assert BIT_LOW_TYP_US == 50u16
+  assert BIT_HIGH0_MAX_US == 28u16
+  assert BIT_HIGH1_TYP_US == 70u16
+  assert BIT_SAMPLE_US == 40u32
+  // 0/1 判据的边界：28µs 是 0、40µs 起算 1、68µs（DHT11 中文版 TH1 最小）是 1
+  assert high_is_one(28u16) == false
+  assert high_is_one(39u16) == false
+  assert high_is_one(40u16) == true
+  assert high_is_one(68u16) == true
+  assert high_is_one(70u16) == true
+  // 响应窗口：70–100µs 都接受（DHT11 中文版 78–88/80–92、DHT22 80/80）
+  assert response_ok(80u16, 80u16) == true
+  assert response_ok(78u16, 92u16) == true
+  assert response_ok(69u16, 80u16) == false
+  assert response_ok(80u16, 101u16) == false
+}
+
+test "起始信号时序：DHT11 先低 18000µs、DHT22 先低 1000µs（无响应 ⇒ NO_RESPONSE）" {
+  bind line = FakeGpio()
+  // 没有 onewire 模型 ⇒ 释放后线一直是高（上次写入值）⇒ 200µs 内等不到响应低电平
+  fake_clock_reset()
+  let st11: St = [0u32, 0u32]
+  let out11: Out = [-1i32, -1i32]
+  let rc11 = read(line, MODEL_DHT11, inout st11, inout out11)
+  assert rc11 == NO_RESPONSE
+  assert fake_wait_us(0u32) == 18_000u32
+  assert fake_waited_us() == 18_200u32 // 18000 起始 + 200 响应窗口
+  assert st11[ST_PRIMED] == 1u32
+  assert st11[ST_LAST_US] == 0u32
+  assert out11[OUT_RH] == -1i32 // 失败不改写
+  assert out11[OUT_T] == -1i32
+
+  fake_clock_reset()
+  let st22: St = [0u32, 0u32]
+  let out22: Out = [-1i32, -1i32]
+  let rc22 = read(line, MODEL_DHT22, inout st22, inout out22)
+  assert rc22 == NO_RESPONSE
+  assert fake_wait_us(0u32) == 1_000u32
+  assert fake_waited_us() == 1_200u32
+  assert st22[ST_LAST_US] == 0u32
+}
+
+test "整帧回放 DHT22（55.5%RH / -12.3℃）：OK，响应 80+80 被接受" {
+  bind line = FakeGpio()
+  let raw: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, RESP_LOW_TYP_US, RESP_HIGH_TYP_US, inout durs)
+  assert durs[0] == 20u16
+  assert durs[1] == 80u16
+  assert durs[2] == 80u16
+  assert durs[83] == 50u16
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  let rc = read(line, MODEL_DHT22, inout st, inout out)
+  assert rc == OK
+  assert out[OUT_RH] == 55500i32
+  assert out[OUT_T] == -12300i32
+  assert st[ST_PRIMED] == 1u32
+  assert fake_wait_us(0u32) == 1_000u32 // DHT22 起始
+  // 采样间隔的起点是通信开始时刻（还没进起始等待）
+  assert st[ST_LAST_US] == 0u32
+  // 响应被判为合格（80/80 落在 70–100 的窗口里）
+  assert response_ok(durs[1], durs[2]) == true
+}
+
+test "整帧回放 DHT11（53%RH / 24℃）：OK，起始低 18000µs 是第一条等待" {
+  bind line = FakeGpio()
+  let raw: Raw = [0x35u8, 0x00u8, 0x18u8, 0x00u8, 0x4Du8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, RESP_LOW_TYP_US, RESP_HIGH_TYP_US, inout durs)
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  let rc = read(line, MODEL_DHT11, inout st, inout out)
+  assert rc == OK
+  assert out[OUT_RH] == 53000i32
+  assert out[OUT_T] == 24000i32
+  assert fake_wait_us(0u32) == 18_000u32
+}
+
+test "响应不合格 ⇒ NO_RESPONSE（响应低只有 50µs；不把 50 当成 80）" {
+  bind line = FakeGpio()
+  let raw: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, 50u16, RESP_HIGH_TYP_US, inout durs)
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  let rc = read(line, MODEL_DHT22, inout st, inout out)
+  assert rc == NO_RESPONSE
+  assert out[OUT_RH] == -1i32
+  assert out[OUT_T] == -1i32
+}
+
+test "40 位逐位解码：DHT11 的脉宽脚本（26µs=0 / 70µs=1）⇒ 35 00 18 00 4D" {
+  // 0x35=00110101、0x00、0x18=00011000、0x00、0x4D=01001101（高位先出）
+  let highs: u16[40] = [
+    26u16, 26u16, 70u16, 70u16, 26u16, 70u16, 26u16, 70u16, 26u16, 26u16, 26u16, 26u16,
+    26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 70u16, 70u16, 26u16, 26u16, 26u16,
+    26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 26u16, 70u16, 26u16, 26u16,
+    70u16, 70u16, 26u16, 70u16,
+  ]
+  let bits: Bits = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+                    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let raw: Raw = [0u8, 0u8, 0u8, 0u8, 0u8]
+  decode_highs(highs, inout bits)
+  bits_to_bytes(bits, inout raw)
+  assert raw[0] == 0x35u8
+  assert raw[1] == 0x00u8
+  assert raw[2] == 0x18u8
+  assert raw[3] == 0x00u8
+  assert raw[4] == 0x4Du8
+  assert checksum_ok(raw) == true
+  let out: Out = [-1i32, -1i32]
+  assert decode(MODEL_DHT11, raw, inout out) == OK
+  assert out[OUT_RH] == 53000i32
+  assert out[OUT_T] == 24000i32
+}
+
+test "DHT22 负温度：最高位是符号（80 7B ⇒ -12.3℃）；正温度 01 5F ⇒ 35.1℃" {
+  let neg: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let out_neg: Out = [-1i32, -1i32]
+  assert checksum_ok(neg) == true
+  assert decode(MODEL_DHT22, neg, inout out_neg) == OK
+  assert out_neg[OUT_RH] == 55500i32
+  assert out_neg[OUT_T] == -12300i32
+  let pos: Raw = [0x02u8, 0x8Cu8, 0x01u8, 0x5Fu8, 0xEEu8]
+  let out_pos: Out = [-1i32, -1i32]
+  assert checksum_ok(pos) == true
+  assert decode(MODEL_DHT22, pos, inout out_pos) == OK
+  assert out_pos[OUT_RH] == 65200i32
+  assert out_pos[OUT_T] == 35100i32
+  // 最高位为 1 且低 15 位为 0 ⇒ -0.0℃（符号位单独成立，不是"负零被吞掉"）
+  let negzero: Raw = [0x02u8, 0x8Cu8, 0x80u8, 0x00u8, 0x0Eu8]
+  assert out_neg[OUT_T] != 0i32
+  let out_nz: Out = [-1i32, -1i32]
+  assert checksum_ok(negzero) == true
+  assert decode(MODEL_DHT22, negzero, inout out_nz) == OK
+  assert out_nz[OUT_T] == 0i32
+}
+
+test "DHT11 负温度：18 8C ⇒ -24.12℃（中文版 §5.2 算例），校验和 D9 对得上" {
+  let raw: Raw = [0x35u8, 0x00u8, 0x18u8, 0x8Cu8, 0xD9u8]
+  assert checksum_ok(raw) == true
+  let out: Out = [-1i32, -1i32]
+  assert decode(MODEL_DHT11, raw, inout out) == OK
+  assert out[OUT_RH] == 53000i32
+  assert out[OUT_T] == -24120i32
+  // 量程判据只判不改：-24.12℃ 在 DHT11 的 -20..60 之外 ⇒ range_ok = false，
+  // 但 decode 出来的值**仍然是 -24120**（不夹取、不改成 -20000）
+  assert range_ok(MODEL_DHT11, out[OUT_RH], out[OUT_T]) == false
+  assert out[OUT_T] == -24120i32
+}
+
+test "校验和：正确通过；改一位 ⇒ BAD_CHECKSUM，且 out 一个字节都不改" {
+  let good: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  assert checksum_ok(good) == true
+  let bad: Raw = [0x03u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  assert checksum_ok(bad) == false
+  let out: Out = [-1i32, -1i32]
+  assert decode(MODEL_DHT22, bad, inout out) == BAD_CHECKSUM
+  assert out[OUT_RH] == -1i32
+  assert out[OUT_T] == -1i32
+}
+
+test "整帧回放：改一位（校验和不动）⇒ BAD_CHECKSUM，out 不被改写" {
+  bind line = FakeGpio()
+  // 0x02 改成 0x03：湿度变了，但第 5 字节仍是 0x28 ⇒ 校验和不匹配
+  let raw: Raw = [0x03u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, RESP_LOW_TYP_US, RESP_HIGH_TYP_US, inout durs)
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  let rc = read(line, MODEL_DHT22, inout st, inout out)
+  assert rc == BAD_CHECKSUM
+  assert out[OUT_RH] == -1i32
+  assert out[OUT_T] == -1i32
+}
+
+test "BUS_TIMEOUT：响应低电平拉死 200µs（>150 上限）" {
+  bind line = FakeGpio()
+  let raw: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, 200u16, RESP_HIGH_TYP_US, inout durs)
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  assert read(line, MODEL_DHT22, inout st, inout out) == BUS_TIMEOUT
+  assert out[OUT_RH] == -1i32
+}
+
+test "BUS_TIMEOUT：响应之后没有数据位（高电平不放）" {
+  bind line = FakeGpio()
+  // 只有 响应前高 20 + 低 80 + 高 80，之后一直高 ⇒ 等第 1 位的低电平会超时
+  let short: u16[3] = [20u16, 80u16, 80u16]
+  line.onewire_wave(short)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  assert read(line, MODEL_DHT22, inout st, inout out) == BUS_TIMEOUT
+  assert out[OUT_T] == -1i32
+}
+
+test "TOO_SOON：间隔未到不阻塞（不写总线、不等待）；2s 后可读" {
+  bind line = FakeGpio()
+  let raw: Raw = [0x02u8, 0x2Bu8, 0x80u8, 0x7Bu8, 0x28u8]
+  let durs: u16[84] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+                        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+  build_wave(raw, RESP_LOW_TYP_US, RESP_HIGH_TYP_US, inout durs)
+  line.onewire_wave(durs)
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  assert read(line, MODEL_DHT22, inout st, inout out) == OK
+  let writes: u32 = line.writes()
+  let waited: u32 = fake_waited_us()
+  let clock: u32 = fake_clock_us()
+  let out2: Out = [-7i32, -7i32]
+  // 紧接着再读：间隔远小于 2s ⇒ TOO_SOON，且**没有**任何总线动作/等待
+  assert read(line, MODEL_DHT22, inout st, inout out2) == TOO_SOON
+  assert line.writes() == writes
+  assert fake_waited_us() == waited
+  assert fake_clock_us() == clock
+  assert out2[OUT_RH] == -7i32
+  assert out2[OUT_T] == -7i32
+  // 推进 2s（采样间隔）之后可以再读；同一个波形脚本会从头回放
+  fake_clock_advance_us(2_000_000u32)
+  let out3: Out = [-9i32, -9i32]
+  assert read(line, MODEL_DHT22, inout st, inout out3) == OK
+  assert out3[OUT_RH] == 55500i32
+  assert out3[OUT_T] == -12300i32
+}
+
+test "BAD_MODEL：型号不认识时点名返回，不猜默认型号、不碰总线" {
+  bind line = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32]
+  let out: Out = [-1i32, -1i32]
+  assert read(line, 99u8, inout st, inout out) == BAD_MODEL
+  assert line.writes() == 0u32
+  assert fake_waited_us() == 0u32
+  assert st[ST_PRIMED] == 0u32
+  assert out[OUT_RH] == -1i32
+}

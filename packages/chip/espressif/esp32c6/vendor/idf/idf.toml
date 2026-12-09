@@ -1,0 +1,172 @@
+# 芯片包里 vendor 的 esp-idf 组件清单（`zl build` 的**构建输入**）
+#
+# 谁读它：`crates/zl/src/main.rs` 的 `read_idf_vendor()`。文件存在 + 触发条件命中 = 接管：
+# 链接脚本换成这里 `script` 指的那份、源文件多编 `sources` 里的、归档按 `libs` 进链接。
+#
+# ## 这颗芯片的**触发条件与 C3 不同**（`trigger = "wifi"`）
+#
+# ESP32-C6 的芯片包有两条构建路：
+#   · **裸机**（`examples/blink-c6` 在用的那条）：入口是我们启动文件的 `Reset_Handler`，
+#     外设全走 ROM，链接脚本由内核按内存事实生成；
+#   · **esp-idf**（本清单）：入口是 IDF 的 `call_start_cpu0`，FreeRTOS / lwIP / esp_wifi /
+#     闭源射频 blob 全链进来 —— **WiFi 只能走这条**（没有 FreeRTOS 与 lwIP 就没有 AP）。
+# `trigger = "wifi"` 的含义：**程序声明了 `Wifi` / `Net` 外设**才接管。不用 WiFi 的程序
+# （blink / uart 这类）产物逐字节不变；这条规则是"程序事实 ⇒ 构建路径"，不是猜。
+#
+# ## 出处 / 版本 / 许可证 / 每个文件的 SHA-256：见同目录 `SOURCE`
+
+[vendor]
+kind = "esp-idf"
+
+# 接管条件：程序**声明了这里列出的任何一个外设族**才接管（族名 = `p.kind` 的第一段）。
+# 缺省（或 `["always"]`）是 C3 的老语义"存在即接管"；C6 不能那样，理由见上面的说明。
+#
+# `Wifi` / `Net` 是 WiFi 那条链；`Bluetooth` / `Ieee802154` 是蓝牙与 802.15.4 两个射频；
+# `Zigbee` 是 ZBOSS 协议栈那条链；`Thread` 是 OpenThread（同一份 802.15.4 底座之上的
+# 另一个协议栈 —— 与 `Zigbee` 并列，不是它的子集）。
+# 旧的单值写法 `trigger = "wifi"` 仍然认（等价于 `["Wifi", "Net"]`）。
+trigger = ["Wifi", "Net", "Bluetooth", "Ieee802154", "Zigbee", "Thread"]
+
+# 链接脚本：由 `tools/gen-idf-app-ld.py --chip esp32c6` 从 `ld/` 下的 esp-idf 片段拼出来的。
+# 里面有 `ENTRY(call_start_cpu0)` —— **入口是 IDF 的启动函数，不是我们的 Reset_Handler**。
+script = "ld/zl-esp32c6-app.ld"
+entry  = "call_start_cpu0"
+
+# IDF 的头文件按 `sdkconfig.h` 取宏；强制包含（`-include`）。这份 sdkconfig.h 是从
+# 同一 commit 的 `sdkconfig`（IDF 5.1.4 的 Kconfig 输出）机械生成的（见 SOURCE）。
+force_include = "sdkconfig.h"
+
+# 头文件搜索目录：一行一个，**相对 `include/`**，顺序就是 esp-idf 的 `-iwithprefixbefore`
+# 顺序（原件是同一 commit 的 `esp32c6/flags/includes`，逐字入库）。
+include_dirs_file = "incdirs.txt"
+
+# 由**我们的 clang** 编的源文件（不是预编译对象）：
+#   vectors.S      —— esp-idf 的异常向量表（Apache-2.0 源码），为 rust-lld 改了一行段标志（见 SOURCE）
+#   zl_esp_libc.c  —— 本仓库自写的 freestanding libc 子集
+#   zl_esp_flash.c —— spi_flash 的薄 API 层（ROM 原语之上；那份归档没有随这套 lib 发布）
+#   zl_esp_app.c   —— `app_main` → ZL 的 `main`
+#   zl_esp_cxx.c   —— C++ 运行时的一小撮入口（nvs_flash 是 C++ 写的）
+#   zl_esp_ctype.c —— newlib 的 `_ctype_` 表（ASCII / C locale）
+sources = [
+  "src/vectors.S",
+  "src/zl_esp_libc.c",
+  "src/zl_esp_flash.c",
+  "src/zl_esp_app.c",
+  "src/zl_esp_cxx.c",
+  "src/zl_esp_ctype.c",
+]
+
+# 归档（`lib/<名字>`），顺序照 `esp32c6/platformio-build.py:410` 的 `LIBS` 过滤到本包实际
+# vendor 的这些（与 `esp32c3/idf.toml` 同一套组件 —— 两颗芯片的 WiFi 栈是同一组组件）。
+# 链接时整组包进 `--start-group/--end-group`（组件互相引用，顺序不敏感）。
+libs = [
+  "libriscv.a",
+  "libesp_ringbuf.a",
+  "libefuse.a",
+  "libesp_pm.a",
+  "libmbedtls.a",
+  "libmbedtls_2.a",
+  "libesp_app_format.a",
+  "libbootloader_support.a",
+  "libesp_partition.a",
+  "libesp_mm.a",
+  "libpthread.a",
+  "libesp_system.a",
+  "libesp_rom.a",
+  "libhal.a",
+  "liblog.a",
+  "libheap.a",
+  "libsoc.a",
+  "libesp_hw_support.a",
+  "libfreertos.a",
+  "libnewlib.a",
+  "libcxx.a",
+  "libesp_common.a",
+  "libesp_timer.a",
+  "libesp_event.a",
+  "libnvs_flash.a",
+  "libesp_phy.a",
+  "libvfs.a",
+  "liblwip.a",
+  "libesp_netif.a",
+  "libwpa_supplicant.a",
+  "libesp_coex.a",
+  "libesp_wifi.a",
+  "libmbedcrypto.a",
+  "libmbedx509.a",
+  "libcoexist.a",
+  "libcore.a",
+  "libespnow.a",
+  "libnet80211.a",
+  "libpp.a",
+  "libsmartconfig.a",
+  "libwapi.a",
+  # 闭源 PHY（来自同一个 commit 的 `esp32c6/ld/libphy.a`，**不在** `esp32c6/lib/` 里 ——
+  # Arduino 的构建脚本把 `ld/` 也放进了库搜索路径，见 SOURCE）
+  "libphy.a",
+]
+
+# ## 按外设追加的归档（**不写进上面的 `libs`**）
+#
+# 上面的 `libs` 是 WiFi 那条链的基线。把它改动一个字节，`examples/wifi-ap-c6` 的链接
+# 输入就变了（本轮硬约束：现有产物**逐字节不变**）。所以蓝牙 / 802.15.4 的归档放在
+# 这两个键里，由 `read_idf_vendor()` 按"程序声明了哪个外设"追加、并逐条去重。
+#
+# 三份 BT 归档的分工（逐份 `llvm-nm` 核过，见 SOURCE §2.1）：
+#   libbt.a    —— Bluedroid 主机栈 + `esp_bt_controller_*`（公开 API 都在这里）
+#   libble_app.a —— C6 的 BLE 控制器（`r_ble_*`；补 libbt.a 的那批未定义符号）
+#   libbtbb.a  —— BT 基带（`bt_bb_*`；在 `esp32c6/ld/` 里，不在 `lib/`）
+libs_bt = [
+  "libbt.a",
+  "libble_app.a",
+  "libbtbb.a",
+]
+
+# 802.15.4：驱动本体 + BT 基带（`esp_ieee802154_enable()` 要
+# `bt_bb_set_zb_tx_on_delay`，它只在 `libbtbb.a` 里）。
+libs_ieee802154 = [
+  "libieee802154.a",
+  "libbtbb.a",
+]
+
+# Zigbee（esp-zigbee-sdk / ZBOSS）。三份归档的分工（逐份 `llvm-nm` 核过，见 SOURCE §2.3）：
+#   libesp_zb_api_zczr.a  —— `esp_zb_*` 公开 API（ZC/ZR 档；`esp_zb_init` / `esp_zb_start` /
+#                            `esp_zb_get_pan_id` / `esp_zb_get_current_channel` … 都在这里）
+#   libzboss_stack.zczr.a —— ZBOSS 协议栈本体（NWK/APS/ZDO/BDB/ZCL，1713 个 `zb_*`）
+#   libzboss_port.a       —— ESP 平台移植层（`esp_zb_platform_config` / `zb_osif_*` / NVRAM）
+# 顺序照"上层 → 栈 → 移植层"；链接时整组在 `--start-group/--end-group` 里，顺序不敏感。
+# **别的两份档（`libesp_zb_api_ed.a` / `libzboss_stack.ed.a` = 终端设备档）不链**：
+# 协调器/路由器用 zczr 这一档，两档的 `zb_*` 符号同名但实现不同，混链会撞车。
+# 另外**必须**带上 802.15.4 驱动本体（ZBOSS 的 MAC 传输层直接调 `esp_ieee802154_*`：
+# `set_panid` / `set_short_address` / `set_channel` / `transmit` / `receive` / `energy_detect` …，
+# 见 `zb_esp_mac.c.obj` 的未定义符号）。`libbtbb.a` 是那份驱动的依赖（`bt_bb_set_zb_tx_on_delay`）。
+# **不**把 `libieee802154.a` 写进基线：它只在 802.15.4 / Zigbee 这两族里出现。
+libs_zigbee = [
+  "libesp_zb_api_zczr.a",
+  "libzboss_stack.zczr.a",
+  "libzboss_port.a",
+  "libieee802154.a",
+  "libbtbb.a",
+]
+
+# Thread（OpenThread）。**只有一份协议栈归档**，但它是"协议栈 + ESP port 层"合在一起的
+# （`esp_openthread_init` / `esp_openthread_launch_mainloop` / `esp_openthread_platform_init` /
+# `esp_openthread_lock_*` 与 91 个 `otPlat*` 钩子都在里面 —— 逐份 `llvm-nm` 核过，见 SOURCE §2.3）：
+#   libopenthread.a   —— OpenThread（Apache-2.0）＋ ESP 移植层
+#   libieee802154.a   —— 802.15.4 驱动本体（`esp_openthread_radio.c.obj` 直接调
+#                        `esp_ieee802154_enable/set_channel/transmit/receive/energy_detect/…`，
+#                        逐条见该对象的未定义符号）
+#   libbtbb.a         —— 那份驱动的依赖（`esp_ieee802154_enable()` 里要 `bt_bb_set_zb_tx_on_delay`）
+#
+# **其余依赖都在基线 `libs` 里**，一条都没少（按 `llvm-nm -u` 逐族核的归属）：
+#   freertos / esp_timer / nvs_flash / esp_hw_support（`esp_read_mac` / `esp_fill_random`）/
+#   esp_event / esp_netif / lwip（`select` / `dns_getserver` / `netconn_gethostbyname_addrtype`）/
+#   mbedtls + mbedcrypto（OpenThread 的 DTLS 与 SHA-256）/ heap / log / newlib / vfs
+#   （`eventfd` / `esp_vfs_*` / `esp_vfs_dev_uart_*`）。
+# 所以这个键里**不重复列**它们 —— 与 `libs_bt` / `libs_zigbee` 同一条规矩：只列基线没有的。
+libs_openthread = [
+  "libopenthread.a",
+  "libieee802154.a",
+  "libbtbb.a",
+]
+

@@ -1,0 +1,29 @@
+包：atmel/at24c02c（AT24C02C —— 2 Kbit I²C 串行 EEPROM）
+
+来源（器件事实逐条核对数据手册，没有凭记忆写的数值）：
+
+一、主来源：Microchip/Atmel《AT24C02C — I²C-Compatible, 2-Kbit Serial EEPROM》数据手册
+    URL：https://ww1.microchip.com/downloads/en/DeviceDoc/AT24C02C-2-Kbit-I2C-Compatible-Serial-EEPROM-DS20006067.pdf
+    · 容量 256 字节 × 8 位（2 Kbit）：§1 Features / Table 1「Device Selection」
+    · 页大小 **8 字节**：Table 1（AT24C02C 一行的 Page Size = 8）
+    · 器件地址 `1010b + A2 A1 A0`（7 位，0x50..0x57）：§4「Device Addressing」
+    · 写周期 tWR ≤ 5 ms：§1 Features / §9「AC Characteristics」
+    · 页写：一次写的地址在页内**回绕**（不跨页进位）：§6「Write Operations / Page Write」
+    · 随机读 = 写 1 字节字地址 → **重复起始** → 读地址+R → 读数据：§7「Read Operations / Random Read」
+    · 顺序读在 256 字节处回绕：§7「Sequential Read」
+    · 写周期期间器件**不应答**（ACK 轮询判据）：§6「Write Operations / Acknowledge Polling」
+    许可证：数据手册按 Microchip 的公开文档许可引用（本仓库只引用事实数值，不复制其文本）；
+    器件本身无固件/代码，本包的实现是独立编写的（MIT OR Apache-2.0）。
+
+二、语言层依赖（不在本包内，出处写在这里便于追溯）
+    · `I2c.Master` 的四个结果变体 `Ok | Nack | Timeout | ArbitrationLost` 与
+      `write` / `write_read` / `read` / `probe` 四个方法：`spec/stdlib.json` 的 `kinds`（单一权威）。
+    · 真机档的 I²C 主机时序：包内不写一行寄存器 —— 由芯片包提供
+      （本仓库已实现：`packages/chip/st/stm32f103c8t6` 的 `zl_i2c_*_pin`，
+      出处是 RM0008 第 26 章 + 包内 `vendor/STM32F103.svd` 的行号）。
+
+三、未验证（如实登记）
+    · **真器件未验证**：没有 AT24C02 芯片、没有 I²C 上拉电阻实测。本包的断言全部是
+      宿主档 `FakeI2c` 上的**逐字节事务**对账（起始/地址+W/字地址/重复起始/地址+R/数据/停止）。
+    · 写周期 ACK 轮询的**实际耗时**未在硅上量过（tWR 取数据手册的上限 5ms，本包只给
+      `probe()` 这个判据，上界由调用方给）。

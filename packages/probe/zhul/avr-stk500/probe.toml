@@ -1,0 +1,42 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.9）
+#
+# 后端 = "serial-bootloader"（与 STM32 AN3155 / ESP32-C3 / WCH ISP 同一个后端取值：
+# 字节都从同一条串口线出去），协议 = "stk500" = **AVR 的 STK500 v1**
+# （Optiboot / Arduino UNO 说的那套：请求 `cmd + 参数 + 0x20`，应答 `0x14` + 数据 + `0x10`；
+# GET_SYNC 0x30 / ENTER_PROGMODE 0x50 / LEAVE_PROGMODE 0x51 / CHIP_ERASE 0x52 /
+# LOAD_ADDRESS 0x55 / PROG_PAGE 0x64 / READ_PAGE 0x74 / READ_SIGN 0x75）。
+#
+# 实现：crates/zl-probe/src/avr_stk500.rs（**自己拼帧、自己核 0x14/0x10**：
+# 不调 avrdude / avr-gcc / avr-objcopy / stk500.exe 任何一个可执行文件）。
+# 帧的出处与交叉核对见同目录 SOURCE（两份独立实现 avrdude + Optiboot 逐字段对上）。
+#
+# **每型号的硬件事实不在这里**：页大小 / Flash 起始 / 波特率 / 串口引脚 / 签名，
+# 写在芯片包的 `[boot.stk500]`（ATmega328P 的出处：数据手册 §27.5 p.245、p.244 Table 27-8、
+# p.3 引脚表 + Optiboot 的 BAUD_RATE + ArduinoCore-avr boards.txt）—— 拿不到就点名
+# `E9320` + `missing = boot.stk500`，**不套用别的型号**（ATmega8 页大小 64 B、ATmega2560 是 256 B）。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"。
+
+[probe]
+name       = "zhul/avr-stk500"
+backend    = "serial-bootloader"
+protocol   = "stk500"
+# 产物：**我们自己的 Intel HEX**（`zl build --target zhul/avr` 的 `app.hex`）。
+# 烧写器自己解析它（`avr_stk500::parse_hex`：逐条记录核校验和、拒收跳地址/扩展地址记录），
+# **不调 avr-objcopy / srec_cat**。同字节的 `app.bin` 也认（HEX 与扁平镜像二选一）。
+artifact   = "hex"
+interface  = "uart"
+
+# 支持的能力（spec/probes.md §2）：
+#   flash  = GET_SYNC → ENTER_PROGMODE → CHIP_ERASE → 每页 LOAD_ADDRESS + PROG_PAGE
+#   verify = GET_SYNC → ENTER_PROGMODE → 每页 LOAD_ADDRESS + READ_PAGE → **逐字节读回比对**
+#            （STK500 v1 有 READ_PAGE，所以这条是真的读回，不是"芯片内部比对"）
+#   reset  = LEAVE_PROGMODE（Optiboot 收到它就跳用户程序，optiboot.c:1169）
+#   erase  = CHIP_ERASE（整片；v1 没有"按页擦"）
+#   read   = LOAD_ADDRESS + READ_PAGE（按页读，再按 --addr/--len 切片）
+# **没有 halt/run/step/regs/bp/debug/write**（串口引导协议没有调试通道，也没有任意写内存的
+# 命令）—— 问就是点名 E9308，**不静默换动作**。
+capabilities = ["flash", "verify", "reset", "erase", "read"]
+
+notes = "AVR STK500 v1 串口烧写（Optiboot / Arduino UNO）。三件事分清：①**帧**由 zl 自己拼（不依赖 avrdude/avr-gcc/avr-objcopy）；②**每型号事实**全在芯片包 `[boot.stk500]`（页大小 / Flash 起始 0x0000 / 波特率 115200 / PD0=RXD、PD1=TXD / 签名 0x1E950F），本包与实现一条都不写死；③**引导程序**是设备上已经烧好的 Optiboot（本后端不烧引导程序，只经它写应用区）。`--dry-run` 的计划（端口 / 波特率 / 页大小 / 页数 / 地址 / 补几个 0xFF）全部来自芯片包；`E9321` 的提示里带 `[boot.stk500] activation` 的原文。**已在真板实测（2026-10-20，Arduino UNO + /dev/cu.usbserial-1110）**：`GET_SYNC 30 20` → `14 10`（第 4 次重试才通 —— 打开串口拉 DTR 会复位板子，Optiboot 的窗口约 1 s，所以后端在 2 s 内重发）；`READ_SIGN` 回 `1E 95 0F`；4 页 `PROG_PAGE` 写 442 B；`READ_PAGE` 逐字节读回 **mismatches=0**；`LEAVE_PROGMODE` 后程序跑起来（D13 每 0.5 s 翻转、USART0 每秒打印 UNO-ALIVE，实测周期 0.9984 s = 100 × 156 tick × 64 µs）。逐帧原字节见 crates/zl-probe/src/avr_stk500.rs 的模块头。"

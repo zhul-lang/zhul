@@ -1,0 +1,104 @@
+// Wokwi（STM32F103C8 / Blue Pill）冒烟示例 —— 本仓库第一份**给真芯片行为**用的固件。
+//
+// 它专门用来喂 Wokwi 的仿真器（在线 wokwi.com 或 Wokwi for VS Code / wokwi-cli）：
+//   * 板载 LED（PC13，低电平点亮）**跟着按键**：按住常亮、松开灭；
+//   * 外接 LED（PB12，高电平点亮）每 250ms 翻转 → 2Hz，用来证"第二根引脚 + 接线"也对；
+//   * USART1（PA9=TX）每 1000ms 打印一行 `t=<毫秒> p=<行号> b=<按键>`，`t` 直接来自
+//     运行时节拍 `now()`：**节拍真的在推进** 只能由这一跑证明（宿主档不算）。
+//
+// 真机档产出（`wokwi/stm32f103c8-bluepill/wokwi.toml` 指向它们）：
+//   ./target/debug/zl build --release --target thumbv7m-none-eabi examples/wokwi-bluepill/main.zl
+//   → target/zl-build/thumbv7m-release-wokwi-bluepill-main/app.{elf,bin,hex,sym,map}
+//
+// 按键（`diagram.json` 里 PA0 → 按键 → GND，按下把引脚拉到低）：
+// 这是 docs/15 S28 修好的那条路径 —— `is_low()` 读的是 **IDR**（输入数据寄存器），
+// 启动时也真的把 PA0 配成了**上拉输入**。修之前它读"最近一次写入值"、引脚还被配成
+// 推挽输出（芯片自己在驱动它），于是 `is_low()` 恒为真、按键永远"被按着"。
+// 现在：**按住按键 → 板载 LED 常亮**（松手灭），串口那行里 `b=` 也跟着变。
+import "zhul/bluepill" as board
+
+periph led: Gpio.Output on board.led1 // 板载 LED：PC13，低电平点亮（极性在板级包）
+periph led2: Gpio.Output on board.led2 // 外接 LED：PB12，高电平点亮
+periph console: Uart(baud = 115_200) on board.usart1 // PA9=TX / PA10=RX
+periph btn: Gpio.InputPullUp on board.btn1 // PA0：板上按键 → GND，按下为低（板级包已声明上拉）
+
+state S = {
+  btn: u32 = 0 // 按键状态（1 = 按下）：真机档从 IDR 读出来的那一位
+  lit2: bool = false
+  lines: u32 = 0
+  flushes: u32 = 0
+  ch: u8[1] = 0 // `write` 的形参是定长数组：单字节发送缓冲
+}
+
+// 一个字节一个字节地发（缓冲只有 1 字节，不占内存也没什么可丢的）
+fn putc(c: u8) {
+  state.ch[0] = c
+  console.write(state.ch)
+}
+
+// 十进制打印（不依赖任何库、不依赖堆）。
+// 循环必须**静态有界**（周期任务路径上不许出现无界 `while`，报 E9207）：
+// 这里固定 10 位（u32 最多 10 位十进制），`div` 每轮除以 10。
+fn put_dec(n: u32) {
+  let started: bool = false
+  let div: u32 = 1_000_000_000u32
+  for i in 0u32..10u32 {
+    let d: u8 = ((n / div) % 10u32) as u8
+    if started or d != 0u8 or i == 9u32 {
+      started = true
+      putc(48u8 + d)
+    }
+    div = div / 10u32
+  }
+}
+
+fn report() {
+  putc(116u8) // 't'
+  putc(61u8) // '='
+  put_dec(now()) // 运行时节拍（毫秒）
+  putc(32u8) // ' '
+  putc(112u8) // 'p'
+  putc(61u8) // '='
+  put_dec(state.lines) // 已打印行数
+  putc(32u8) // ' '
+  putc(98u8) // 'b'
+  putc(61u8) // '='
+  put_dec(state.btn) // 按键：1 = 正被按住（读的是 PA0 的 IDR）
+  putc(13u8)
+  putc(10u8)
+  match console.flush(10ms) {
+    Ok => state.flushes = state.flushes +% 1
+    Timeout => state.flushes = state.flushes
+  }
+}
+
+// 板载 LED：**跟着按键走** —— 按住常亮、松开灭。
+// 这条只在真机上才有意义：它同时验证"输入脚被配成上拉输入"与"读的是 IDR"。
+// 50ms 轮询够快，人手按一下就能看出常亮。
+//
+// 注意：这里**必须**真的调 `btn.is_low()`（读 IDR 的那条路径）——
+// `crates/zl/tests/wokwi_handoff.rs` 的 `wokwi_example_reads_the_button_it_wires_up`
+// 就钉这一条：示例把按键声明成上拉输入、并且真的去读它（`b=` 那行的值也来自这里）。
+// （2026-10-16：这半段曾被一次合并弄丢，只剩注释与 `every 500ms` 闪灯 —— 已按文件
+//   自己的说明恢复；`wokwi/stm32f103c8-bluepill/build.sh` 重跑了固件。）
+every 50ms {
+  if btn.is_low() {
+    state.btn = 1u32
+    led.high()
+  } else {
+    state.btn = 0u32
+    led.low()
+  }
+}
+
+// 外接 LED：每 250ms 翻转
+every 250ms {
+  state.lit2 = not state.lit2
+  led2.set(state.lit2)
+}
+
+// 串口心跳：每 1000ms 一行
+every 1000ms {
+  state.lines = state.lines +% 1
+  report()
+}

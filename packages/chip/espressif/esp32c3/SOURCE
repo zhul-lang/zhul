@@ -1,0 +1,452 @@
+芯片：ESP32-C3（CPU rv32imc，优先级位宽 0）
+来源：packages/chip/espressif/esp32c3/vendor/esp32c3.svd
+许可证：未核实（随 SVD 原始许可证，未取得明确声明；esp-idf 参考部分为 Apache-2.0）
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+生成物清单：registers.h / interrupts.h（37 外设 / 62 中断，勿手改；`[pin.*]` 与 `[chip]` 里
+      手写的键会被保留）
+手写：chip.toml 的存储器与引脚；drivers.h / registers.c 的时钟树挂钩（未实现）、系统时基、
+      trap 分发、数字 GPIO（输入+输出）、**UART0**、**LEDC/PWM**（2026-10-17 落）
+      ＋ chip.toml 的 `[chip] image = "esp-app"`（多产 ESP 应用镜像，spec/packages.md §4.5）
+
+## 存储器事实与出处（spec/packages.md §4.4：三种容量分开，不许按家族名推断）
+
+- **物理容量**：ESP32-C3 裸片**没有内置 Flash**（Flash 容量不应固定）；片上 SRAM 总规格
+  **400 KB**。来源：厂商产品页（docs/15 S18 记录）。
+- **地址映射容量（本包写进 chip.toml 的 flash_*）**：外部 Flash 经 MMU 映射到 IROM 窗口
+  `0x42000000..0x42800000` = 8 MB；DROM 窗口 `0x3C000000..0x3C800000` = 8 MB。
+  来源：esp-idf `components/soc/esp32c3/include/soc/soc.h` 的 `SOC_IROM_LOW/SOC_IROM_HIGH`、
+  `SOC_DROM_LOW/SOC_DROM_HIGH`。
+- **固件可用容量（本包写进 chip.toml 的 ram_*）**：DRAM 别名区
+  `0x3FC80000..0x3FCE0000` = 384 KB。来源：同一文件的 `SOC_DRAM_LOW/SOC_DRAM_HIGH`、
+  `SOC_DIRAM_DRAM_LOW/HIGH`。总规格 400 KB 里的另外 16 KB 是
+  `SOC_IRAM_LOW=0x4037C000`..`0x40380000`（只有指令总线别名，不能放 .data/.bss）。
+- **ROM（独立存储区，不并进 SRAM）**：`0x40000000..0x40060000` = 384 KB。
+  来源：同一文件的 `SOC_IROM_MASK_LOW/SOC_IROM_MASK_HIGH`。
+- **型号级差异**：`ESP32-C3FH4` 4 MB 内置 Flash、`ESP32-C3FH8X` 8 MB（docs/15 型号级表）；
+  具体模组的物理 Flash 容量**由模组/板级包决定**，本包不固定它 —— 也不替用户猜。
+
+## 未核实（宁可标出来，不编造）
+
+- 模组内置 Flash 的**物理容量**（裸片无；FH4/FH8X 有）—— 要板级/模组声明。
+- 引脚的外设复用（ADC/SPI/I2C/PWM 各在哪些 GPIO）—— **部分已解**：**UART0 不需要 GPIO 矩阵**
+  （GPIO21 = U0TXD、GPIO20 = U0RXD，IO_MUX 直连功能 0，来源 esp-idf `io_mux_reg.h` 的
+  `PERIPHS_IO_MUX_U0TXD_U`/`FUNC_U0TXD_U0TXD = 0`），所以这两条 `caps` 已加 `Uart`/`Rs485`；
+  其余外设（SPI/I2C/PWM/ADC）的复用与"用哪条 CPU 中断线"仍缺 → `caps` 不写，绑它们会在**链接期**
+  报缺驱动符号（点名，不静默）。**UART1 也没做**：它有信号索引（esp-idf `gpio_sig_map.h` 的
+  `U1TXD_OUT_IDX = 9`），但"哪个脚当 U1TXD"是**板级事实**，本包没有这样的来源，不替用户选脚。
+- **CPU 时钟树序列**（复位默认时钟 → 160MHz 的 PLL 配置）**缺来源**（要 TRM 的
+  SYSTEM / RTC_CNTL 章节），所以本包**不实现 `zl_chip_clock_init`**，板级包也因此
+  **不声明 `[clock]`**（声明了会在构建期报 `E8001`）。系统时基走 XTAL÷2.5 的固定分频，
+  与 CPU 主频无关，所以节拍不受影响。登记为 docs/15 的 S21。
+- **PWM（LEDC）已实现**（2026-10-17）：位号来自厂商 SVD 的 `LEDC.TIMER%s_CONF`/`CH%s_CONF0`/
+  `CH%s_DUTY`（`<dim>` 数组寄存器），时钟源取值与分频语义来自 esp-idf `ledc_ll.h`，
+  分频公式逐字照 `driver/ledc/ledc.c` 的 `ledc_calculate_divisor()`，引脚路由用
+  `gpio_sig_map.h` 的 `LEDC_LS_SIG_OUT0_IDX = 45`。细节与断言见 `drivers.h`/`registers.c`
+  的 LEDC 一节与 `crates/zl/tests/ledc_pwm.rs`、`ledc_fields.rs`。**未做**：渐变（fade）、
+  多定时器、输入捕获。**APB 时钟频率是"复位默认档"的假设**（本包不实现时钟树）。
+- **SPI / I2C / ADC / 外设中断未实现**：SPI/I2C 缺**引脚复用表**（哪几个脚是 SPI/I2C 的
+  哪一路）；**外设中断**缺"中断源 → CPU 线"的策略表，因此本包**故意不实现**
+  `zl_chip_irq_route_enable` —— 用 `interrupt X` 会在链接期点名缺这个符号（见 docs/15 S30）。
+- **WS2812（板载 RGB LED）协议驱动未实现**：本包只提供数字 GPIO；板级包声明的 GPIO8 是
+  那颗 LED 的**数据线**，普通电平 toggle 不会得到可控颜色。登记为 docs/15 的 S22。
+- 外部 Flash 的启动链：esp-idf 的应用由**二级引导程序**把 Flash 映射进 IROM 后跳转；
+  本仓库的裸机镜像**不含引导程序**，直接在 0x42000000 处链接。**应用镜像格式已合规**
+  （`[chip] image = "esp-app"` → `app.espimage.bin`，esptool 判 valid），
+  但**"烧到 0x10000 后能不能启动"未验证**：引导链由官方 bootloader 负责，本仓库不产出它。
+- `esp32c3.svd` 的许可证原文。
+- **外设中断的"源 → CPU 线"策略表**（用哪条 CPU 中断线给哪个外设）：SVD 里有各外设的
+  `*_INT_MAP` 字段，但"用哪条线"是策略；缺了它本包不实现 `zl_chip_irq_route_enable`。
+- **SPI/I2C 的引脚复用表**：要 TRM 的 IO_MUX/GPIO 矩阵章节。
+
+## ESP 应用镜像的事实出处（`[chip] image = "esp-app"`）
+
+- **格式**：espressif/esptool 的 `esptool/bin_image.py`（本仓库实测版本 4.7.0）——
+  字段布局逐项对照表写在 `crates/zl-link/src/image.rs` 的模块注释里
+  （公共头 `<BBBBI>`、扩展头 16 字节、段表 `<II>`、XOR 校验和（初值 0xEF、只累加段数据）、
+  可选附加 SHA-256、`IROM_ALIGN = 65536`）。
+- **芯片 ID 与地址窗**：`esptool/targets/esp32c3.py` 的 `IMAGE_CHIP_ID = 5`、
+  `IROM_MAP_START/END = 0x42000000/0x42800000`、`DROM_MAP_START/END = 0x3C000000/0x3C800000`。
+- **验证**：官方 `esptool image_info` 判 `Checksum: … (valid)` + `Validation Hash: … (valid)`；
+  并与 `esptool elf2image --use_segments` 的输出**逐字节相同**
+  （`cargo run -p zl-link --example compare_with_esptool -- <app.elf>`）。
+- **烧写偏移**：应用镜像的常见偏移 `0x10000`（来源：esp-idf 分区表默认 `0x8000` +
+  app 分区 64 KB 对齐 ⇒ 见 `wokwi/esp32c3-devkitm-1/README.md` §1.2）。
+  **"放 0x0 让 ROM 直接跳"没有来源、未验证**。
+
+## 数字 GPIO 的事实出处（drivers.h / registers.c）
+
+- **置位/清位是单次写**：esp-idf `components/hal/esp32c3/include/hal/gpio_ll.h` 的
+  `gpio_ll_set_level()` = `out_w1ts / out_w1tc = 1 << gpio_num`；寄存器名与偏移来自 SVD 生成物。
+- **输出使能**：同文件 `gpio_ll_output_enable()` = `enable_w1ts = 1 << gpio_num`。
+- **引脚功能选择**：同文件 `gpio_ll_func_sel()` = `PIN_FUNC_SELECT(IO_MUX_GPIO0_REG +
+  gpio_num*4, func)`，`PIN_FUNC_GPIO = 1` ⇒ IO_MUX 的 `MCU_SEL` 写 1（SVD 里是 `GPIO%s` 数组、
+  步长 4）。另外**必须**把 GPIO 矩阵的输出选择写 `SIG_GPIO_OUT_IDX = 256`（SVD 对该字段的原文：
+  `s=0..255 输出 = 外设[s]；s=256 输出 = GPIO_OUT_REG[n]`；esp-idf 的 `gpio_ll_output_disable()`
+  也把它写回 256）—— 它的**复位值是 0x80（=128，指向某个外设）**，不写这一笔 `GPIO_OUT` 到不了引脚。
+
+## UART0 的事实出处（drivers.h / registers.c，2026-10-17 落）
+
+- **引脚与复用**：esp-idf `soc/esp32c3/include/soc/io_mux_reg.h` 的
+  `PERIPHS_IO_MUX_U0RXD_U`（偏移 0x54 = GPIO20）/ `PERIPHS_IO_MUX_U0TXD_U`（0x58 = GPIO21）、
+  `FUNC_U0RXD_U0RXD = 0` / `FUNC_U0TXD_U0TXD = 0` ⇒ **`MCU_SEL = 0` 就是 UART0 直连**；
+  SVD 生成物里这两个偏移就是 `ZL_IO_MUX->GPIO20 / GPIO21`（`svd_offsets` 逐条核过）。
+- **寄存器位**：esp-idf `components/soc/esp32c3/include/soc/uart_reg.h` ——
+  `UART_CLKDIV bitpos:[11:0]`、`UART_CLKDIV_FRAG bitpos:[23:20]`、`UART_TXFIFO_CNT bitpos:[25:16]`、
+  `UART_RXFIFO_CNT bitpos:[9:0]`、`UART_FIFO` 低 8 位（`UART_RXFIFO_RD_BYTE bitpos:[7:0]`）、
+  `CONF0` 的 `BIT_NUM [3:2]`/`STOP_BIT_NUM [5:4]`/`TXFIFO_RST 18`/`RXFIFO_RST 17`/`MEM_CLK_EN 28`、
+  `INT_RAW` 的 `PARITY_ERR 2`/`FRM_ERR 3`/`RXFIFO_OVF 4`、`CLK_CONF` 的 `SCLK_SEL [21:20]`/`SCLK_EN 22`。
+- **时钟源与频率**：`CLK_CONF.SCLK_SEL` 的正文明写 `1: 80Mhz  2: 8Mhz  3: XTAL`（**复位值就是 3**），
+  本包**显式**写 3，频率取 `soc/esp32c3/include/soc/soc.h` 的 `XTAL_CLK_FREQ (40*1000000)`
+  —— 这样波特率**与 CPU/APB 时钟档位无关**（本包不实现时钟树，CPU 档位在复位默认值上）。
+- **波特率公式**：esp-idf `hal/esp32c3/include/hal/uart_ll.h` 的 `uart_ll_set_baudrate()`：
+  `clk_div = (sclk_freq << 4) / baud`，整数部分进 `clkdiv`、小数部分进 `clkdiv_frag`。
+  抽成纯函数 `zl_c3_uart_clkdiv(sclk, baud)`（在 `drivers.h`），由
+  `crates/zl/tests/riscv_uart.rs` 在**宿主上真跑**并与独立真值比对。
+- **外设时钟**：`soc/system_reg.h` 的 `SYSTEM_UART_CLK_EN (BIT(2))`（`PERIP_CLK_EN0` 的 bit2；
+  `periph_defs.h` 里 `PERIPH_UART0_MODULE` 排第一）。
+- **GPIO 输出写错的那一笔（同批修掉）**：`SIG_GPIO_OUT_IDX` 在 C3 上是 **128**（8 位字段 [7:0]，
+  复位值 `0x80`），以前驱动里写的是 **256**（ESP32/S2/S3 的取值，那边字段 9 位）—— 写 0x100 会把
+  `OUT_INV_SEL` 置 1、`OUT_SEL` 变 0（指向别的外设），输出**反相且选错信号源**。
+
+## 挂钩实现的事实出处（drivers.h / registers.c）
+
+- SYSTIMER 计数频率 **16 MHz** = XTAL 40 MHz ÷ 固定 2.5 分频。来源：esp-idf
+  `soc/esp32c3/include/soc/soc_caps.h`（`SOC_SYSTIMER_FIXED_DIVIDER 1`，注释明写 2.5）、
+  `hal/esp32c3/include/hal/systimer_ll.h`（`systimer_ll_get_clock_source()` 返回 XTAL）、
+  `soc/esp32c3/include/soc/soc.h`（`XTAL_CLK_FREQ = 40 MHz`）。
+- SYSTIMER 寄存器与位号（CONF / UNIT0_OP / TARGET0_* / COMP0_LOAD / INT_*）：厂商 SVD。
+- 中断矩阵 `INTERRUPT_CORE0`（`SYSTIMER_TARGET0_INT_MAP` / `CPU_INT_ENABLE` / `CPU_INT_TYPE` /
+  `CPU_INT_PRI_*`）：厂商 SVD。
+- 软复位 `RTC_CNTL.OPTIONS0.SW_SYS_RST`（bit31）：厂商 SVD。
+- 临界区 `mstatus.MIE`（CSR 0x300）：RISC-V 标准 machine 模式 CSR。
+
+## 手写段：`[boot.esp-rom]`（ESP ROM 下载协议的每型号事实）
+
+`chip.toml` 末尾的 `[boot.esp-rom]` 是**手写**段（`zl svd` 重新生成时按既有规矩保留手写键，
+与 `[boot.uart]` / `[pin.*]` 同一条机制）。逐条出处（**每个数字都有文件与行**）：
+
+| 键 | 值 | 出处 |
+| --- | --- | --- |
+| `app_offset` | `0x10000` | esp-idf 默认分区表的 app 分区偏移（`spec/packages.md` §4.5 的"烧写偏移"一行记的就是它） |
+| `magic_reg` | `0x40001000` | `esptool/loader.py:275`（`CHIP_DETECT_MAGIC_REG_ADDR`） |
+| `magic` | 4 个值 | `esptool/targets/esp32c3.py` 的 `CHIP_DETECT_MAGIC_VALUE`（eco1+2 / eco3 / eco6 / eco7） |
+| `chip_id` | `5` | `esptool/targets/esp32c3.py` 的 `IMAGE_CHIP_ID = 5`（与 `zl_link::image::C3_CHIP_ID` 同一个数） |
+| `usb_serial_jtag` | `true` | ESP32-C3 内置 USB Serial/JTAG；复位序列 `esptool/reset.py:110-131`，看门狗寄存器 `targets/esp32c3.py` 的 `disable_watchdogs` |
+
+**入库副本**：`packages/probe/zhul/esp32c3-serial/vendor/`（`espressif/esptool@v4.8.1`，
+commit `8567885ff1e8549439e55a188a3ee3cbdf1d495b`；逐份 URL + ref + SHA-256 见那份 `SOURCE`）。
+**Flash 器件容量不在这里**：ESP32-C3 裸片没有内置 Flash ⇒ "板载几 MB"是**板级**事实，
+写在板级包的 `[flash] len`（见 `packages/board/air2m/core_esp32c3/SOURCE`）。
+
+## 手写段：`[boot.esp-rom]` 的**启动链**键（`zl build --boot-chain`，2026-10-17 补）
+
+修前只产应用镜像 ⇒ ROM 从 **Flash 偏移 0** 取的是二级引导，单独烧应用跑不起来
+（真板实测 `Illegal instruction` + `PC = 0`）。本节记这几个键的**出处**（事实与对拍写在
+`spec/packages.md` §4.5.1，代码在 `crates/zl-link/src/boot_chain.rs`）：
+
+| 键 | 值 | 出处（URL + ref + SHA-256 见下） |
+| --- | --- | --- |
+| `bootloader_offset` | `0x0` | ESP-IDF v5.1.4 `api-guides/startup.html`（ESP32-C3）原文 `Second stage bootloader binary image is loaded from the start of flash at offset 0x0.`；同一份构建的 `sdkconfig` 记 `CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x0` |
+| `partition_table_offset` | `0x8000` | esp-idf `components/partition_table/Kconfig.projbuild` 的 `config PARTITION_TABLE_OFFSET`（`default 0x8000`）；也是二级引导的大小上限（`api-guides/bootloader.html` §Bootloader Size） |
+| `bootloader_file` | `bootloader_dio_40m.elf` | 下面那份产物的文件名（`espressif/esp32-arduino-libs`） |
+| `bootloader_url` / `bootloader_ref` / `bootloader_sha256` | 见 `chip.toml` | `espressif/esp32-arduino-libs` 分支 `idf-release/v5.1` @ commit `1a029d52a9cbc5863b00d0316124d79be1de2922`（2024-08-18；同目录 `sdkconfig` 记 `IDF release/v5.1 d38afc77db`）的 `esp32c3/bin/bootloader_dio_40m.elf`，**448680 B**，SHA-256 `9496d1c982802f637d42deec411d0126deaac62753a3674d092ae1d34bdb301f` |
+| `bootloader_license` | 照抄 | **未提供**：该仓库没有 LICENSE 文件（GitHub API `license = null`，只有 `README.md`）。内容是 ESP-IDF v5.1（Apache-2.0）的编译产物 ⇒ **本仓库不收录这份二进制**，只 pin 来路 + 核 SHA-256；要干净许可请用自己 IDF 构建的 `bootloader.bin`（Apache-2.0） |
+| `bootloader_flash_mode` | `2`（dio） | esptool `cmds.py:72` 的 `FLASH_MODES = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}`；与产物文件名 `bootloader_dio_40m.elf` 同一口径 |
+| `bootloader_flash_size_freq` | `0x20`（4MB+40m） | esptool `ESP32C3ROM.FLASH_SIZES['4MB'] = 32`（表里的值就是高 4 位编码）＋ `FLASH_FREQUENCY['40m'] = 0x0`（`targets/esp32.py:75-80`，C3 继承）。解出的容量会与板级包 `[flash] len` 比对，不一致就报 `E8004` |
+
+**入库副本（分区表格式的官方实现，Apache-2.0）**：
+`vendor/gen_esp32part.py` —— 23290 B，SHA-256
+`eac49029f822944e7b22983042938d2756fb8b391cb66516a6d50a80ffe80a78`，
+来自 `espressif/esp-idf` tag **v5.1.4**（`components/partition_table/gen_esp32part.py`，
+URL `https://raw.githubusercontent.com/espressif/esp-idf/v5.1.4/components/partition_table/gen_esp32part.py`），
+许可证 **Apache-2.0**（文件头 `SPDX-License-Identifier: Apache-2.0`）。
+它是 `crates/zl/tests/esp_boot_chain.rs` 里**逐字节对拍**的裁判：`zl` 打的分区表必须与它相同。
+
+## 本轮新增（HAL-ESP32-C3）：I²C / SPI / ADC1 / 微秒时基 ＋ `[pin.*].caps`（2026-10-19）
+
+目标（`docs/17 §18`）：**驱动包一行不改**就能在 ESP32-C3 上编过。本批补齐语言层那四路的
+芯片侧钩子：`zl_i2c_{init,write,read,write_read,probe}_pin`、`zl_spi_{init,transfer,write}_pin`、
+`zl_adc_{init,read}_pin`、`zl_chip_us_now` / `zl_delay_us`。
+
+### 事实出处（每条都能对回原文：URL + ref + SHA-256 + 许可证 + 文件:行）
+
+**ref**：`espressif/esp-idf` tag **v5.1.4**（tag 对象 `f8345d88258ff767942b89e93821f977ef2da268`，
+peeled commit **`d7b0a45ddbddbac53afb4fc28168f9f9259dbb79`**）。
+**许可证**：本节引用的 `components/**` 全部是 esp-idf 源码，文件头
+`SPDX-FileCopyrightText: … Espressif Systems (Shanghai) CO LTD` +
+`SPDX-License-Identifier: Apache-2.0`（`soc/*_periph.c` 与 `spi_pins.h`/`gpio_pins.h` 用 Apache-2.0
+的完整声明文本）。**本仓库不收录这些文件**，只 pin 路径 + SHA-256（下表）；取用：
+`https://raw.githubusercontent.com/espressif/esp-idf/v5.1.4/<路径>`。
+
+| 文件（相对 esp-idf 根） | 字节数级 | SHA-256 |
+| --- | --- | --- |
+| `components/soc/esp32c3/include/soc/gpio_sig_map.h` | 178 行 | `88cb507e4cfe8b53e95dd965bcaafb4d25647167bd51cca3b89c065f547296af` |
+| `components/soc/esp32c3/include/soc/io_mux_reg.h` | 269 行 | `ac11c4ebea5b310a20b9d16e65602a153c854aafd2914b3acef075ef4e3847d2` |
+| `components/soc/esp32c3/include/soc/gpio_reg.h` | 3900+ 行 | `b489baeabeafbd2df1bf1c27a0cc86b68170d35c7f7b0055f9ce7adcea833361` |
+| `components/soc/esp32c3/include/soc/spi_pins.h` | 34 行 | `667661a5d4fd822ffd6b877505d3aaaf702f17a2ec95d03bc6985e0a380a90b1` |
+| `components/soc/esp32c3/include/soc/gpio_pins.h` | 27 行 | `43ebae8dda738e6a32711ee46d0332ca4d313c27f9474ef4d32e7dbc7da6625d` |
+| `components/soc/esp32c3/include/soc/i2c_reg.h` | 1062 行 | `b6c92df8bf44b5dddbe0e638d48338775d286358b32d94f2cf3f0b9663e7086b` |
+| `components/soc/esp32c3/include/soc/spi_reg.h` | 1435 行 | `f1663b251e1baa69727257b47da49fab015201a227e0672b02ca679524ac5b69` |
+| `components/soc/esp32c3/include/soc/apb_saradc_reg.h` | 631 行 | `a6870ec00f33a57b13ebbef1b7e4101c09a58f18c35424e01a24b641d8a5d056` |
+| `components/soc/esp32c3/include/soc/adc_channel.h` | 25 行 | `c79100bb8e2203294080930c104488ae0e680acbc793383f9e9cc3286ae66258` |
+| `components/soc/esp32c3/include/soc/system_reg.h` | — | `66ffcc75b86e60dc55f0d2c310c0e53adbd3f65eeb3f5f7eb4e8fc89745b8c1a` |
+| `components/soc/esp32c3/include/soc/soc_caps.h` | 435 行 | `e71d1990d1c4160554523ea934e22f200421d10edc6b7c68e6de51509ee6bc4b` |
+| `components/soc/esp32c3/include/soc/soc.h` | 237 行 | `5c3178596dde5ec57e49bfbb1d3aa6ed9b9f6f151772cd7ce83f311b97bd8992` |
+| `components/soc/esp32c3/include/soc/clk_tree_defs.h` | 361 行 | `6acd202af766737e6687cc1b262f7bb19532ccec70e21b82310fb7a2243be543` |
+| `components/soc/esp32c3/i2c_periph.c` | 28 行 | `ceec69b567953c297ca8d6289f6ef5b1f1a8bd592901026533f228c1c7ce5046` |
+| `components/soc/esp32c3/spi_periph.c` | 60 行 | `f12b7ac70c8bd6aff21f39c5e972a8bbde3ece03dbb795135ddd9b2c29405740` |
+| `components/hal/esp32c3/include/hal/i2c_ll.h` | 957 行 | `0ea9a4897466061cabc8b607cc37840aba840480555ce9ab6abfb1ede8c1197b` |
+| `components/hal/esp32c3/include/hal/spi_ll.h` | 1210 行 | `925163095b150f7e341dd3da191c41a9a243f98fa34160dd9ec2ee165d9839de` |
+| `components/hal/esp32c3/include/hal/adc_ll.h` | 935 行 | `8f73f9ff61a8ad975d08d9662c6f18b981ee697a6cc9864c311c6a2703992939` |
+| `components/hal/i2c_hal.c` | 88 行 | `e689bbde2fc04821c4af77a25fc9fb9b87d6f5fa96eec93879035bcf7dfd6d96` |
+| `components/hal/spi_hal.c` | 169 行 | `a396a59fc74358d6030f2d0800c9bf1b1a1454a4a53f4a8e50b080ae6e26fcfd` |
+| `components/driver/i2c/i2c.c` | 1662 行 | `8c49567ed7fbb226a1f8ed69c6b360c0c8170b517ae1a1ce7daf70a6f42db534` |
+| `components/esp_hw_support/port/esp32c3/rtc_clk.c` | — | `27699bbe59f5d97697e2abbf9506ecf9200e1bb8bd0564c83c6cd0e9b9320883` |
+
+### GPIO matrix 的信号索引（**本批最硬的一条事实**）
+
+| 信号 | 索引 | 出处（`gpio_sig_map.h` 行号） | 谁用它 |
+| --- | --- | --- | --- |
+| `I2CEXT0_SCL_IN_IDX` / `I2CEXT0_SCL_OUT_IDX` | **53** | `:87`（IN）/ `:88`（OUT） | I²C 的 SCL（同一个索引，两路方向） |
+| `I2CEXT0_SDA_IN_IDX` / `I2CEXT0_SDA_OUT_IDX` | **54** | `:89` / `:90` | I²C 的 SDA |
+| `FSPICLK_OUT_IDX` | **63** | `:97`（同时是 `FSPICLK_IN_IDX` `:96`） | SPI2 的 SCK |
+| `FSPIQ_IN_IDX` | **64** | `:98` | SPI2 的 MISO（主机输入） |
+| `FSPID_OUT_IDX` | **65** | `:100` | SPI2 的 MOSI（主机输出） |
+| `SIG_GPIO_OUT_IDX` | **128** | `:176` | 数字 GPIO 的输出旁路（上一批已用） |
+
+**"谁连谁"的权威表**（不是我自己配的）：
+`components/soc/esp32c3/i2c_periph.c:20-28` 的 `i2c_periph_signal[]` 把
+`scl_out_sig/scl_in_sig/sda_out_sig/sda_in_sig` 绑到上面四个索引；
+`components/soc/esp32c3/spi_periph.c:44-50` 的 `spi_periph_signal[1]`（= SPI2/GPSPI2）把
+`spiclk_out/spid_out/spiq_in` 绑到 63/65/64，并把 `func` 记为 `SPI2_FUNC_NUM = 2`
+（`spi_pins.h:26`）。
+
+**为什么用 SPI2 不用 SPI1**：`spi_pins.h:18-24` 的 `SPI_FUNC_NUM = 0` 与
+`SPI_IOMUX_PIN_NUM_{HD=12, WP=13, CS=14, CLK=15, MOSI=16, MISO=17}` 说明 **SPI0/1 是片内
+Flash 控制器**（GPIO12..17 就是 Flash 的六根线）；`spi_periph.c:16-34` 对 SPI0/1 的所有信号
+都写 `-1`（"MSPI has dedicated iomux pins"）。拿 SPI1 当用户 SPI = 拆固件自己的 Flash 总线。
+
+**引脚接线怎么写**（照 `components/driver/i2c/i2c.c` 的 `i2c_set_pin()`，`:948-972`）：
+SDA/SCL 都 `gpio_hal_iomux_func_sel(PIN_FUNC_GPIO)`（= `io_mux_reg.h:120` 的
+`PIN_FUNC_GPIO 1`）、`GPIO_MODE_INPUT_OUTPUT_OD`（开漏 = `gpio_reg.h:209-214` 的
+`GPIO_PIN0_PAD_DRIVER` bitpos 2）、`esp_rom_gpio_connect_out_signal()`（写
+`FUNC<n>_OUT_SEL_CFG`，字段 `OUT_SEL [7:0]`，`gpio_reg.h:3890-3914`）、
+`esp_rom_gpio_connect_in_signal()`（写 `FUNC<sig>_IN_SEL_CFG`，字段 `IN_SEL [4:0]`、
+`IN_INV_SEL [5]`、`SEL [6]`，`gpio_reg.h:1330-1348`）。
+**位宽的一处分歧（如实记）**：`gpio_reg.h:1345` 的 `GPIO_FUNC0_IN_SEL` 是 **5 位**
+（`0x1F`），而同一段的说明文字提到 `0x38/0x3C` 两个常量（那需要 6 位）；厂商 SVD 的
+`FUNC%s_IN_SEL_CFG.IN_SEL` 也是 5 位。本包**只写 GPIO 号 0..21**（`< 32`），
+两种解释下写值相同，`IN_INV_SEL/SEL` 都是 0 ⇒ **不受这条分歧影响**。
+
+### 时钟（I²C / SPI 都**不依赖** CPU/APB 档位）
+
+| 事实 | 出处 |
+| --- | --- |
+| I²C 源时钟可选 XTAL；`sclk_sel = 0` 即 XTAL、`= 1` 即 RC_FAST | `i2c_ll.h:666-670`（原文注释「src_clk : (1) for RTC_CLK, (0) for XTAL」）；`soc_caps.h:184-185` 的 `SOC_I2C_SUPPORT_XTAL/RTC` |
+| XTAL = **40 MHz** | `soc.h:144` 的 `XTAL_CLK_FREQ (40*1000000)` |
+| SPI 主机时钟源：`MST_CLK_SEL = 1` 是 PLL_CLK_80M、`= 0` 是 XTAL | `spi_reg.h:1400-1406`（字段说明原文「1: PLL_CLK_80M. 0: XTAL CLK.」）；`spi_ll.h:102-113` 的 `spi_ll_set_clk_source()`（`SPI_CLK_SRC_XTAL` ⇒ `mst_clk_sel = 0`）；`clk_tree_defs.h:251-258` 的 `SOC_SPI_CLKS {XTAL, APB}` |
+| **APB 的频率**（只影响 ADC 的转换快慢，不影响 12 位结果） | `soc.h:142` 的 `APB_CLK_FREQ (80*1000000)`；`:140` 的 `CPU_CLK_FREQ_MHZ_BTLD (80)`（二级引导把 CPU 设成 80 MHz 后才跳进应用）；`:137` 的 `APB_CLK_FREQ_ROM (40*1000000)`（ROM 阶段）。**复位默认档**看厂商 SVD 的 `SYSTEM.SYSCLK_CONF`：`resetValue = 0x00000001`（`PRE_DIV_CNT = 1`、`SOC_CLK_SEL = 0 = XTAL`，`esp32c3.svd:28766-28799`），而 `rtc_clk.c:296-303` 的 `rtc_clk_cpu_set_to_default_config()` 走 `rtc_clk_cpu_freq_to_xtal(freq, 1)`（分频 1 ⇒ 40 MHz，`clk_ll_cpu_set_divider()` 写 `div-1`）—— **所以 APB 是 40 还是 80 取决于谁来启动这份固件**，本批不去猜：ADC 的采样时序按 esp-idf 的默认分频配置，两条档位下都能工作（只是快慢差 2×），并且这一点**未在硅上核实**。 |
+
+### 微秒时基（SYSTIMER，16 MHz）
+
+| 事实 | 出处 |
+| --- | --- |
+| 计数频率 = XTAL ÷ **固定 2.5** = **16 MHz** | `soc_caps.h:318`（`SOC_SYSTIMER_FIXED_DIVIDER 1  // Clock source divider is fixed: 2.5`）；`soc.h:144`（40 MHz）；`hal/systimer_ll.h` 的 `systimer_ll_get_clock_source()` 返回 XTAL（上一批已引） |
+| 计数器 52 位 = 低 32 + 高 20 | `soc_caps.h:316-317` |
+| 读之前要锁存（`UNIT0_OP.UPDATE` → 等 `VALUE_VALID`） | 厂商 SVD 的 `SYSTIMER.UNIT0_OP`（`UNIT0_UPDATE` bit30 / `UNIT0_VALUE_VALID` bit29，`esp32c3.svd` 的 SYSTIMER 段） |
+| **16 = 2^4 ⇒ 换算只是移位**，不需要 64 位除法 | 本包自己的一条算术事实（`zl_c3_systimer_us()`：`((hi & 0xF) << 28) \| (lo >> 4)` = `floor(ticks/16) mod 2^32`）—— 见下面「64 位除法」那一节 |
+
+### I²C（SCL 高低电平计数分频 + 命令表）
+
+| 事实 | 出处（文件:行） |
+| --- | --- |
+| 分频公式：`clkm_div = src/(bus*1024)+1`、`sclk = src/clkm_div`、`half = sclk/bus/2`、`scl_low = half`、`scl_wait_high = (bus≥80k ? half/2-2 : half/4)`、`scl_high = half - scl_wait_high`、`sda_hold = half/4`、`sda_sample = half/2`、`setup = hold = half`、`tout = floor(log2(5*half))+2` | `i2c_ll.h:83-115` 的 `i2c_ll_cal_bus_clk()` |
+| 写进寄存器的口径：`scl_low_period.period = scl_low - 1`、`scl_high_period.period = scl_high`（**不减一**）、`scl_wait_high_period = scl_wait_high`（**不减一**）、`sda_hold/sda_sample = 值 - 1`、`scl_rstart_setup/scl_stop_setup = setup - 1`、`scl_start_hold/scl_stop_hold = hold - 1`、`timeout.time_out_value = tout` 且 `time_out_en = 1`、`clk_conf.sclk_div_num = clkm_div - 1` | `i2c_ll.h:130-158` 的 `i2c_ll_set_bus_timing()`（含那条"不减一否则频率偏高"的原注释） |
+| 主机初始化：`CTR = ms_mode\|clk_en\|sda_force_out\|scl_force_out`；FIFO 模式（`nonfifo_en = 0`）；MSB first（`tx/rx_lsb_first = 0`）；复位两个 FIFO | `i2c_ll.h:690-705`（`i2c_ll_master_init`）、`i2c_hal.c:44-56`（`i2c_hal_master_init`）、`i2c_ll.h:258-262`（`set_fifo_mode`）、`i2c_ll.h:161-183`（`txfifo_rst/rxfifo_rst`） |
+| 命令字：`byte_num[7:0] / ack_en[8] / ack_exp[9] / ack_val[10] / op_code[13:11]`；操作码 `RESTART=6 / WRITE=1 / READ=3 / STOP=2 / END=4` | `i2c_ll.h:28-48`（`i2c_ll_hw_cmd_t` 与 `I2C_LL_CMD_*`）；`i2c_reg.h:857-872`（`I2C_COMMAND0 [13:0]` + `DONE [31]`，8 条 COMD0..7） |
+| 命令表最多 8 条、FIFO 深 32 字节 | `soc_caps.h:177-178`（`SOC_I2C_FIFO_LEN 32`、`SOC_I2C_CMD_REG_NUM 8`） |
+| 一次事务"最多 32 字节一次"、命令表按段续写 | `i2c.c:806`（注释原文「start send commands, at most 32 bytes one time, isr handler will process the remaining commands」）—— 本包**只走一次写完**（不用中断续写），所以一次事务的 TX 总量 ≤ 32（地址 1 + 数据 ≤31）、RX ≤ 32 |
+| 总线忙先复位 FSM（自清位）再判一次 | `i2c_ll.h:631-640`（`i2c_ll_master_fsm_rst`，注释原文「fsm_rst is a self cleared bit」）；`i2c.c:1414-1420`（`i2c_master_cmd_begin` 里"忙就先 `i2c_hw_fsm_reset`"） |
+| 事件判定的优先级（仲裁 > NACK > 超时 > end_detect > trans_complete） | `i2c_ll.h:811-830` 的 `i2c_ll_master_get_event()`；`i2c.c:546-570` 的 ISR 分支把 NACK→ACK_ERROR、TOUT/ARB_LOST→TIMEOUT |
+| `CTR.ARBITRATION_EN` 的复位值是 **1**（esp-idf 的 `master_init` 会把它清 0） | 厂商 SVD 的 `I2C0.CTR` `resetValue = 0x0000020B`（含 bit9）；本包**显式保留**这一位，这样 `arbitration-lost` 是一条真路径 |
+| 系统时钟门 `SYSTEM_I2C_EXT0_CLK_EN` = `PERIP_CLK_EN0` bit7，**复位值 0** | `system_reg.h:229-234` |
+| 频率范围：标准 100 kHz、快速 400 kHz | I²C 总线规范（本包只接受 10k..400k 的区间，越界点名停机） |
+
+### SPI2（时钟分频/模式/CPU 模式缓冲）
+
+| 事实 | 出处（文件:行） |
+| --- | --- |
+| 时钟分频：`SCLK = src/(pre*n)`，`pre ∈ 1..16`、`n ∈ 2..64`；穷举 n、`pre = round((src/n)/hz)` 夹到 1..16、误差平手取更大的 n；写寄存器都减一；`h = round(128*n/256)` | `spi_ll.h:676-745` 的 `spi_ll_master_cal_clock()`（含注释「we bruteforce n … use the one with the higher n」） |
+| 模式：mode0 idle=0/edge=0、mode1 0/1、mode2 1/1、mode3 1/0（`MISC.CK_IDLE_EDGE` + `USER.CK_OUT_EDGE`） | `spi_ll.h:506-528` 的 `spi_ll_master_set_mode()` |
+| 主机初始化：`CLK_GATE = clk_en\|mst_clk_active\|mst_clk_sel`、`USER/SLAVE = 0`、`USER.USR_MOSI/MISO_HIGHPART = 0`（用满 64 字节） | `spi_ll.h:119-146` 的 `spi_ll_master_init()` |
+| CPU 模式一次传输：`USER.USR_MOSI/USR_MISO` → `MS_DLEN = bitlen-1` → 写 `W0..W15`（**字内小端**：`memcpy(&word, &buf[x/8], 4)`）→ `CMD.UPDATE=1` 等自清 → `CMD.USR=1` → 等 `DMA_INT_RAW.TRANS_DONE` → 从同一批 `W` 取回 MISO | `spi_ll.h:369-385`（write_buffer）、`:421-437`（read_buffer）、`:826-838`（`ms_dlen`）、`:204-215`（apply_config）、`:227-238`（user_start）、`:217-225`（usr_is_done）；`spi_reg.h:15-30`（`SPI_USR [24]`/`SPI_UPDATE [23]`）、`:373-382`（`MS_DATA_BITLEN [17:0]`）、`:953-956`（`TRANS_DONE_INT_RAW [12]`） |
+| 硬件缓冲 64 字节（W0..W15） | `soc_caps.h:278`（`SOC_SPI_MAXIMUM_BUFFER_SIZE 64`）；`spi_ll.h:119-146` 的 highpart=0 |
+| 片选：本包把六路硬件 CS 全关（`MISC.CS0_DIS..CS5_DIS = 1`），CS 由调用方的普通 GPIO 驱动 | `spi_ll.h:617-630`（`spi_ll_master_select_cs`）；`spi_reg.h:460-468`（`CS0_DIS [0]` … `CS5_DIS [5]`，复位值 CS0 是 0、其余 1） |
+| 系统时钟门 `SYSTEM_SPI2_CLK_EN` = bit6（复位 1） | `system_reg.h:235-240` |
+
+### ADC1（单次、轮询、12 位、**未校准**）
+
+| 事实 | 出处（文件:行） |
+| --- | --- |
+| 通道表：GPIO0..4 = ADC1_CH0..4；GPIO5 = ADC2_CH0 | `adc_channel.h:9-25`（`ADC1_GPIO0_CHANNEL 0` … `ADC2_GPIO5_CHANNEL 0`） |
+| 时钟：`CLKM_CONF.CLK_SEL = 2` + `CTRL.SAR_CLK_GATED = 1`（原文「Only support APB clock, should always set to 1 or 2」） | `adc_ll.h:309-322` 的 `adc_ll_digi_clk_sel()` |
+| 上电：`ADC_LL_POWER_BY_FSM` ⇒ `CTRL.SAR_CLK_GATED = 1`、`CTRL.XPD_SAR_FORCE = 0` | `adc_ll.h:520-538` 的 `adc_ll_digi_set_power_manage()` |
+| FSM 等待默认值 `rstb=8 / start=5 / standby=100`；SAR 分频默认 1；控制器分频默认 `div_num=15, div_b=1, div_a=0` | `adc_ll.h:47-56`（`ADC_LL_FSM_*_WAIT_DEFAULT`、`ADC_LL_DIGI_SAR_CLK_DIV_DEFAULT`、`ADC_LL_CLKM_DIV_*_DEFAULT`）、`:116-131`（set_fsm_time）、`:146-152`（set_clk_div）、`:297-316`（controller_clk_div） |
+| 通道/衰减/使能/启动：`ONETIME_SAMPLE` 的 `ONETIME_CHANNEL [28:25]`、`ONETIME_ATTEN [24:23]`、`ONETIME_START [29]`、`SARADC1_ONETIME_SAMPLE [31]` | `adc_ll.h:766-800`（set_channel / start）、`:883-890`（enable）、`:910-918`（set_atten）；`apb_saradc_reg.h:176-206`（ONETIME_SAMPLE 的四个字段与位号） |
+| 完成事件 = `INT_RAW` 的 **BIT(31)**（ADC1），清除写 `INT_CLR` | `adc_ll.h:30`（`ADC_LL_EVENT_ADC1_ONESHOT_DONE BIT(31)`）、`:804-826`（clear/get event）；`apb_saradc_reg.h:391-395`（`APB_SARADC_ADC1_DONE_INT_RAW [31]`） |
+| 结果 = `APB_SARADC1_DATA_STATUS.ADC1_DATA & 0xfff`（`SAR1DATA_STATUS` 在偏移 0x2C） | `adc_ll.h:830-840`（get_raw_result 自己就 `& 0xfff`）；`apb_saradc_reg.h:278-284`（`ADC1_DATA [16:0]`）；生成的 `registers.h` 的 `SAR1DATA_STATUS` 偏移 0x2C（与 `apb_saradc_struct.h` 一致） |
+| **校准未实现**：`adc_ll_calibration_init()` 走片内 REGI2C（`REGI2C_WRITE_MASK(I2C_SAR_ADC, ADC_SAR1_DREF_ADDR, 1)`），`adc_ll_set_calibration_param()` 写 eFuse 里的初始码；`adc_ll_set_sample_cycle()` 的第一行也要 `RTC_CNTL_ANA_CONF_REG.RTC_CNTL_SAR_I2C_PU` + REGI2C | `adc_ll.h:616-696`（calibration_init/prepare/finish/set_calibration_param）、`:133-143`（set_sample_cycle）。**本批没有取到 REGI2C 时序与 eFuse 布局的可验证依据 ⇒ 不写半个实现**，`zl_adc_read_pin()` 返回的是**未校准的 12 位原始值**（`drivers.h` 与函数注释里都写明，绝不当作"已校准电压"） |
+| ADC2（GPIO5）不实现：要过仲裁器（`adc_ll_set_arbiter_work_mode/priority` + `APB_ADC_ARB_CTRL` 的 grant force）且与 WiFi 共用 | `adc_ll.h:553-610`；`apb_saradc_reg.h:208-250`。⇒ `chip.toml` **不给 GPIO5 标 `Adc`**（点了就是点名停机） |
+| 系统时钟门 `SYSTEM_APB_SARADC_CLK_EN` = bit28（复位 1） | `system_reg.h:103-108` |
+
+### `[pin.*].caps` 补了哪些脚（以及为什么是这些）
+
+配对规则（**本包的约定**，写死在 `drivers.h` 的 `zl_c3_i2c_pins()` / `zl_c3_spi_pins()` 里）：
+语言层的总线外设只能写**一个**脚，而 C3 的 I²C/SPI 每一路信号都要单独过 GPIO 矩阵
+⇒ 芯片包必须把"一个脚"翻成"一组脚"：
+**I²C：传入的脚 = SCL，SDA = SCL+1**；**SPI：传入的脚 = SCK，MOSI = SCK+1、MISO = SCK+2**。
+两条都要求涉及的脚**不是保留脚**。
+
+| 能力 | 加了哪些脚 | 依据 |
+| --- | --- | --- |
+| `I2c.Master` | GPIO0 / 2 / 4 / 6 / 8 / **20** | 偶数号 SCL 且 SCL+1 可用：`(10,11)` 被 GPIO11=VDD_SPI 挡掉、`(18,19)` 被 USB 挡掉 |
+| `Spi.Master` | GPIO0 / 2 / 4 / 6 / 8 | 偶数号 SCK 且 SCK+1/SCK+2 可用：`(10,12)` 被 GPIO12（Flash HD）挡掉、`(18,20)` 被 USB 挡掉、`(20,22)` 越界 |
+| `Adc` | GPIO0 / 1 / 2 / 3 / 4 | ADC1_CH0..CH4，见 `adc_channel.h:9-22` |
+
+**保留脚（一条都不标）**：
+`GPIO11` = `PERIPHS_IO_MUX_VDD_SPI_U`（`io_mux_reg.h:107/224-226`，模组上这是 SPI Flash 的**供电脚**）；
+`GPIO12..17` = 片内 Flash 的 HD/WP/CS/CLK/D/Q（`spi_pins.h:19-24`、`io_mux_reg.h:126-138`）；
+`GPIO18/19` = USB_D-/USB_D+（`io_mux_reg.h:140-141`，C3 的内置 USB Serial/JTAG 就在这两个脚上）。
+后者的取舍写明：GPIO18/19 **不标**成总线脚，免得引导用户占用烧写/日志通道；要用也行
+（GPIO matrix 通得过），在引脚表里加一行即可。
+
+`GPIO20/21`（UART0 的 RX/TX）**保留**原有 `Uart`/`Rs485` 能力，另外给 GPIO20 加了
+`I2c.Master`（SCL=20、SDA=21）—— 21 自己没有 `I2c.Master`（它在这条配对里是 SDA）。
+
+### 64 位除法：**一处都没有**（这是本批的硬约束）
+
+* SYSTIMER→µs 用**移位**（16 = 2^4）：`((hi & 0xF) << 28) | (lo >> 4)`，
+  逐位等于 `floor(ticks/16) mod 2^32`（`drivers.h` 的 `zl_c3_systimer_us()`）。
+* I²C/SPI/ADC 的分频全是 32 位整数运算（最大中间量 `freq*precision` 那一类都在 32 位内）。
+* 厂商的 `i2c_ll_cal_bus_clk()` 用 `__builtin_clz()` 算 `tout` —— RV32IMC 没有 Zbb 时它会
+  变成 libcall `__clzsi2`，所以这里改成**移位循环**（`while (v > 1) { v >>= 1; lg++; }`）。
+* 可执行证据：`crates/zl/tests/hal_esp32c3.rs` 的 `driver_packages_...` 断言 ELF 的符号表里
+  **没有** `__udivdi3/__divdi3/__umoddi3/__moddi3/__muldi3/__clzsi2/__ctzsi2/__aeabi_*`，
+  且 `llvm-nm -u` 为空。
+
+### 回归与测试（`crates/zl/tests/hal_esp32c3.rs`，7 条）
+
+1. `fake_peripherals_...`：真 `registers.c` 编进宿主夹具（**142 条断言**，0 失败）。
+2. `timing_math_...`：I²C 时序 / SPI 分频 / µs 换算 / 引脚配对与 **Rust 侧独立真值**逐条比对。
+3. `pin_pairing_and_caps_...`：`chip.toml` 的 caps ↔ 配对规则 ↔ 保留脚表，三者一致。
+4. `bit_positions_...`：`drivers.h` 的 44 个位号宏 ↔ **厂商 SVD** 逐字段比对
+   （`APB_SARADC` 的 SVD 字段名带 `SARADC_` 前缀、与 esp-idf 头不同名但同位置，见注释）。
+5. `example_builds_...`：`examples/bme280-c3` 出五种产物 + ESP 镜像、`e_machine = 243`、
+   未定义符号 0、`llvm-nm -u` 空。
+6. `driver_packages_...`：`bosch/bme280` + `winbond/w25q64` **源码零改动**（构建前后
+   逐文件 SHA-256 相同）就能为 C3 编过；12 个钩子全部进 ELF；无 64 位除法符号。
+7. `sha256_known_answers`：上面那条"文件没变"判据自身的已知答案自检。
+
+### 未验证（真板一律未验证）
+
+- **硅上什么都没量过**（没有 ESP32-C3 开发板、没有逻辑分析仪）：I²C 的 400 kHz 波形与上拉、
+  SPI 的相位/时序与 GPIO matrix 下的最高 SCLK、ADC 的实际读数与**未校准**误差、
+  SYSTIMER 的实测频率（16 MHz 这条是 `soc_caps.h` 的注释，不是量出来的）。
+- NACK 落在"地址阶段"还是"数据阶段"的判据（按 `SR.TXFIFO_CNT` 推断）**没在硅上核对**。
+- 内部上拉是否够 100 kHz（本包默认打开，`FUN_PU`）；400 kHz 与多器件总线仍**必须**外部 4.7 kΩ。
+- SPI 分块的"块间短暂停"在从机侧是否被接受（CS 由调用方 GPIO 保持）。
+- APB 到底是 40 MHz 还是 80 MHz（取决于谁来启动固件，见上面的时钟表）—— ADC 只受速度影响。
+- LV/HS 模式、四线/八线 SPI、I²C 的多阶段命令续写（>31 字节写）、ADC 校准与 ADC2：**未实现**。
+
+## GPIO 上下拉（2026-10-30）
+
+- `registers.c` 的 `zl_gpio_init_input_pin()` 按 `pull` 参数写 IO_MUX 的 `FUN_PU`/`FUN_PD`；
+  位号来源 esp-idf `soc/esp32c3/include/soc/io_mux_reg.h`：`FUN_IE (BIT(9))`、`FUN_PU (BIT(8))`、
+  **`FUN_PD (BIT(7))`**（`registers.c` 的注释块与本表同源）。
+- ⇒ `chip.toml` 里凡标 `Gpio.InputPullUp` 的脚（22 只）同时标 `Gpio.InputPullDown`（同一组字段）。
+- **未验证**：C3 真板上的下拉电阻实际值与电平（本轮只到构建/代码生成级）。
+
+## esp-idf 的 WiFi 栈（`vendor/idf/`，2026-10-19 接入）
+
+**它是什么**：把 esp-idf 的 WiFi 栈（FreeRTOS / lwIP / esp_wifi / wpa_supplicant / mbedTLS
+＋闭源射频 blob `libnet80211.a` / `libpp.a` / `libcoexist.a` / `libphy.a`）链进 ZL 固件。
+`zl build` 看到 `vendor/idf/idf.toml` 就用它（见 `crates/zl/src/main.rs` 的 `read_idf_vendor()`）。
+
+**出处 / 许可证 / 逐文件 SHA-256**：`vendor/idf/SOURCE`（那份是本包的一部分，**不在**这里重复）。
+
+**本包为它新增/修改的东西**：
+
+| 文件 | 是什么 |
+| --- | --- |
+| `wifi.c` | WiFi HAL 的**芯片侧实现**（`zl_wifi_scan` / `zl_wifi_join` / `zl_wifi_ip` / `zl_wifi_rssi`），调用 esp-idf 的 `esp_wifi_*` / `esp_netif_*` / `nvs_flash_*`；初始化序列的每步出处写在该文件头 |
+| `vendor/idf/**` | 组件归档 + 链接脚本片段 + 头文件闭包 + sdkconfig + 我们的 shim（详见 `vendor/idf/SOURCE`） |
+| `drivers.h` / `registers.c` | **未改**：WiFi 不碰 GPIO 寄存器 |
+
+**入口契约**：vendor 了 IDF 时 ELF 入口是 `call_start_cpu0`（IRAM），不是 `Reset_Handler`；
+ZL 的 `main` 由 `vendor/idf/src/zl_esp_app.c` 的 `app_main()` 调用。
+
+**未验证**：真板**烧写没做成功**（板子进不了下载模式），所以"扫到 SSID"这一步未验证；
+见 `examples/wifi-scan/README.md` §4 与 `docs/17` §23。
+
+## ADC 事实（2026-11-02）
+
+- 本节的每个数都来自包内原文；`chip.toml` 的 `[adc]` 段逐键对应。**没有出处的键不写**
+  （缺键 = 未取证 ⇒ 消费方必须点名 `E8002`）。
+- `resolution_bits = 12`：esp-idf `vendor/idf/include/soc/esp32c3/include/soc/soc_caps.h:94-95`
+  （`SOC_ADC_DIGI_MIN_BITWIDTH (12)` / `SOC_ADC_DIGI_MAX_BITWIDTH (12)`）与 `:105-106`
+  （`SOC_ADC_RTC_MIN_BITWIDTH (12)` / `SOC_ADC_RTC_MAX_BITWIDTH (12)`）。
+- `raw_align = "right"`：`vendor/esp32c3.svd:1843-1846` 的 `APB_SARADC1_DATA`
+  （`bitOffset 0` / `bitWidth 17`）＋ 上面已证的 12 位 ⇒ 有效码在 `bits[11:0]`（右对齐）。旁证（不单独
+  当出处）：esp-idf 的 `adc_oneshot_ll_get_raw_result()` 自己就 `& 0xfff`（本文件「ADC1」表已引
+  `adc_ll.h:830-840`；该头文件未入库，仅作旁证）。
+- `continuous = true`：硬件有**数字控制器 + DMA**：`soc_caps.h:80`（`SOC_ADC_DIG_CTRL_SUPPORTED 1`）、
+  `:84`（`SOC_ADC_DMA_SUPPORTED 1`）；SVD 侧：`APB_SARADC.CTRL2`（offset 0x4，`svd:1536-1583`）有
+  `SARADC_MEAS_NUM_LIMIT` / `SARADC_MAX_MEAS_NUM` / `SARADC_TIMER_TARGET` / `SARADC_TIMER_EN`
+  （原文「to enable saradc timer trigger」），`APB_SARADC.DMA_CONF`（offset 0x50，`svd:2156-2183`）有
+  `APB_ADC_TRANS`（原文「enable apb_adc use spi_dma」）⇒ 支持定时器/DMA 连续采样。
+- **驱动接口现状（2026-11-02）**：老接口 `zl_adc_init_pin()`（第 1503 行）/
+  `zl_adc_read_pin()`（第 1548 行）**逐字保留**（默认 = 12 位满分辨率 + 单次）；
+  新增扩展接口 `zl_adc_init_pin_ex()`（第 1581 行）/ `zl_adc_read_pin_ex()`（第 1596 行），
+  语义与出处见本文件最后一节「ADC 可配分辨率 / 连续转换（2026-11-02）」。
+- **真板未验证 ✗**：没有在 C3 真板上量过位数/对齐/连续采样。
+
+## ADC 可配分辨率 / 连续转换（2026-11-02）
+
+- **接口（两个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_adc_init_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits, uint8_t continuous)` +
+  `uint16_t zl_adc_read_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits)`；
+  **老接口 `zl_adc_init_pin` / `zl_adc_read_pin` 逐字保留**（默认路径 = 硬件满分辨率 + 单次转换，
+  行为与以前一致）。为什么不用软件状态：芯片包的 `.bss` 必须为 0（CH32V003 只有 2KB SRAM，
+  `hal_*` 测试把这条钉死了）⇒ 连续模式从硬件寄存器读回、分辨率由调用方每次传参。
+- **本包 `[adc]` 事实同步**：`resolution_programmable = false`（固定 12 位、无分辨率字段）、
+  `resolution_driver = true`（`read_ex` 按 N 右移取高位）、`continuous_driver = false`。
+- **分辨率实现**：`zl_adc_init_pin_ex()`（第 1581 行）只配硬件；`zl_adc_read_pin_ex()`（第 1596 行）
+  读满分辨率原始码后右移 `(12−N)`（N=0 或满位 ⇒ 原样返回）。硬件事实见上一节。
+- **连续转换实现**：**未实现（`continuous_driver = false`）**：C3 的连续采样要走数字控制器（`TIMER_EN`/模式表）+ DMA 或 ADC2 仲裁器，本包只取证了 ONETIME（单次）路径 ⇒ `zl_adc_init_pin_ex(..., continuous=1)` **`zl_panic` 点名**（不静默当单次）；`zl_adc_read_pin_ex()` 只做单次 + 分辨率右移。
+- **真板未验证 ✗**：没有在真板上跑过连续采样/分辨率切换。本轮证据 = 宿主夹具逐寄存器断言
+  （`crates/zl/tests/hal_esp32c3.rs` 的 `hal_esp32c3_fake.c`，共 146 条断言、含 `adc_ex/` 段）+ 交叉编译/链接。
+
+## PWM 极性事实（task-53，2026-11-03）
+
+- **接口（一个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_pwm_init_pin_ex(uint8_t port, uint8_t bit, uint32_t hz, uint8_t invert)`；
+  **老接口 `zl_pwm_init_pin()`（第 414 行）/ `zl_pwm_write_pin()`（第 475 行）逐字保留**
+  —— 不写 `invert` 时生成代码与产物**逐字节不变**（默认 = 非反相）。
+- **硬件事实：输出极性控制存在（GPIO 矩阵）** —— `GPIO_FUNCn_OUT_SEL_CFG` 的 `INV_SEL` bit8。
+  本包 `vendor/esp32c3.svd` 的 `FUNC%s_OUT_SEL_CFG`（offset 0x554，`svd:10208-10212`）：
+  - `OUT_SEL` bitOffset 0、width 8（`svd:10215-10218`，原文「Set the value to select output
+    signal. s=0-255: output of GPIO[n] equals input of peripheral[s]」）；
+  - `INV_SEL` bitOffset 8、width 1（`svd:10222-10226`，原文「set this bit to invert output
+    signal.1:invert.0:not invert.」）；
+  - `OEN_SEL` bitOffset 9 / `OEN_INV_SEL` bitOffset 10（`svd:10229-10241`）—— 本任务不动它们。
+- **出处等级**：SVD **明确给了 1=invert / 0=not invert** ⇒ 不是推断；`registers.c` 第 434 行
+  （老 `zl_pwm_init_pin`）本来就在同一个寄存器里写 `OUT_SEL = LEDC_LS_SIG_OUT0_IDX + n`，
+  本任务只读-改-写 bit8（保留 OUT_SEL/OEN_SEL/OEN_INV_SEL）。**真板未验证 ✗**。
+- **实现**：`registers.c` 的 `zl_pwm_init_pin_ex()`（第 457 行）先调老 `zl_pwm_init_pin()`
+  （引脚表/频率校验、IO_MUX、GPIO 矩阵 OUT_SEL、LEDC 定时器/通道配置），再按 `invert`
+  置/清 `INV_SEL`；占空比语义不变（percent 仍是高电平占比，反相由输出反相器完成，
+  不换成 100-percent）。无文件作用域状态。
+- **`[pwm]` 事实同步**：`invert_hw = true`、`invert_driver = true`；complementary/dead_time 不写。
+- **本轮证据** = 宿主夹具逐寄存器断言（`crates/zl/tests/hal_esp32c3.rs` 的
+  `hal_esp32c3_fake.c`，`pwm_ex/` 段）+ 交叉编译/链接。

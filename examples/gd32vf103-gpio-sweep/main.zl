@@ -1,0 +1,251 @@
+// GD32VF103CBT6（LQFP48）**GPIO 扫描固件**：把芯片包声明的 GPIO 逐个用起来，
+// 靠"1 秒长脉冲的次数"把**序号**编出来 —— 用来在**没有原理图、没有第二条 UART**的情况下，
+// 让持有实物的人报出"板载 D1/D2 到底接在哪两根脚上"。
+//
+// 为什么需要它：`examples/blink-gd32vf103cbt6` 走的是板级包 `sipeed/longan_nano`
+// （绿=PA1 / 蓝=PA2），只在那块板子上成立；用户的板子**不一定是 Longan Nano**，
+// 灯可能接在别的脚上，也可能**低电平点亮**。所以这里不假设任何一条板级事实：
+// 扫的是**芯片包 `[pin.*]` 里真实声明过的脚**。
+//
+// ── 节奏编码（1 拍 = 200 ms；1 秒 = 5 拍，本文件只有一个 `every 200ms`）────
+//   ① 开机标记：**所有 27 根**被声明的脚一起「高 2 s → 低 2 s」。
+//      · 这是"CPU 在跑、GPIO 在写"的自检：万用表直流档点**任意一根**脚，都能看到
+//        3.3 V ↔ 0 V 的 2 秒方波（比 200 ms 短脉冲容易看/量得多）。
+//      · 高电平点亮的灯在前 2 秒亮；低电平点亮的灯在后 2 秒亮。
+//   ② 逐脚计数扫描（只扫常用的 **6 根：PA0..PA5**，序号 k = 1..6）：
+//        · **k 次「1 秒高 / 1 秒低」长脉冲** ⇒ 万用表直流档能数清 k 次 3.3 V 跳变；
+//        · 然后**保持低 1 秒**收尾（同时也是与下一根脚的间隔）。
+//   ③ 一轮结束（最后一根脚 52.0 s 收尾）后从 ① 重来：下一轮的"全高"在 52.2 s 拉起，
+//      所以**一轮 ≈ 52.2 秒**（≤ 60 秒，见 README 的起止时间表）。
+//
+// 为什么只扫 6 根而不扫 27 根：k 次「1 秒高 + 1 秒低」= 2k 秒，1..6 合计 42 秒，
+// 加收尾 6 秒 + 开机标记 4 秒 = 52 秒；若扫 8 根就是 84 秒，超过"一轮 ≤ 60 秒"
+// （用户拿万用表一只手数，一轮越短越不容易数丢）。**其余 21 根不参与计数**，
+// 但开机标记仍会把它们拉高/拉低 —— 灯若在它们上面，至少能看到"CPU 在跑"，
+// 只是这一版不报那根脚的序号（见 README「没计入的脚」一节）。
+//
+// 读法：**数"出现了几次 1 秒高"就是序号 k**，查 README 的表 ⇒ 得到脚名。
+// 例：D1 先出现 3 次 1 秒高、随后保持 0 V ⇒ 第 3 根脚 = PA2。
+//
+// ── 引脚清单（27 根，全部来自芯片包 `[pin.*]`，一根都不猜）────────────────
+//   PA0..PA12、PA15、PB0..PB6、PB8、PB10、PB12..PB15
+//   · **PA13 不在名单里**：芯片包 SOURCE §3 点名它没进表（LQFP48 上位置号不唯一）；
+//   · **PA14 不扫**：这是本轮的策略选择（回避调试口那根脚），**不是**硬件结论
+//     —— 它的复用功能原文没有入库，所以既不说"它是 SWCLK"也不说"它不是"
+//     （见 README「没计入的脚」一节）；
+//   · **PC13..PC15 扫不了**：芯片包 `[pin.*]` 里没有那一组（SOURCE §3 的「未进表」），
+//     语言层 `on chip.pc13` 会直接报错 ⇒ 这是本轮**已知盲区**，见 README。
+//
+// ── 时钟 ────────────────────────────────────────────────────────────────
+// 芯片包 `gigadevice/gd32vf103cbt6` 的 `zl_chip_clock_init`：先使能 HXTAL 并等 HXTALSTB，
+// **HXTAL 起不来就回退 IRC8M(HSI, 8 MHz)**，两路都失败才 `zl_panic`。
+// 板级包 `gigadevice/gd32vf103cbt6_core` 的 `[clock]` 是 8 MHz 晶振 → 8 MHz（HXTAL 直连），
+// 它**一根 LED 脚都不绑**（D1/D2 还没有实测结论），只负责"时钟"这一条事实。
+// 用户已实测确认（2026-10-19）：**板载晶振是 8.000 MHz** ⇒ HXTAL 这一路有依据；
+// 即使晶振不起振，芯片包也会回退内部 8 MHz RC，节拍频率不变。
+// **为什么不直接用 `sipeed/longan_nano`**：本文件要写 27 根 `on chip.pXX` 就必须
+// `import` 芯片包，而那个板级包自己也 import 同一颗芯片包 ⇒ 撞 `E9132`
+// （包图按 import 的路径字符串判重，实测如此）。所以板级包只声明 `[dependencies]`。
+import "gigadevice/gd32vf103cbt6_core" as board
+import "gigadevice/gd32vf103cbt6" as chip
+
+// ── 被声明的 27 根脚（声明顺序 = 开机标记顺序 = 芯片包 `[pin.*]` 顺序）──────
+// 每根都是 `Gpio.Output`（芯片包 `[pin.*].caps` 里声明过，不是这里发明的能力）。
+// **只有前 6 根参与计数扫描**（k = 1..6，见下面的 `const SCAN_N`）；
+// 其余 21 根只参与开机标记的"全高 2 s → 全低 2 s"。
+periph pa0: Gpio.Output on chip.pa0 // k = 1（计数扫描）
+periph pa1: Gpio.Output on chip.pa1 // k = 2（计数扫描）
+periph pa2: Gpio.Output on chip.pa2 // k = 3（计数扫描）
+periph pa3: Gpio.Output on chip.pa3 // k = 4（计数扫描）
+periph pa4: Gpio.Output on chip.pa4 // k = 5（计数扫描）
+periph pa5: Gpio.Output on chip.pa5 // k = 6（计数扫描）
+periph pa6: Gpio.Output on chip.pa6 // 只参与开机标记
+periph pa7: Gpio.Output on chip.pa7 // 只参与开机标记
+periph pa8: Gpio.Output on chip.pa8 // 只参与开机标记
+periph pa9: Gpio.Output on chip.pa9 // 只参与开机标记（USART0_TX：引导里用到，跑起来之后是普通脚）
+periph pa10: Gpio.Output on chip.pa10 // 只参与开机标记（USART0_RX：同上）
+periph pa11: Gpio.Output on chip.pa11 // 只参与开机标记
+periph pa12: Gpio.Output on chip.pa12 // 只参与开机标记
+periph pa15: Gpio.Output on chip.pa15 // 只参与开机标记
+periph pb0: Gpio.Output on chip.pb0 // 只参与开机标记
+periph pb1: Gpio.Output on chip.pb1 // 只参与开机标记
+periph pb2: Gpio.Output on chip.pb2 // 只参与开机标记
+periph pb3: Gpio.Output on chip.pb3 // 只参与开机标记
+periph pb4: Gpio.Output on chip.pb4 // 只参与开机标记
+periph pb5: Gpio.Output on chip.pb5 // 只参与开机标记
+periph pb6: Gpio.Output on chip.pb6 // 只参与开机标记
+periph pb8: Gpio.Output on chip.pb8 // 只参与开机标记
+periph pb10: Gpio.Output on chip.pb10 // 只参与开机标记
+periph pb12: Gpio.Output on chip.pb12 // 只参与开机标记
+periph pb13: Gpio.Output on chip.pb13 // 只参与开机标记
+periph pb14: Gpio.Output on chip.pb14 // 只参与开机标记
+periph pb15: Gpio.Output on chip.pb15 // 只参与开机标记
+
+// 被声明的脚数（= 上面 `periph` 的行数；开机标记驱动全部 27 根）
+const N: u32 = 27
+// 参与**计数扫描**的脚数（= 上面前 6 行 PA0..PA5；一轮 ≤ 60 秒的关键）
+const SCAN_N: u32 = 6
+
+// 一拍 = 200 ms（唯一的周期任务）；下面所有时长都以"拍"为单位
+const TICKS_MARK: u32 = 10 // 开机标记的每一段 2 s
+const TICKS_PULSE: u32 = 5 // 计数脉冲的每一段 1 s（万用表能数清）
+const TICKS_TAIL: u32 = 5 // 每根脚最后的"保持低" 1 s
+
+// 阶段编号（用 u32 而不是联合：这里没有"载荷"，`if` 链读起来比 match 更直）
+const PH_MARK_HI: u32 = 0 // 开机标记：全部高
+const PH_MARK_LO: u32 = 1 // 开机标记：全部低
+const PH_PULSE_HI: u32 = 2 // 第 k 下脉冲的高电平段（1 s）
+const PH_PULSE_LO: u32 = 3 // 第 k 下脉冲的低电平段（1 s）
+const PH_TAIL: u32 = 4 // 收尾：保持低 1 s（下一根脚之前）
+
+state Sweep = {
+  phase: u32 = PH_MARK_HI
+  idx: u32 = 0 // 当前脚的序号（0 起；对外报的是 idx + 1；只在前 SCAN_N 根里走）
+  left: u32 = 0 // 当前阶段还剩几拍（0 = 这个阶段"还没开始计时"）
+  nth: u32 = 1 // 当前是第几下脉冲（1 起）
+}
+
+// 按序号驱动一根脚。`i` 越界 ⇒ 点名停机（固件与引脚表不一致时宁可停机，不静默少扫一根）。
+// 写成 `if / else if` 链而不是数组：语言层的 `on` 只能绑一个**具名**引脚，
+// 没有"引脚数组"这种值（`spec/grammar.ebnf` 的 `periph_decl` 只收一个 `ref`）。
+fn drive(i: u32, v: bool) {
+  if i == 0u32 {
+    pa0.set(v)
+  } else if i == 1u32 {
+    pa1.set(v)
+  } else if i == 2u32 {
+    pa2.set(v)
+  } else if i == 3u32 {
+    pa3.set(v)
+  } else if i == 4u32 {
+    pa4.set(v)
+  } else if i == 5u32 {
+    pa5.set(v)
+  } else if i == 6u32 {
+    pa6.set(v)
+  } else if i == 7u32 {
+    pa7.set(v)
+  } else if i == 8u32 {
+    pa8.set(v)
+  } else if i == 9u32 {
+    pa9.set(v)
+  } else if i == 10u32 {
+    pa10.set(v)
+  } else if i == 11u32 {
+    pa11.set(v)
+  } else if i == 12u32 {
+    pa12.set(v)
+  } else if i == 13u32 {
+    pa15.set(v)
+  } else if i == 14u32 {
+    pb0.set(v)
+  } else if i == 15u32 {
+    pb1.set(v)
+  } else if i == 16u32 {
+    pb2.set(v)
+  } else if i == 17u32 {
+    pb3.set(v)
+  } else if i == 18u32 {
+    pb4.set(v)
+  } else if i == 19u32 {
+    pb5.set(v)
+  } else if i == 20u32 {
+    pb6.set(v)
+  } else if i == 21u32 {
+    pb8.set(v)
+  } else if i == 22u32 {
+    pb10.set(v)
+  } else if i == 23u32 {
+    pb12.set(v)
+  } else if i == 24u32 {
+    pb13.set(v)
+  } else if i == 25u32 {
+    pb14.set(v)
+  } else if i == 26u32 {
+    pb15.set(v)
+  } else {
+    panic "GPIO 扫描：脚序号越界（固件里的 drive() 与 periph 列表不一致）"
+  }
+}
+
+// 一次驱动**全部**被声明的脚（开机标记与"全灭"用）。循环上界是常量 ⇒ 静态有界。
+fn all(v: bool) {
+  for i in 0u32..N {
+    drive(i, v)
+  }
+}
+
+// 从第 idx 根脚开始发序号脉冲：k = idx + 1 下。第一拍就拉高并开始计 1 s。
+fn begin_pin() {
+  state.phase = PH_PULSE_HI
+  state.nth = 1u32
+  state.left = TICKS_PULSE
+  drive(state.idx, true)
+}
+
+// 一拍（200 ms）走一步。全部时间都从这里出：改时长只改上面的常量。
+fn advance() {
+  if state.phase == PH_MARK_HI {
+    if state.left == 0u32 {
+      // 开机第一拍：全部拉高，开始计 2 s
+      all(true)
+      state.left = TICKS_MARK
+    } else {
+      state.left = state.left - 1u32
+      if state.left == 0u32 {
+        all(false)
+        state.phase = PH_MARK_LO
+        state.left = TICKS_MARK
+      }
+    }
+  } else if state.phase == PH_MARK_LO {
+    state.left = state.left - 1u32
+    if state.left == 0u32 {
+      state.idx = 0u32
+      begin_pin()
+    }
+  } else if state.phase == PH_PULSE_HI {
+    // 第 nth 下的高电平段（1 s）走完 ⇒ 拉低
+    state.left = state.left - 1u32
+    if state.left == 0u32 {
+      drive(state.idx, false)
+      state.phase = PH_PULSE_LO
+      state.left = TICKS_PULSE
+    }
+  } else if state.phase == PH_PULSE_LO {
+    // 第 nth 下的低电平段（1 s）走完 ⇒ 还有下一发就再拉高，否则进收尾
+    state.left = state.left - 1u32
+    if state.left == 0u32 {
+      if state.nth == state.idx + 1u32 {
+        // k 下全走完：脚已经是低，再保持 1 s 作为收尾（也不挤掉最后一下的 1 s 低）
+        state.phase = PH_TAIL
+        state.left = TICKS_TAIL
+      } else {
+        state.nth = state.nth + 1u32
+        drive(state.idx, true)
+        state.phase = PH_PULSE_HI
+        state.left = TICKS_PULSE
+      }
+    }
+  } else {
+    // PH_TAIL：保持低 1 s；时间到就换下一根脚（或结束一轮）
+    state.left = state.left - 1u32
+    if state.left == 0u32 {
+      state.idx = state.idx + 1u32
+      if state.idx >= SCAN_N {
+        // 一轮扫完：回到开机标记（用户据此确认"下一轮开始了"）
+        state.phase = PH_MARK_HI
+        state.left = 0u32
+      } else {
+        begin_pin()
+      }
+    }
+  }
+}
+
+// 唯一的周期任务：200 ms 一拍。**不用 `us_now` / `busy_wait_us`** ——
+// 这颗芯片包目前没有微秒时基（`drivers.h` 没有 `zl_chip_us_now` / `zl_delay_us`），
+// 用它会在 C 编译期 `#error`；而毫秒节拍是芯片包已经实现的（SysTimer + ECLIC）。
+every 200ms {
+  advance()
+}

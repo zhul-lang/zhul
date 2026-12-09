@@ -1,0 +1,120 @@
+// GD32VF103CBT6 的**串口自检固件**：USART0（PA9 = TX、PA10 = RX，115200 8N1）
+// **逐字节回显** ＋ 每秒一行 `TICK:<n>,V:<n%100>`。与 `examples/uart-echo/main.zl`（UNO）
+// 同一套对端协议，`tools/uart-selftest.py` 的 `--echo` / `--stream` 两档直接可用。
+//
+// ## 为什么现在是"真逐字节"
+//
+// 修前（`docs/22` H9）：C 后端的真机运行时每个 1 ms 节拍会先 `uart_drain()`，把 USART 的
+// RBNE 字节搬进 **32 B 行缓冲**（`ZL_UART_LINE_MAX = 32`）—— 也就是说 `console.read()`
+// 在真机档拿不到硬件字节（硬件已被行缓冲消费），只有 `take_line()` 有数据。于是这个示例
+// 以前只能做「定长十六进制行」的回显（32 个 hex 字符），而不是真正的逐字节。
+//
+// 现在：**USART0 RX 中断**（`CTL0.RBNEIE`，UM Rev1.5 §16.4.4 印刷 p.328）把字节搬进
+// 运行时里 **128 B/句柄** 的环（`ZL_HAS_UART_RX_RING`，与 AVR 后端同一个模型），
+// `console.read()` 从环里取 ⇒ 连续流量不再丢字节，逐字节模式下 `uart_drain()` 不再抢字节。
+// 这条链的语义（顺序 / 一次中断上界 / 环满计数 / 环空回落轮询）在宿主夹具
+// `crates/zl/tests/fixtures/uart_rx_ring_host.c` 里逐条断言（8 条）。
+//
+// ## 节奏
+//
+//   · `every 1ms` 里调 **16 次** `pump()`：每拍最多取 16 字节 = 16 kB/s，
+//     115200 8N1 的线速是 11520 B/s ⇒ 留 39% 余量（与 AVR 版同一个数）。
+//   · 收到任何字节 ⇒ 静默窗口 200 ms（`state.quiet_ms = 200`）；窗口内**不打印 TICK**，
+//     否则 TICK 行会插进回显字节流，宿主的逐字节比对就做不了（与 AVR 版同一条规矩）。
+//   · 每 1 s 打一行 `TICK:<5 位十进制>,V:<末两位>`（与 `tools/uart-selftest.py` 的
+//     `TICK_RE` 对齐；前导零是允许的，正则按整数解析）。
+//
+// 跑法（本机 clang 带 riscv32 后端；不调 avr-gcc）：
+//   target/debug/zl build --release --rebuild --target zhul/rv32imac \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/uart-echo/gd32/main.zl
+//   cd examples/uart-echo/gd32
+//   ../../../target/debug/zl probe flash ../../../target/zl-build/rv32imac-release-uart-echo-gd32-main/app.hex \
+//     --probe zhul/gd32vf103-usart --port /dev/cu.usbserial-XXXX
+//   python3 ../../../tools/uart-selftest.py --port /dev/cu.usbserial-XXXX \
+//     --echo --bytes 64 --rounds 100
+//   python3 ../../../tools/uart-selftest.py --port /dev/cu.usbserial-XXXX --stream --duration 10
+//
+// **进引导要人手把 BOOT0 拉高后复位**（GD32VF103 User Manual Rev1.5 §1.4 Table 1-3
+// p.29）：软件拉不了 BOOT0。烧写/读回后把 BOOT0 跳回 0 再复位，程序才从 Flash 启动。
+//
+// **未验证（如实登记）✗**：真板上的一次 `--echo 100 轮 × 64 B` 与 `--stream` —— 本机没有
+// 第二块 GD32VF103 真板（`/dev/cu.usbserial-1110` 上接的是 UNO），所以这条只做到
+// 「编译通过 ＋ 二进制/ELF 产出 ＋ 宿主语义夹具」。见 `README.md` 的「未验证」一节。
+import "gigadevice/gd32vf103cbt6_core" as board
+import "gigadevice/gd32vf103cbt6" as chip
+
+// USART0：PA9 = TX（`[pin.pa9].caps` 里有 `Uart`，UM Table 7-6 p.108）；PA10 = RX 由驱动
+// 一起初始化成浮空输入。
+periph console: Uart(baud = 115_200) on chip.pa9
+
+state Echo = {
+  // 静默窗口（毫秒）：>0 时不打印 TICK，避免 TICK 行插进回显字节流。
+  quiet_ms: u32 = 200
+  // `TICK:<n>` 的 n（每秒 +1）。
+  ticks: u32 = 0
+}
+
+// 取一个字节（如果有）⇒ **原样回显** ⇒ 打开 200 ms 静默窗口。不阻塞：环空就立刻返回。
+fn pump() {
+  match console.read() {
+    b => {
+      console.write([b])
+      state.quiet_ms = 200
+    }
+    Empty => {}
+  }
+}
+
+// `v` 的十进制第 `place` 位（`place` ∈ {1,10,100,1000,10000}）。`Uart.write` 只收
+// `str`/`u8[]`，所以数字要自己拆（与 AVR 版用 5 个数字位自增同一个输出形状）。
+fn digit(v: u32, place: u32) -> u8 {
+  ((v / place) % 10u32) as u8
+}
+
+fn write_tick(n: u32) {
+  console.write("TICK:")
+  console.write([0x30u8 + digit(n, 10000u32)])
+  console.write([0x30u8 + digit(n, 1000u32)])
+  console.write([0x30u8 + digit(n, 100u32)])
+  console.write([0x30u8 + digit(n, 10u32)])
+  console.write([0x30u8 + digit(n, 1u32)])
+  console.write(",V:")
+  console.write([0x30u8 + digit(n, 10u32)])
+  console.write([0x30u8 + digit(n, 1u32)])
+  console.write("\r\n")
+}
+
+fn main() {
+  console.write("GD32-ECHO-OK\r\n")
+}
+
+// 16 次/拍：115200 的线速 11.52 B/ms，16 kB/s 留 39% 余量（与 AVR 版同一个数）。
+every 1ms {
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  if state.quiet_ms > 0u32 {
+    state.quiet_ms = state.quiet_ms - 1u32
+  }
+}
+
+every 1s {
+  // 有回显流量时不打 TICK（窗口内保持字节流干净）
+  if state.quiet_ms == 0u32 {
+    write_tick(state.ticks)
+    state.ticks = state.ticks + 1u32
+  }
+}

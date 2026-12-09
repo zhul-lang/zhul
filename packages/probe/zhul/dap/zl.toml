@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/dap"
+version     = "0.1.0"
+kind        = "probe"
+description = "CMSIS-DAP 探针：用 pyOCD 烧写/复位/擦除/起 GDB server（DAPLink 等）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["cmsis-dap", "daplink", "pyocd", "swd", "flash"]

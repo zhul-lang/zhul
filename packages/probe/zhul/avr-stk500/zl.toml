@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/avr-stk500"
+version     = "0.1.0"
+kind        = "probe"
+description = "AVR 串口烧写探针：自己拼 STK500 v1 帧（GET_SYNC/LOAD_ADDRESS/PROG_PAGE/READ_PAGE/CHIP_ERASE/LEAVE_PROGMODE），不依赖 avrdude 或 avr-gcc"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["avr", "atmega328p", "stk500", "optiboot", "probe"]

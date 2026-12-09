@@ -1,0 +1,267 @@
+芯片：STM32F401（CPU cortex-m4，优先级位宽 4）
+来源：packages/chip/st/stm32f401ccu6/vendor/stm32f401.svd
+许可证：ST SLA0044
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 型号级事实与出处（生成物里没有的数字一律来自这里；拿不到的**点名缺出处**）
+
+### 1 内存与最高主频（`flash_origin` / `flash_len` / `ram_origin` / `ram_len` / `max_sysclk_hz`）
+
+* 来源：Keil CMSIS-Pack「Keil.STM32F4xx_DFP」（厂商随包发布的器件库，ST 编写）
+  * URL：<https://www.keil.com/pack/Keil.STM32F4xx_DFP.pdsc>
+  * ref：<device Dname="STM32F401CC"><memory name="Flash" start="0x08000000" size="0x40000"/>、<memory name="SRAM" start="0x20000000" size="0x10000"/>
+  * SHA-256：ec02212e78841a217c4e60ea8be110867f3a99080624fc68747b98697447f5a7
+  * 取值：flash `0x08000000`/`262144` 字节、ram（SRAM）`0x20000000`/`65536` 字节、`max_sysclk_hz` `84000000`
+* 交叉核对：ST 官方 open pin data 的**同一封装变体**文件
+  * URL：<https://raw.githubusercontent.com/STMicroelectronics/STM32_open_pin_data/master/mcu/STM32F401C%28B-C%29Ux.xml>
+  * ref：`<Mcu Package="UFQFPN48" RefName="STM32F401C(B-C)Ux"/>`、`<Frequency>84</Frequency>`、`<Flash>256</Flash>`、`<Ram>64</Ram>`、`<IONb>36</IONb>`（与上表引脚数一致）
+  * SHA-256：367709d75b2401b73f15fee9df8c0efe8c2b7607ba20be373642a78a2548f464（入库副本 `vendor/pinout.xml`）
+  * 两个来源对同一型号一致（内存与最高主频各自独立给出同一个数）
+
+### 2 引脚能力表（`[pin.*]`，本包 36 个 I/O 引脚）
+
+* 来源：同上 open pin data 文件（`<Pin Name="PA0-WKUP" Position="…" Type="I/O">`）
+* 规则（机械映射，可复算）：
+  1. 引脚名以 `P<端口><位号>` 开头者进表（`PA0-WKUP` → `[pin.pa0]`）；`VBAT`/`NRST`/`BOOT0`/`VSS`/`VDD` 等非 I/O 不进表。
+  2. `caps` 由该引脚的 `<Signal IOModes="…">` 决定：含 `Output` → `Gpio.Output`；`Input` → `Gpio.Input`；`EXTI` → `Gpio.Exti`。
+  3. 备用功能信号名 → 能力：`ADC*_IN*` → `Adc`；`*_CH*` → `Pwm` + `Timer.Capture`；`USART*/UART*/LPUART*_(TX|RX)` → `Uart`；`SPI*_(SCK|MISO|MOSI|NSS)` → `Spi.Master`；`I2C*_(SCL|SDA)` → `I2c.Master`。
+  4. 本封装共 36 个 I/O（厂商文件 `IONb=36`，两者一致）。
+
+### 3 寄存器与中断表
+
+* 生成物，来源 `vendor/stm32f401.svd`（SHA-256 c0e8f6a661aa34020c515b13977fc3aa05d9b7108a8670b02cb647cabd695e72，许可证 ST SLA0044）
+  * 上游：tinygo-org/stm32-svd（ST 官方 SVD 的镜像；许可证文本见该仓库 `ST_SLA.pdf`）
+  * URL：<https://raw.githubusercontent.com/tinygo-org/stm32-svd/main/svd/stm32f401.svd>
+
+## 未核实 / 未提供（点名，不静默）
+
+* `cpu_hz`：**不是芯片事实**，SVD 与厂商 pack 都不给「运行频率」。本包按该型号最高主频
+  写 `cpu_hz = max_sysclk_hz`（与 `st/stm32f103c8t6` 先例一致）；实际跑多少由板级包的
+  `[clock]` 决定。
+* `[pin.*]` 的 caps 只映射到 `Gpio.*` / `Adc` / `Pwm` / `Timer.Capture` / `Uart` /
+  `Spi.Master` / `I2c.Master`；厂商 pin data 里的 CAN / I2S / USB / SDIO / QUADSPI 等
+  备用功能**没有对应的 ZL 外设种类**，因此不写（不代表引脚没有该功能）。
+* 引脚表按**封装变体**取（见上）；同一颗芯片的其它封装引脚集不同，不要跨封装抄。
+* **已提供**：`drivers.h` / `registers.c` 的 **GPIO 输出/输入**实现（`zl_gpio_init_pin` /
+  `zl_gpio_write_pin` / `zl_gpio_init_input_pin` / `zl_gpio_read_pin`）。驱动里**一个地址、
+  一个位号都不手抄**：端口寄存器与时钟使能位全部来自生成的 `registers.h`（出自厂商 SVD）。
+* **未提供（用到就是链接期缺符号，不静默假成功）**：`Adc` / `Pwm` / `Timer.Capture` / `Uart` /
+  `Spi` / `I2c` 的驱动实现、`[boot.uart]`（系统存储器串口引导条件）、以及本芯片包的
+  `ZL_CHIP_OWNS_*` 接管（本包**故意不接管**节拍/临界区/复位，用运行时的 Arm 默认实现）。
+* **硅上未验证**：全部数字来自厂商电子数据（SVD / pack / pin data），驱动代码未上板核对。
+
+## GPIO 上下拉（2026-10-30）
+
+* 实现位置：`registers.c` 第 77 行注释 + `zl_gpio_init_input_pin()`（第 83–84 行）：
+  先把 MODER 该脚 2 位置 `00`（输入），再按 `pull` 写 `GPIOx_PUPDR` 该脚 2 位 ——
+  `(pull == ZL_PULL_UP) ? 1u : (pull == ZL_PULL_DOWN) ? 2u : 0u`，
+  即 **00=浮空 / 01=上拉 / 10=下拉**。
+* 出处：本包 `vendor/stm32f401.svd`（SHA-256
+  `c0e8f6a661aa34020c515b13977fc3aa05d9b7108a8670b02cb647cabd695e72`，许可证 ST SLA0044）的 GPIOA 块 ——
+  `PUPDR` 寄存器 `addressOffset 0xC`（svd:22150）；`PUPDR%s` 字段
+  `dim=16` / `bitOffset=0` / `bitWidth=2`（svd:22156、svd:22161–22162）；
+  `enumeratedValues` 名称 `Pull`：`Floating=0` / `PullUp=1` / `PullDown=2`
+  （svd:22164–22180）。
+  生成物 `registers.h` 里每个端口结构体都有 `PUPDR` 字段（如 registers.h:610），
+  其偏移 0xC 与 SVD 的 `addressOffset` 一致；SVD 里带枚举的 PUPDR 定义只此一份，
+  其余端口由 `GPIOA.PUPDR%s` 或整外设派生，布局相同。
+* ⇒ `chip.toml` 能力表同步：本包 36 个 I/O 引脚全部有 `Gpio.Input`，
+  本轮给这 36 只脚**同时**补 `Gpio.InputPullUp` 与 `Gpio.InputPullDown`
+  （同一组 2 位字段，能力表不许只标一半）。
+  这一条是上文 §2 规则 2 的补充：`Gpio.Input*` 由 pin data 的 `IOModes` 机械映射，
+  而上下拉档由 `GPIOx_PUPDR` 的每脚 2 位字段支撑。
+* **真板未验证 ✗**：下拉电阻的实际阻值/电平、以及弱上下拉在真实板上的表现没有硅上测量，
+  本项只到构建/代码生成级。
+
+## ADC 事实（2026-11-02）
+
+- 本节每个数都来自包内 `vendor/stm32f401.svd`（SHA-256 见本文件 §3）；`chip.toml` 的 `[adc]` 段逐键对应。
+  **本包没有 ADC 驱动**（`registers.c` 只有 GPIO）⇒ `[adc]` 只写硬件事实，**不写**
+  `resolution_driver` / `continuous_driver`；cgen 对 `Adc(resolution_bits=…)` / `continuous`
+  必须点名 `E8002`（不许静默当成支持）。
+- `resolution_bits = 12`：`ADC_CR1.RES`（svd:352）枚举 `TwelveBit=0 / TenBit=1 / EightBit=2 /
+  SixBit=3` ⇒ 硬件最高 12 位，复位默认 12 位。
+- `resolution_programmable = true`：同上字段可写四档（12/10/8/6）。
+- `raw_align = "right"`：`ADC_CR2.ALIGN`（svd:863）枚举 `Right=0 / Left=1`，复位值 0 ⇒ 右对齐。
+- `continuous = true`：`ADC_CR2.CONT`（svd:942）枚举 `Single=0 / Continuous=1`。
+- **驱动缺口（本轮不实现，如实登记）**：F4 的规则通道软件触发要求 `CR2.EXTSEL = 1110`（SWSTART），
+  但本包 SVD 的 `EXTSEL` 枚举（svd:667-737）只列了 0..13 与 15（EXTI11），**没有 1110/SWSTART 这一档**
+  ⇒ 该编码没有包内出处，不能写死。要补：参考手册的 EXTSEL 编码表页号（未入库）或厂商头文件宏；
+  另外 ADCCLK 上限（`ADC_Common.CCR.ADCPRE` 枚举 svd:1291-1300 只有 /2../8，手册上限未入库）
+  与校准等待时序也没有可引页号 ⇒ 本轮**不写半个驱动**。
+- **真板未验证 ✗**：以上只是 SVD 的寄存器字段事实，没有任何硅上测量。
+
+## ADC 驱动（2026-11-03，task-57）
+
+- **接口**：`crates/zl-rt/runtime/zl_rt.h` 的 `_ex` 契约——`zl_adc_init_pin_ex(port, bit, resolution_bits, continuous)` +
+  `zl_adc_read_pin_ex(port, bit, resolution_bits)`；老接口 `zl_adc_init_pin`/`zl_adc_read_pin` = 满分辨率(12 位)+单次的包装。
+  语义：N==0/满分辨率 ⇒ 满分辨率；N<12 ⇒ 原始码右移 (12-N)（不缩放）；N>12 或不在 RES 枚举档位 ⇒ `zl_panic`；
+  `continuous != 0` ⇒ 写 CONT 并启动第一轮，read 只等 EOC、读 DR（最新一次）。
+- **SVD 出处（本包 `vendor/stm32f401.svd`）**：
+  - 分辨率：CR1.RES svd:352；对齐：CR2.ALIGN svd:863；连续：CR2.CONT svd:942；启动：CR2.SWSTART svd:616；使能：CR2.ADON svd:961；
+    序列/通道：SQR1.L svd:1150、SQR3.SQ1 svd:1212-1215；数据：DR.DATA[15:0] svd:1287；状态：SR.EOC svd:261；
+    时钟使能：RCC.APB2ENR.ADC1EN svd:7358。
+  - 其它：—。
+  - GPIO 模拟模式：MODER=11，出处 21784-21787（SVD 无 Analog 枚举，次级证据）。
+- **通道映射**（`vendor/pinout.xml` 的 `ADC1_INx` 信号，逐脚）：PA0..PA7=IN0..IN7、PB0/PB1=IN8/IN9。
+- **实现/未做（如实登记）**：
+  - 已实现：单通道单次/连续、RES 档位映射、N<12 右移、越界/非法档位/无通道点名、GPIO 模拟模式、ADC 时钟使能、
+    ADC 电压调节器使能（G4/H7 的 ADVREGEN；G0 同）、G4/H7 退出 DEEPPWD、G4/H7 用 ADC12_Common.CCR.CKMODE=SyncDiv1（同步 AHB，不改异步时钟源）。
+  - **未做/无出处**：仓库内**没有参考手册 PDF**（`find packages/chip/st -name "*.pdf"` 为空）⇒ **不做校准（ADCAL 未写）**、
+    **不配采样时间（SMPR 保持复位值）**、**不配 ADCCLK/异步时钟树**（G4 的 CCIPR.ADC12SEL、H7 的 D3CCIPR.ADCSEL 未动；
+    G0 用 CFGR2.CKMODE=PCLK）。⇒ **精度未标定，等手册页号；真板未验证 ✗**。
+  - H7 的 `CFGR` **没有 ALIGN 字段**（SVD 可证）⇒ 驱动按 `DR.RDATA[15:0]` 右对齐读，登记为驱动假设。
+  - 只有 **ADC1** 的通道映射：本包 `pinout.xml` 里只走 ADC2/ADC3 的脚（如 G4 多出的 Adc 脚）驱动会点名"没有 ADC1 通道"（未实现 ADC2/3 实例）。
+- **`[adc]` 事实同步**：`resolution_driver = true`、`continuous_driver = true`（硬件事实 resolution_bits/continuous 见上一节）。
+- **本轮证据** = `crates/zl/tests/hal_stm32f401ccu6.rs` 的宿主夹具（真编 `registers.c`，假寄存器数组 + EOC/ADRDY 模型）逐寄存器断言 +
+  C 后端 e2e（`crates/zl/tests/adc_stm32_drivers.rs`）+ `chip_packages` 真产物构建。
+
+## ADC 精度（task-68，2026-11-03）
+
+- **手册获取结果**：F401 的参考手册是 **RM0368**，本次**未取到**（ST 站点 567、GitHub 未找到 PDF）。
+- **证据分级**：F4 家族的 ADC 章节在 RM0090（F407，已入库 stm32f407vgt6/vendor）与 RM0383（F411，已入库
+  stm32f411ceu6/vendor）里是同一 ADC IP 的说明；F401 属于同一 F4 ADC 家族 ⇒ 本包按**家族共同事实**
+  实现 `ADCPRE=11（PCLK2/8）` 与 `SMP=111（480 周期）`，**不是**从 RM0368 的页号直接取的。
+- **未做**：校准（F4 无 ADCAL，RM0090/RM0383 全文无此名）、ADCCLK 精确上限（datasheet 未取到）、tSTAB 数值。
+  等 RM0368 入库后应复核这两处。**真板未验证 ✗**。
+
+## ADC 精度（task-73，2026-11-06）：**RM0368 页号级证据 + 手册入库**
+
+- **来源/版本（本轮新取到，已入库摘录）**：`RM0368`，**DocID025350 Rev 3（June 2014）**，
+  835 页，SHA256 `9a29f8374cb8e90025f8ac3e6f6174f41e8867e32ac62739d7d76457735177d4`。
+  整本 9,984,629 B 未入库（大文件），**ADC 章节摘录入库**：
+  `vendor/RM0368-ADC-ch11-p207-p235.pdf`（29 页，SHA256
+  `d9cc628c94edfdb66c8f31562b8ad7a91f15981bc43005b81cc9fc4f448de8a6`）。
+  URL：ST 原链（`https://www.st.com/resource/en/reference_manual/rm0368-…pdf`）**被 567 反爬**；
+  用的是公开 GitHub 镜像
+  `https://raw.githubusercontent.com/esden/stm32-datasheets/master/reference_manual/STM32F401xB_C-STM32F401xD_E-DM00096844.pdf`
+  （文件名里的 DM00096844 就是 RM0368 的文档号）。
+- **页号级事实**（页码指 RM0368 的印刷页 = 上面摘录的页）：
+  - ADC 章 **§11，p.207–235**（p.236 起是 TIM1 章）；ADC2/ADC3 在 F401xB/C、F401xD/E 上**不存在**（p.207 首行）。
+  - 分辨率 12/10/8/6 位、单次/连续/扫描/间断模式（p.207 §11.2）。
+  - **ADC 时钟** §11.3.2 **p.209**：ADCCLK 由 APB2 经可编程预分频得到，可 `/2`、`/4`、`/6`、`/8`；
+    "Refer to the datasheets for the maximum value of ADCCLK" ⇒ **上限在 datasheet**（本仓库未取到）。
+  - **采样时间** §11.5 **p.215**：每通道 `SMP[2:0]`（ADC_SMPR1/ADC_SMPR2），`Tconv = 采样 + 12` 周期。
+  - **SMPR1/SMPR2 位定义** §11.12.4/§11.12.5 **p.227**：`SMPx[2:0]` 编码
+    `000=3 / 001=15 / 010=28 / 011=56 / 100=84 / 101=112 / 110=144 / 111=480` 周期。
+  - **ADC_CCR.ADCPRE[1:0]** §11.12.15 **p.233**（bits 17:16）：`00=PCLK2/2、01=/4、10=/6、11=/8`。
+  - 寄存器图 **p.234–235**（CR1.RES/CR2.ALIGN/CONT、SMPR1/2、DR.DATA[15:0]、ADC_CCR）。
+  - **`ADCAL` 在 RM0368 全文 0 命中**（835 页全文检索）⇒ F401 的 ADC **没有软件校准寄存器**
+    （与 RM0090/RM0383 的 F4 一致，不是"没做"）。
+- **本包驱动实现（`registers.c` 顶层注释已同步）**：`ADCPRE=11 ⇒ PCLK2/8`（保守；上限未取到）
+  + 所选通道 `SMP=111`（480 周期最大档）。**task-68** 时这两条是按 F4 家族共同事实实现的，
+  本任务用 **RM0368 自己的页号**把它升级为直接证据（代码不变、产物不变）。
+- **未做**：ADCCLK 精确上限（datasheet）、`tSTAB` 数值（RM0368 §11.3.x p.211 提到 tSTAB，
+  数值在 datasheet）、校准（RM0368 无 ADCAL）。**真板未验证 ✗**（宿主机夹具只断言寄存器序列，
+  不是硅上精度；校准/时序没有硅上数据）。
+
+## ADC datasheet 电气特性（task-88，2026-11-06）：**DS9716 已取到并入库**
+
+- **来源/版本（已入库摘录）**：ST **DS9716**（STM32F401xB/C 数据手册；PDF 封面
+  **DocID024738 Rev 4，May 2014**，134 页，2,078,122 B，
+  SHA256 `f769f08f171a12b9526221e4cfd18213210c33cbbcd876ff073095c6917972e8`）。
+  整本未入库；**ADC 电气特性章节摘录入库**：
+  `vendor/DS9716-ADC-electrical-p106-p110.pdf`（5 页，SHA256
+  `eb7a7f0744488a31082e075b5aa6a68d92c2bb76efd0a264274afcee14337112`）。
+  URL：ST 原链被反爬；用公开 GitHub 镜像（经 `https://gh-proxy.com/` 下载）
+  `https://raw.githubusercontent.com/esden/stm32-datasheets/master/datasheets/STM32F401xB-STM32F401xC-DM00086815.pdf`。
+  （同族 xD/E 版本 DocID025644 也有，本包的 CCU6 属 xC ⇒ 只用 xB/C 版。）
+- **页号级事实**（页码 = DS9716 印刷页 = 摘录页）：
+  - **ADC characteristics 表（p.106）**：`fADC`（ADC clock frequency）上限
+    **36 MHz（VDDA 2.4–3.6 V，typ 30 MHz）** / **18 MHz（VDDA 1.7–2.4 V，typ 15 MHz）**；
+    `tS`（sampling time）0.100 µs…16 µs / **最长 480 ADC 周期**；`tCONV = tS + 12 周期`。
+  - **p.107**：**`tSTAB`（power-up time）typ 2 / max 3 µs**；`tLATR` 2 周期、`tlat` 3 周期。
+  - **`tADCVREG_STUP`：全文 0 命中**（134 页检索）⇒ F4 的 ADC 没有内部电压调节器，
+    与"F4 无 `ADCAL`"一致 ⇒ **不做稳压建立等待**（不是漏做）。
+- **实现/约束**：驱动仍 `ADCPRE=11（PCLK2/8）+ SMP=111（480 周期）`，**行为/产物不变**。
+  **为什么不能自动选"≤fADC 的最快分频"**：本包与板级包都**没有 PCLK2 频率事实**
+  （`chip.toml` 只有 `cpu_hz`/`max_sysclk_hz`；`drivers.h` 无 `ZL_PCLK2_HZ`；无 F401 板级包
+  声明 `[clock]`）⇒ C 侧编译期拿不到 fPCLK2。保守 /8：SYSCLK≤84 MHz ⇒ ADCCLK≤10.5 MHz，
+  即使 VDDA<2.4 V 也 ≤18 MHz 上限。等价地，将来有 PCLK2 事实后，按
+  `分频 = ceil(PCLK2 / fADC_max)`（只允许 /2,/4,/6,/8）即可改精确。
+- **未做**：按 PCLK2 自动选分频（缺时钟事实）、BOOST/稳压相关（F4 无）、真板时钟/精度实测。
+  **真板未验证 ✗**。
+
+## ADC 时钟事实与自动分频（task-91，2026-11-06）
+
+- **`[clock]` 事实的 schema/注入路径（调研结论，先报告不改 schema）**：
+  - `zl.toml` 的 `[clock]` 由 `zl_pkg::Manifest.clock: Option<BoardClock>` 解析，`BoardClock`
+    只有 `hse_hz`（外部晶振）/`sysclk_hz`（目标主频）/`pll_input_div` 三个字段
+    （`crates/zl-pkg/src/lib.rs:220` 起）。**按定义这是板级事实**（晶振频率）——
+    给芯片包写 `pclk2_hz`/`pclk_hz`/`hclk_hz` 等于把板级晶振/主频塞进芯片事实，**不做**。
+  - `zl_pkg::Chip`（芯片事实）**没有时钟字段**（只有 `cpu_hz`/`max_sysclk_hz` 上限）。
+  - 运行频率注入在 `crates/zl/src/main.rs:3168`：板级包有 `[clock]` 时给**每个编译单元**
+    （含芯片包 `registers.c`，见 main.rs:3025 的源文件列表）加 `-DZL_CLOCK_HSE_HZ` /
+    `-DZL_CLOCK_SYSCLK_HZ` / `-DZL_CLOCK_PLL_MUL` / `-DZL_CLOCK_FLASH_LATENCY`。
+  - 因此**新字段不改 schema**：芯片级只补 `[adc] max_clock_hz`（**schema 里已有**：
+    `zl_pkg::ChipAdc.max_clock_hz`，见 lib.rs:846/1593；语义=ADC 时钟上限），
+    再把「PCLK2 = SYSCLK / 分频」的**芯片关系事实**写进 `drivers.h`；板级事实继续走
+    现有 `-DZL_CLOCK_SYSCLK_HZ` 注入。
+- **本包新增事实**：
+  - `chip.toml [adc] max_clock_hz = 36_000_000`（DS9716 DocID024738 Rev 4 **p.106**：
+    fADC 36 MHz@VDDA 2.4–3.6 V；VDDA<2.4 V 时 18 MHz —— 未做 VDDA 编译期校验）。
+  - `drivers.h`：`ZL_ADC_FADC_MAX_HZ=36000000u`、`ZL_ADC_PCLK2_DIV=1u`
+    （PCLK2 = SYSCLK/1：RM0368 **p.104** RCC_CFGR.PPRE2=000 复位 /1，且运行时
+    `zl_clock_init` 只写 PPRE1=/2；**本包不写任何板级晶振频率**）。
+- **自动选档算法（`registers.c`，编译期，无运行时开销）**：
+  `#if defined(ZL_CLOCK_SYSCLK_HZ)` ⇒ `PCLK2=SYSCLK/ZL_ADC_PCLK2_DIV`，
+  `ADCPRE=ceil(PCLK2/fADC_max)` 在 `/2,/4,/6,/8` 里取最小满足档（RM0368 §11.12.15 p.233）；
+  **无事实** ⇒ `ADCPRE=11（/8）` 旧值。连 `/8` 都超上限 ⇒ 编译期
+  `#error "E8002: ADC 时钟组合无解…"`（不静默超频）。
+  - 例（测试假设的板级事实，来自芯片上限）：SYSCLK=84 MHz ⇒ ADCCLK 21 MHz，选 `/4`
+    （`/2`=42>36）。
+- **产物**：**没有时钟事实的旧路径逐字节不变**（把改前/改后的 `registers.c` 单独编译成
+  汇编 `diff`：5 颗芯片全部完全相同）；有事实时产物变化就是 ADCPRE 位。
+- **验证**：`crates/zl/tests/hal_stm32f401ccu6.rs` 的 `adc_driver_with_board_clock_fact_…`
+  （`-DZL_CLOCK_SYSCLK_HZ=84000000u` 真编 `registers.c`，断言"≤fADC 且最小满足档"）。
+- **未做**：VDDA 低档（18 MHz）的编译期选择/校验（需要板级 VDDA 事实，schema 没有）、
+  真板实测（**真板未验证 ✗**）。
+
+## µs 延时 `zl_delay_us`（task-106，2026-11-06）：DWT 周期计数器
+
+- **契约**（`crates/zl-rt/runtime/zl_rt.h` 的 `busy_wait_us`，spec/stdlib.md §1）：`zl_delay_us(n)`
+  忙等**至少** n 微秒；`n = 0` 立即返回；不推进调度时基、不依赖中断、不改 SysTick 中断配置。
+  cgen 在程序真的用 `busy_wait_us` 时把语言层调用转发到本函数（判据 = drivers.h 有此声明；
+  见 `crates/zl-cgen/src/lib.rs` 的 `emit_busy_wait_glue`：只转发、不做算术）。
+- **实现**：Cortex-M4 的 **DWT 周期计数器**：`DEMCR.TRCENA=1`、`DWT_CTRL.CYCCNTENA=1`
+  （RMW，不动其它位），懒初始化并**验证计数器真的在走**（读两次不同，否则 `zl_panic` 点名）；
+  延时 = 等 `us × (ZL_DELAY_CPU_HZ/1e6)` 个 CYCCNT 周期，每块 ≤1000µs（u32 不溢出、回绕安全）。
+- **主频依赖（重要）**：`ZL_DELAY_CPU_HZ` 优先取板级 `[clock]` 注入的 `ZL_CLOCK_SYSCLK_HZ`
+  （每个编译单元都有）；**没有板级事实时取复位后的 HSI 频率 16 MHz**（@HSIEV@）
+  —— 无 `[clock]` 时运行时不配时钟、CPU 就是 HSI，所以无事实时也**准确**；若实际时钟更高
+  （只可能来自板级 `[clock]`，那时宏已被注入）延时只会偏长，方向安全。**不存在"没事实就不延时"**。
+- **页号（实抽）**：SysTick 时钟源（HCLK 或 HCLK/8，由 SysTick 控制/状态寄存器选）**RM0368 p.92**；复位后 CPU 时钟 16 MHz **RM0368 p.46**；DWT 计数"clock cycle"与 CYCCNTENA(bit0) **RM0368 p.813-814**；SysTick 寄存器地址/位定义 **PM0214 Rev 10 p.246**。
+- **寄存器地址证据等级**：DWT 的寄存器地址 `0xE0001000`（DWT_CTRL）/`0xE0001004`（DWT_CYCCNT）/
+  `0xE000EDFC`（DEMCR，TRCENA=bit24）来自 **ARMv7-M 架构参考手册的 DWT 章 + CMSIS 符号名**，
+  与既有 F103 包**同一出处**（本仓库未入库该文档 ⇒ 与 F103 同源，不另编页号）；
+  SysTick 三个寄存器地址/位定义见 **PM0214 Rev 10 p.246**。
+- **夹具/产物**：`hal_stm32*.rs` 的夹具用 `#ifndef` 测试缝把 DWT 三个宏换成假计数器；
+  `crates/zl/tests/busy_wait_stm32.rs` 真构建（`zhul/cortex-m4f`）断言生成的 C 里有
+  `void zl_busy_wait_us(u32 us) { zl_delay_us(us); }` 且 ELF 链接成功。
+- **未做**：真板实测延时精度（**真板未验证 ✗**）；`us_now()`（`zl_chip_us_now`）尚未在本包实现
+  （用 `us_now` 的程序仍会在 cgen 编译期点名）；低功耗模式下的 DWT 行为未验证。
+
+## 微秒时基 `zl_chip_us_now`（task-110，2026-11-06）：DWT CYCCNT 累计
+
+- **契约**：`crates/zl-rt/runtime/zl_rt.h` 的 `us_now()`/`us_since()`：返回**单调递增的 32 位
+  微秒计数**（无符号回绕，差值一律用 `(u32)(now - t)`）；**不推进**调度时基。cgen 在程序真的用
+  `us_now()`/`us_since()`/`Timer.Capture` 时生成 `u32 zl_us_now(void) { return zl_chip_us_now(); }`
+  （判据 = drivers.h 声明 `zl_chip_us_now`；缺了是编译期 `#error` 点名）。
+- **实现**：与 `zl_delay_us` **同一个 DWT CYCCNT** 与同一份懒初始化（`zl_delay_init()`，含
+  "计数器真的在走"的验证）。每次调用把 `(u32)(CYCCNT - 上次)` 累加进 64 位总周期
+  （差值按 u32 回绕安全），再除以 `ZL_DELAY_CPU_HZ/1e6` ⇒ µs 计数每 **2^32 µs ≈ 4294.97 秒**
+  回绕一次（不是 CYCCNT 在 72MHz 的 59.6 秒 —— 那个只影响单次采样差值）。
+- **主频依赖**：与 `zl_delay_us` 相同 —— `ZL_DELAY_CPU_HZ` 优先板级 `[clock]` 的
+  `ZL_CLOCK_SYSCLK_HZ`，无事实时取复位 HSI（页号见本文件 `zl_delay_us` 段）。
+- **页号**：DWT 计数器/CYCCNTENA 与 HSI 复位频率的页号见本文件「µs 延时 `zl_delay_us`」段的
+  逐条引用（RM0368 p.92/p.46/p.813-814；RM0440 p.436-437/p.104/p.2103-2104；
+  RM0433 p.752-753/p.3202-3203/p.3215/p.385；PM0214 Rev 10 p.246）。
+- **夹具/产物**：`hal_stm32*.rs` 夹具用假 DWT 计数器断言"1000µs 周期数→1000µs"、`us_since`
+  差值、CYCCNT 回绕安全；`crates/zl/tests/us_now_stm32.rs` 真构建并断言生成的 C 有 glue、
+  ELF 里有 `zl_chip_us_now` 符号。**真板未验证 ✗**。
+- **未做**：真板精度/回绕实测；`us_now` 在低功耗（DWT 停走）下的行为。
+
+## 多 ADC 同步：**未做 ✗**（本芯片只有 ADC1）
+
+- 本芯片（按 vendor SVD/pinout）**只有 ADC1** ⇒ 硬件上不存在 dual/triple 同步；
+  `registers.c` 里对 `-DZL_ADC_SIMULTANEOUS` 明确 `E8002` 点名（**未做 ✗**，不假实现）。

@@ -1,0 +1,11 @@
+[package]
+name        = "ds3231-clock"
+version     = "0.1.0"
+kind        = "app"
+description = "maxim/ds3231 最小示例：每秒块读一次时间（真机档出 ELF）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"maxim/ds3231" = { path = "../../packages/driver/maxim/ds3231" }

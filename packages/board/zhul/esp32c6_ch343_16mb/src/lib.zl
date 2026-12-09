@@ -1,0 +1,15 @@
+// zhul/esp32c6_ch343_16mb —— 板级包：只把**实测到的**板级事实绑成板级名字。
+//
+// 本机没有这块板的原理图/丝印，所以这里**故意只有一条**绑定：
+//   控制台（UART0）在 GPIO16/GPIO17 上，外接 CH343 转 USB。
+// 出处：真板实测（出厂 IDF v5.2 引导日志与我们的应用输出都从
+//   `/dev/cu.usbmodem5CCD0033801` 出来；把 GPIO16 绑成普通输出会让控制台立刻哑掉 ⇒
+//   GPIO16 = U0TXD）。详见同目录 SOURCE §2。
+//
+// **没有**板载 LED / 按键的绑定：出厂固件的日志说 GPIO8 是 "addressable LED"（WS2812
+// 单总线），那不是"接个电阻的 LED"；按键引脚没有任何来源。要接线就自己写
+// `on chip.gpio<X>`（`chip.toml` 里 GPIO0..30 都标了 `Gpio.Output`）。
+import "espressif/esp32c6" as chip
+
+// UART0 控制台：GPIO16 = U0TXD、GPIO17 = U0RXD（真板实测 + 芯片包 `[pin.*].caps`）
+pub periph uart0: Uart(baud = 115_200) on chip.gpio16

@@ -1,0 +1,22 @@
+# 板级包的包身份与板载事实（spec/packages.md §3）
+[package]
+name        = "raspberrypi/pico2"
+version     = "0.1.0"
+kind        = "board"
+description = "Raspberry Pi Pico 2（RP2350A，4 MB 板载 QSPI Flash，12 MHz 晶振）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["raspberrypi", "pico2", "rp2350", "board"]
+target      = "zhul/cortex-m33"
+
+# 板子的时钟事实：板载晶振 12 MHz（Abracon ABM8-272-T3）。
+# **为什么不是 150 MHz**：本仓库的 PLL 模型只支持 2…16 的**整数**倍频（`zl build` 的 E9104），
+# 12 MHz × 12.5 = 150 MHz 不是整数倍 ⇒ 这里取 12 × 12 = 144 MHz，并在 SOURCE 里**点名这个缺口**。
+# 换成 48/96/120/144 MHz 都是整数倍、都能过；要 150 MHz 得先支持小数分频。
+[clock]
+hse_hz    = 12_000_000
+sysclk_hz = 144_000_000
+
+[dependencies]
+"raspberrypi/rp2350" = { path = "../../../chip/raspberrypi/rp2350" }

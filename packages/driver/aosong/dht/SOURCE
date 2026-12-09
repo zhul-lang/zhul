@@ -1,0 +1,161 @@
+包：aosong/dht（奥松 DHT11 / DHT22（AM2302）单总线温湿度驱动；kind = driver）
+
+一、来源（四要素齐备；原件在 vendor/，未改一个字节）
+    本包是**一个包 + 两个型号参数**：DHT11 与 DHT22 的协议骨架相同（起始 → 响应
+    80+80µs → 40 位高位先出 → 8 位校验和），但**起始低电平、数据布局、出厂精度**
+    不同 ⇒ 型号是 `read()` 的参数（MODEL_DHT11 / MODEL_DHT22），不猜默认值。
+
+  来源 ①（DHT11，英文）
+    标题：Temperature and Humidity Module — DHT11 Product Manual
+    厂商：Aosong Guangzhou Electronics Co., Ltd.（广州奥松电子）
+    URL：https://www.unikeyic.com/media/datasheet/dc/d1/9fa9/dc/f5fd9e1fea9dc2f75bac9a3d9578276e.pdf
+      （2026-10-18 取回；HTTP 200、application/pdf、686069 字节、9 页。这是经销商
+       公开镜像，PDF 内容为奥松原手册：首页标题与每页页脚 "Aosong Guangzhou
+       Electronics Co., Ltd." 都在。）
+    本轮**取不到**的官方入口（如实记录）：https://www.aosong.com/userfiles/files/media/Data%20Sheet%20DHT11.pdf
+      → HTTP 200 但内容是 2752 字节的 404 HTML 页面，不是 PDF。
+    ref：无修订号（手册未印 ref/rev；页脚只有公司名）
+    SHA-256：3932f9e292468258d64fadd9b02cb489e77d9083be3673631a3d0561bd477076
+    体积：686069 字节；页数：9（printed page = PDF page - 1）
+    入库原件：vendor/DHT11-Product-Manual-EN.pdf
+    取回日期：2026-10-18
+
+  来源 ②（DHT11，中文，2022-12）
+    标题：DHT11 说明书（温湿度传感器）
+    厂商：广州奥松电子股份有限公司（ASAIR）
+    URL：http://www.aosong.com/userfiles/files/media/DHT11温湿度传感器说明书（中）%20A0-1208.pdf
+      （2026-10-18 取回；HTTP 200、application/pdf、1798932 字节、10 页；页脚
+       "www.aosong.com 2022年12月 N/11"）
+    ref：A0-1208；2022 年 12 月
+    SHA-256：ea43d2dac433805fcad511709d33a92e43367f4dd1d00b5818a77053ba651409
+    体积：1798932 字节；页数：10（printed "N/11" = PDF 页码 + 1）
+    入库原件：vendor/DHT11-Datasheet-2022-12-CN.pdf
+    取回日期：2026-10-18
+
+  来源 ③（DHT22 / AM2302，中文）
+    标题：数字温湿度传感器 AM2302（注：AM2302 也叫 DHT22）
+    厂商：广州奥松电子有限公司
+    URL：http://website.usr.cn/Uploads/Attach/201010/am2302.pdf
+      （2026-10-18 取回；HTTP 200、application/pdf、694056 字节、7 页；每页页脚
+       "广州奥松电子有限公司 www.aosong.com" 与页码 1..7。这是 USR 的公开镜像，
+       PDF 内容为奥松原手册。）
+    ref：无修订号（页脚只有公司与页码）
+    SHA-256：84b70fce7bd668f98941355514a65f3d8d479671abbf23348924f97ee783149f
+    体积：694056 字节；页数：7（页脚页码 = PDF 页码）
+    入库原件：vendor/AM2302-Datasheet-CN.pdf
+    取回日期：2026-10-18
+
+  来源 ④（DHT22 / AM2302，英文）
+    标题：Digital-output relative humidity & temperature sensor/module DHT22
+           (DHT22 also named as AM2302)
+    厂商：Aosong Electronics Co., Ltd.
+    URL：https://www.sparkfun.com/datasheets/Sensors/Temperature/DHT22.pdf
+      （2026-10-18 取回；HTTP 200、application/pdf、380189 字节、10 页；首页与每页
+       页脚 "Aosong Electronics Co.,Ltd"）
+    ref：无修订号（页脚只有公司与页码 1..10）
+    SHA-256：c91441a385cdf58f5f0ae50b194f294d5d1f0faeaac9a010efacb7ecf21be448
+    体积：380189 字节；页数：10（页脚页码 = PDF 页码）
+    入库原件：vendor/DHT22-AM2302-Datasheet-EN.pdf
+    取回日期：2026-10-18
+
+    许可证：四份都是厂商公开数据手册（DHT11 英文版 §9 有版权声明；其余有公司版权
+    页脚/声明）。本仓库**只引用数值事实并标章节/页码**，不复制正文/图表；本包的 ZL
+    实现独立编写（MIT OR Apache-2.0）。
+
+二、协议事实 → 手册位置（代码注释里也逐条标了）
+    · 单总线：一条 DATA 线 + 外部上拉；主机拉低起始、释放后传感器接管
+        DHT11 英文版 §7（printed p.3-4 / PDF p.4-5）；中文版 §5（p.6/11 / PDF p.5）
+        AM2302 中文版 p.4；DHT22 英文版 p.6
+    · 起始低电平
+        DHT11：≥18ms（英文版 §7 Step two，printed p.5 / PDF p.6）
+               Tbe 18–30ms、典型 20ms（中文版 表 7，p.8/11 / PDF p.7）
+        DHT22：≥1ms（英文版 p.6 "must beyond at least 1ms"）
+               **中文版 p.4 写 500µs**（两份不一致，本包取更严的 1ms —— 见第三节）
+    · 响应：低 **80µs** + 高 **80µs**
+        DHT11 英文版 §7 Step three（printed p.5 / PDF p.6）
+        DHT11 中文版 表 6（p.7/11 / PDF p.6）：低 83µs、高 87µs；表 7（p.8/11）：
+          Trel 78–88µs、Treh 80–92µs
+        DHT22 英文版 p.7；AM2302 中文版 p.4（"80us 左右的低电平 … 拉高 80us 左右"）
+    · 每一位：先一段低 **50µs**，再一段高：
+        高 **26–28µs = 0**、高 **70µs = 1**
+         DHT11：英文版 §7 Step four（printed p.6 / PDF p.7）；中文版 表 7
+           （TLOW 50–58µs、TH0 23–27µs、TH1 68–74µs，p.8/11 / PDF p.7）
+         DHT22：英文版 p.8（"26-28us ... data 0"）、p.9（"70us ... data 1"）；
+           AM2302 中文版 p.4（"长的高电平代表 1，短的高电平代表 0"）
+         最后一 bit 之后传感器再拉低 ~50µs 然后释放
+           （AM2302 中文版 p.4；DHT11 中文版 p.10/11 / PDF p.9）
+    · 40 位、高位先出：湿度整数/小数 + 温度整数/小数 + 8 位校验和
+        DHT11 英文版 §7（printed p.4 / PDF p.5）；中文版 §5.2 表 6（p.7/11）
+        DHT22 英文版 p.5；AM2302 中文版 p.3
+    · 校验和 = 前 4 字节之和的末 8 位 == 第 5 字节
+        DHT11 英文版 printed p.4；中文版 表 6 / §5.2 算例（p.7/11 / PDF p.6）
+        DHT22 英文版 p.5；AM2302 中文版 p.3
+    · DHT22 温度格式：16 位、0.1℃、**最高位是符号位**
+        AM2302 中文版 p.3："当温度低于 0℃ 时温度数据的最高位置 1"；例：-10.1℃ =
+        0x8065。DHT22 英文版 p.5 给字段布局（16 位温/湿 + 8 位校验），p.2 给
+        分辨率 0.1℃ / 0.1%RH。
+    · DHT11 的算例（本包解码的依据）：
+        34H + 01H + 18H + 8CH = D9H；湿度 34H+01H = **52.1%RH**；
+        温度 18H+8CH = **-24.12℃**（0x8C 的 bit7 是符号位，低 7 位 0x0C = 12）
+        中文版 §5.2（p.7-8/11 / PDF p.6-7）
+        英文版 p.5 另写「the fractional portion ... is 0」⇒ 常见 DHT11 的这两个
+        字节为 0，解码退化成整数；本包按**中文版算例**解释小数部分。
+    · 精度与量程
+        DHT11：±5 %RH、±2 ℃（英文版 printed p.2 / PDF p.3；中文版 表 1/表 3，
+          p.3-4/11 / PDF p.2-3）；量程 5–95 %RH、-20–60 ℃（中文版表 1/表 3）
+        DHT22：±2 %RH、<±0.5 ℃、0.1 分辨率（AM2302 中文版 p.2；英文版 p.2）；
+          量程 0–100 %RH、-40–80 ℃（中文版 p.2 / 英文版 p.2）
+    · 采样间隔
+        DHT11：**≥2s** —— 英文版 printed p.3（PDF p.4）"Sampling period：Secondary
+          Greater than 2 seconds"；中文版 表 2 TS 最小 2s（p.2/11）与 §5.1 注 2
+          "与 DHT11 通信最小间隔时间为 2s"（p.6/11 / PDF p.5）
+        DHT22：**≥2s** —— AM2302 中文版 p.2（采样周期 2S）与 p.5（"不得低于 2 秒钟"）；
+          英文版 p.2（Sensing period Average: 2s）与 p.9（"Collecting period should
+          be : >2 second"）
+    · 上拉与接线
+        DHT11 中文版 表 2 注 7（Rp 典型 4.7kΩ）、§5.1（p.6/11）；
+        AM2302 中文版 p.2 注 3（短线 5K 上拉）、p.6-7 引脚表
+
+三、两份手册不一致的地方与裁决（都点名，不折中）
+    ① DHT11 采样间隔：任务书写 ≥1s；两份入库手册都写 **2s** ⇒ 本包实现
+       `MIN_INTERVAL_US = 2_000_000`。2s 满足"≥1s"这条更强的约束，且与手册一致；
+       **不按"记忆里的 1s"**。
+    ② DHT22 起始低电平：英文版 p.6 ≥1ms；中文版 p.4 写 500µs ⇒ 取 **1000µs**
+       （更严的那份；任务书也写 1–10ms）。
+    ③ DHT11 响应宽度：英文版 80+80µs；中文版 表 7 给 78–88 / 80–92µs ⇒ 本包
+       **接受窗口 70–100µs**（两侧都覆盖，且不把 50µs 当响应）。
+    ④ DHT11 位高电平：英文版 26–28（0）/70（1）；中文版 TH0 23–27、TH1 68–74 ⇒
+       判据取**上升沿后 40µs 采样**（落在 28 与 68 之间），窗口两侧各留 12/28µs。
+    ⑤ DHT11 小数部分：英文版说恒为 0；中文版算例用 0.1（湿度）/0.01（温度）⇒
+       解码照**中文版算例**（有逐字节算例，可断言）；两个字节为 0 时自然退化成整数。
+
+四、验证方式（不需要硬件；都能在开发机上重跑）
+    · `zl test packages/driver/aosong/dht/src/lib.zl` —— **14 个 `test` 块**：
+      ① 型号/时间常量（18ms / 1ms / 2s / 40µs 门限、响应窗口边界、0/1 门限边界）；
+      ② 起始信号时序（无响应时 `fake_wait_us(0)` = 18000 / 1000；总等待 18200/1200）；
+      ③ 响应 80+80 被接受（整帧 DHT22 OK）；响应低 50µs ⇒ NO_RESPONSE；
+      ④ 40 位逐位解码（DHT11 脉宽脚本 26/70 ⇒ 35 00 18 00 4D）；
+      ⑤ DHT22 负温度（80 7B ⇒ -12.3℃）与正温度（01 5F ⇒ 35.1℃）；
+      ⑥ DHT11 负温度（18 8C ⇒ -24.12℃，中文版算例）；
+      ⑦ 校验和（正确 / 改一位 ⇒ BAD_CHECKSUM，out 不被改写；整帧改一位也抓得住）；
+      ⑧ BUS_TIMEOUT 两条（响应低拉死 200µs；响应后没有数据位）；
+      ⑨ TOO_SOON（不写总线、不等待；推进 2s 后可读，同一脚本重放）；
+      ⑩ BAD_MODEL（不猜默认型号、不碰总线）。
+      假从机是 `FakeGpio.onewire_wave([...])`（宿主档新增的**完整波形回放**：
+      从高开始逐段交替、按假微秒时钟走；主机拉低 ≥1000µs 后释放 = 重放）。
+    · `cargo test -p zl --test driver_dht` —— 把包内测试搬进 CI，并做真机档断言：
+      `zl build --target thumbv7m-none-eabi examples/dht22-read/src/main.zl` 出 ELF、
+      `llvm-nm -u` **空**、`llvm-nm -S` 里没有任何 `aosong_dht*` 的 b/B/d/D
+      （包静态 RAM 0）、`llvm-size` 的 `.data` = 0。
+
+五、未验证（点名，不模糊）
+    · **真器件未验证**：本机没有 DHT11、没有 DHT22，也没有逻辑分析仪。起始/响应/
+      40 位的时序结论全部是**宿主档假时钟 + 波形回放**上的断言，不是硅上波形。
+    · **真板未验证**：F103 上 `busy_wait_us` 走 DWT 周期计数器，它的 1µs 分辨率与
+      抖动、开漏上拉下的边沿、传感器实际脉宽分布（尤其 DHT11 的 83/87µs 与
+      23–27µs）都没有实测数据；捕获是**软件轮询**，精度 = 轮询周期。
+    · **两型号的出厂精度未实测**：±5 %RH/±2 ℃ 与 ±2 %RH/±0.5 ℃ 只是手册值。
+    · 上电稳定时间：DHT11 上电后 ≥1s 不发送指令（英文版 p.5）、DHT22 ≥1s（英文版
+      p.5）—— 驱动**不替应用等**，调用方负责上电延时；这条没有运行时断言。
+    · DHT11 的小数部分只在中文版算例的**一个点**（52.1 / -24.12）上验证过；没做
+      长时间漂移/自热。

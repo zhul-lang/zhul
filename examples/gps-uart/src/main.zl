@@ -1,0 +1,224 @@
+// examples/gps-uart —— GNSS 模块（NEO-6M / ATGM336H）的 UART 用法示例。
+//
+// 这个示例只做两件事，都是"接线后第一次上电"就要用到的：
+//   ① `every 10ms` 把串口里**已经到达的字节**吃掉（有界：一次最多 96 字节 = 9600 波特下
+//      100ms 的量，没数据就立刻返回 —— 不会占住周期任务），逐字节喂给 `zhul/gps`；
+//   ② `every 1s` 判一次"最近一次有效定位还新鲜吗"，把状态与坐标抄进自己的 `state`
+//      （真机上还可以顺手点灯/上报；本示例不猜板级外设）。
+//
+// 为什么不在任务里死等一整句：NMEA 一句 70 多字节、9600 波特下要 70+ ms，阻塞等会把
+// 周期任务拖垮；而 `feed` 是**逐字节状态机**，收到多少喂多少即可。
+//
+// 运行（宿主档，脚本化串口回放，不需要模块、不需要天线）：
+//   zl test examples/gps-uart/src/main.zl
+// 真机档（stm32f103c8t6，出 ELF）：
+//   zl build --target thumbv7m-none-eabi examples/gps-uart/src/main.zl
+//
+// 接线（模块侧引脚由板级包声明，本示例只认一个 `Uart` 句柄）：
+//   · 模块 TX → PA10（MCU 的 RX）、模块 RX ← PA9（MCU 的 TX）—— **交叉接**；
+//   · 模块默认 **9600 8N1**（ATGM336H 模块手册 p.5 "波特率默认是 9600"；NEO-6M 出厂默认
+//     同为 9600，见 packages/driver/zhul/gps/SOURCE）。
+// **未验证**：真模块、真天线、真天空 —— 全部断言都在宿主档用回放数据跑（见 README）。
+
+import "st/stm32f103c8t6" as chip
+import "zhul/gps" as gps
+
+// 模块的串口：9600 8N1（模块出厂默认）
+periph console: Uart(baud = 9_600) on chip.pa9
+
+state Nav = {
+  // 句子缓冲 + 驱动状态（都由应用持有；包内不能声明 state，见 gps 的文件头）
+  line: gps.Line = 0
+  st: gps.St = 0
+  // 抄出来的"最近一次有效定位"
+  status: u8 = 0u8
+  lat_e7: i32 = 0i32
+  lon_e7: i32 = 0i32
+  alt_cm: i32 = 0i32
+  sats: u8 = 0u8
+  year: u16 = 0u16
+  month: u8 = 0u8
+  day: u8 = 0u8
+  speed_kn_c: u16 = 0u16
+  course_cdeg: u16 = 0u16
+  // 计数（真机上可以上报）
+  fresh: u16 = 0u16
+  stale: u16 = 0u16
+  msgs: u16 = 0u16
+  bad: u16 = 0u16
+  ignored: u16 = 0u16
+}
+
+/// 超时窗：**2 秒**没更新就算过期（NEO-6M/ATGM336H 出厂都是每秒一帧，2 秒 = 连丢两帧，
+/// 足够判"天线被挡/模块掉线"，又不会因为一帧抖动误报）。
+const FIX_TIMEOUT_MS: u32 = 2_000u32
+
+/// 一次最多吃多少字节（有界：没数据就返回；有数据也要让出 CPU）。
+const PUMP_MAX: u16 = 96u16
+
+// 回放样本：一段真实抓下来的混合流（中科微 ATGM336H-5N 模块手册 p.6 的原文五条，
+// 每条校验和都不一样）。声明成 `const u8[N]` 之后**同一串字节只写一份**：
+// `FakeUart(rx = …)` 与 `console.feed(…)` 都直接引用它（包内/本文件都可以）。
+const STREAM: u8[261] = [36u8, 71u8, 78u8, 71u8, 71u8, 65u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 53u8, 44u8, 51u8, 46u8, 49u8, 44u8, 56u8, 57u8, 46u8, 55u8, 44u8, 77u8, 44u8, 48u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 42u8, 52u8, 56u8, 13u8, 10u8, 36u8, 66u8, 68u8, 71u8, 83u8, 65u8, 44u8, 65u8, 44u8, 51u8, 44u8, 48u8, 54u8, 44u8, 48u8, 55u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 54u8, 46u8, 51u8, 44u8, 51u8, 46u8, 49u8, 44u8, 53u8, 46u8, 52u8, 42u8, 50u8, 52u8, 13u8, 10u8, 36u8, 66u8, 68u8, 71u8, 83u8, 86u8, 44u8, 49u8, 44u8, 49u8, 44u8, 48u8, 50u8, 44u8, 48u8, 54u8, 44u8, 54u8, 56u8, 44u8, 48u8, 53u8, 53u8, 44u8, 50u8, 55u8, 44u8, 48u8, 55u8, 44u8, 56u8, 50u8, 44u8, 50u8, 49u8, 49u8, 44u8, 51u8, 49u8, 42u8, 54u8, 65u8, 13u8, 10u8, 36u8, 71u8, 78u8, 82u8, 77u8, 67u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 65u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 48u8, 46u8, 53u8, 51u8, 44u8, 50u8, 57u8, 50u8, 46u8, 52u8, 52u8, 44u8, 49u8, 52u8, 49u8, 50u8, 49u8, 54u8, 44u8, 44u8, 44u8, 65u8, 42u8, 55u8, 53u8, 13u8, 10u8, 36u8, 71u8, 80u8, 84u8, 88u8, 84u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 65u8, 78u8, 84u8, 69u8, 78u8, 78u8, 65u8, 32u8, 79u8, 75u8, 42u8, 51u8, 53u8, 13u8, 10u8]
+const S_GGA: u8[71] = [36u8, 71u8, 78u8, 71u8, 71u8, 65u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 49u8, 44u8, 48u8, 53u8, 44u8, 51u8, 46u8, 49u8, 44u8, 56u8, 57u8, 46u8, 55u8, 44u8, 77u8, 44u8, 48u8, 46u8, 48u8, 44u8, 77u8, 44u8, 44u8, 42u8, 52u8, 56u8, 13u8, 10u8]
+const S_GSA: u8[43] = [36u8, 66u8, 68u8, 71u8, 83u8, 65u8, 44u8, 65u8, 44u8, 51u8, 44u8, 48u8, 54u8, 44u8, 48u8, 55u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 44u8, 54u8, 46u8, 51u8, 44u8, 51u8, 46u8, 49u8, 44u8, 53u8, 46u8, 52u8, 42u8, 50u8, 52u8, 13u8, 10u8]
+const S_GSV: u8[44] = [36u8, 66u8, 68u8, 71u8, 83u8, 86u8, 44u8, 49u8, 44u8, 49u8, 44u8, 48u8, 50u8, 44u8, 48u8, 54u8, 44u8, 54u8, 56u8, 44u8, 48u8, 53u8, 53u8, 44u8, 50u8, 55u8, 44u8, 48u8, 55u8, 44u8, 56u8, 50u8, 44u8, 50u8, 49u8, 49u8, 44u8, 51u8, 49u8, 42u8, 54u8, 65u8, 13u8, 10u8]
+const S_RMC: u8[72] = [36u8, 71u8, 78u8, 82u8, 77u8, 67u8, 44u8, 48u8, 56u8, 52u8, 56u8, 53u8, 50u8, 46u8, 48u8, 48u8, 48u8, 44u8, 65u8, 44u8, 50u8, 50u8, 51u8, 54u8, 46u8, 57u8, 52u8, 53u8, 51u8, 44u8, 78u8, 44u8, 49u8, 49u8, 52u8, 48u8, 56u8, 46u8, 52u8, 55u8, 57u8, 48u8, 44u8, 69u8, 44u8, 48u8, 46u8, 53u8, 51u8, 44u8, 50u8, 57u8, 50u8, 46u8, 52u8, 52u8, 44u8, 49u8, 52u8, 49u8, 50u8, 49u8, 54u8, 44u8, 44u8, 44u8, 65u8, 42u8, 55u8, 53u8, 13u8, 10u8]
+const S_TXT: u8[31] = [36u8, 71u8, 80u8, 84u8, 88u8, 84u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 48u8, 49u8, 44u8, 65u8, 78u8, 84u8, 69u8, 78u8, 78u8, 65u8, 32u8, 79u8, 75u8, 42u8, 51u8, 53u8, 13u8, 10u8]
+
+/// 把串口里**已经到达**的字节全部喂给驱动（有界轮询，不阻塞）。
+fn pump() {
+  // `for` 的上界是常量 ⇒ 周期任务的有界约束（E9207）成立；没数据就 `break`
+  for i in 0u16..PUMP_MAX {
+    match console.read() {
+      Empty => { break }
+      b => {
+        gps.feed(inout state.line, inout state.st, b, now())
+      }
+    }
+  }
+}
+
+/// 判一次新鲜度并把结果抄进 `state`（**过期时坐标被清零** —— 不静默沿用旧值）。
+fn update() {
+  let p: gps.Position = gps.position(inout state.st, now(), FIX_TIMEOUT_MS)
+  state.status = p.status
+  state.msgs = gps.msgs(inout state.st)
+  state.bad = gps.bad(inout state.st)
+  state.ignored = gps.ignored(inout state.st)
+  if p.status == gps.POS_VALID {
+    state.lat_e7 = p.fix.lat_e7
+    state.lon_e7 = p.fix.lon_e7
+    state.alt_cm = p.fix.alt_cm
+    state.sats = p.fix.sats
+    state.year = p.fix.year
+    state.month = p.fix.month
+    state.day = p.fix.day
+    state.speed_kn_c = p.fix.speed_kn_c
+    state.course_cdeg = p.fix.course_cdeg
+    state.fresh = state.fresh +% 1u16
+  } else {
+    // 没有有效定位 / 已经过期：坐标**清零**，调用方不会看到"上次的坐标"
+    state.lat_e7 = 0i32
+    state.lon_e7 = 0i32
+    state.alt_cm = 0i32
+    state.sats = 0u8
+    if p.status == gps.POS_STALE {
+      state.stale = state.stale +% 1u16
+    }
+  }
+}
+
+/// 把串口**读到空**为止（只在测试/一次性初始化里用：4 次 × 96 字节 = 384 字节，
+/// 足够装下示例里 261 字节的混合流；真实固件里用 `every 10ms { pump() }` 慢慢吃）。
+fn drain() {
+  for k in 0u16..4u16 {
+    pump()
+  }
+}
+
+// 收字节：10ms 一次，够 9600 波特下每秒 ~96 字节（一帧 70 字节完全跟得上）
+every 10ms {
+  pump()
+}
+
+// 判新鲜度：1 秒一次（与模块的出帧率同量级）
+every 1s {
+  update()
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 宿主档断言（`zl test examples/gps-uart/src/main.zl`）：**不需要模块**
+//
+// 回放数据是**一段真实抓下来的混合流**（中科微 ATGM336H-5N 模块手册 p.6 的原文，
+// 每条的校验和都不一样）：
+//   $GNGGA…（GPS+北斗组合定位）  $BDGSA…（北斗 DOP）  $BDGSV…（北斗可见星）
+//   $GNRMC…（组合最简定位）      $GPTXT…（未知句子 ⇒ 要**忽略**，不是错）
+//
+// 样本在文件开头声明成 `const u8[N]`（`STREAM` 一整条流 + 五条逐句切片），
+// 两个使用点都直接引用：`FakeUart(rx = STREAM)` 与 `console.feed(S_GGA)`。
+// 本轮修掉的那个缺陷正是这里：`const` 数组作注入实参时**静默按 0 长度**处理
+// （一个字节都收不到、`served()` 恒 0、且没有诊断），所以以前只能把字节抄两遍。
+// ════════════════════════════════════════════════════════════════════════════
+
+test "FakeUart 回放（一次给整条流）：GPS 与北斗混在一条流里也能定位" {
+  bind console = FakeUart(rx = STREAM)
+  // 注入的**长度**来自常量本身（不是猜的 0）：先钉住它
+  assert console.rx_len() == 261u16
+  gps.reset(inout state.st)
+  drain()
+  // 逐字节对账：常量数组真的把**全部 261 字节**交给了程序（不是"0 长度也算过"）
+  assert console.served() == 261u32
+  assert console.rx_len() == 0u16
+  update()
+  assert state.status == gps.POS_VALID
+  assert state.lat_e7 == 226_157_550i32      // 22.6157550（$GNGGA 那条）
+  assert state.lon_e7 == 1_141_413_167i32    // 114.1413167
+  assert state.alt_cm == 8_970i32            // 89.7 m
+  assert state.sats == 5u8
+  assert state.year == 2016u16
+  assert state.month == 12u8
+  assert state.day == 14u8
+  assert state.speed_kn_c == 53u16           // 0.53 kn
+  assert state.course_cdeg == 29_244u16      // 292.44°
+  // 五条里四条被处理（GGA/GSA/GSV/RMC），未知的 $GPTXT 只计入 ignored
+  assert state.msgs == 4u16
+  assert state.ignored == 1u16
+  assert state.bad == 0u16
+}
+
+test "分片注入（每句一次 console.feed）⇒ 与整条流一次给完全相同" {
+  // 与上一条同一串字节，但**分五次**（模拟模块一句一句地到）。断言是"逐字段相同"。
+  bind console = FakeUart()
+  gps.reset(inout state.st)
+  console.feed(S_GGA)
+  console.feed(S_GSA)
+  console.feed(S_GSV)
+  console.feed(S_RMC)
+  console.feed(S_TXT)
+  drain()
+  update()
+  assert state.status == gps.POS_VALID
+  assert state.lat_e7 == 226_157_550i32
+  assert state.lon_e7 == 1_141_413_167i32
+  assert state.alt_cm == 8_970i32
+  assert state.sats == 5u8
+  assert state.year == 2016u16
+  assert state.day == 14u8
+  assert state.speed_kn_c == 53u16
+  assert state.course_cdeg == 29_244u16
+  assert state.msgs == 4u16
+  assert state.ignored == 1u16
+  assert state.bad == 0u16
+}
+
+test "超时未更新：虚拟时间推进 3 秒 ⇒ POS_STALE，坐标被清零、stale 计数加一" {
+  bind console = FakeUart(rx = STREAM)
+  gps.reset(inout state.st)
+  drain()
+  update()
+  assert state.status == gps.POS_VALID
+  assert state.lat_e7 == 226_157_550i32
+  let before: u16 = state.stale
+  // 虚拟时间推进 3 秒（超时窗 2 秒）：每 10ms / 1s 的任务都会真的跑到
+  step(3_000ms)
+  assert state.status == gps.POS_STALE
+  assert state.lat_e7 == 0i32          // ← 旧坐标不递出去
+  assert state.lon_e7 == 0i32
+  assert state.alt_cm == 0i32
+  assert state.stale == before +% 1u16
+}
+
+test "还没收到任何定位：POS_NO_FIX（不是「沿用旧值」）" {
+  bind console = FakeUart()
+  gps.reset(inout state.st)
+  // 注：`state` 在测试之间是保留的（所以只断言"没有新定位进来"，不断言绝对值）
+  let before: u16 = state.fresh
+  drain()
+  update()
+  assert state.status == gps.POS_NO_FIX
+  assert state.lat_e7 == 0i32
+  assert state.lon_e7 == 0i32
+  assert state.fresh == before
+  assert gps.has_fix(inout state.st) == false
+}

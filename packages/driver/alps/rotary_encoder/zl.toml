@@ -1,0 +1,10 @@
+# alps/rotary_encoder 的包身份（spec/packages.md §3）
+[package]
+name        = "alps/rotary_encoder"
+version     = "0.1.0"
+kind        = "driver"
+description = "EC11 类增量式旋转编码器：A/B 两相正交判定方向 + 3ms 去抖窗口 + 抖动计数；轮询式 delta"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ec11", "rotary", "encoder", "quadrature", "driver"]

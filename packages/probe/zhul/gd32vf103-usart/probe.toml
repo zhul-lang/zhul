@@ -1,0 +1,51 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.4 与 §6.10）
+#
+# 后端 = "serial-bootloader"（与 STM32 AN3155 **同一个后端取值**：字节都从同一条串口线出去），
+# 协议 = "an3155"（**不新造协议取值**：GD 的 USART ISP 在**帧这一层**与 AN3155 同构，逐条见
+# SOURCE 的对照表 —— 同步 0x7F/0x79、命令码 + 它的反码、ACK 0x79 / NACK 0x1F、
+# XOR 校验和（整体为 0x00）、0x31 写块（4 字节地址 + 地址校验 + N + 数据 + 校验）、
+# 0x44 扩展擦除（特殊擦全片 FF Fx / 按页擦 N-1 + 页号））。
+#
+# 实现：crates/zl-probe-core/src/serial_bootloader.rs —— **为 GD 一行特例都没加**
+# （内核零厂商分支：GD32VF103 的差异全在「配置 + 说明书」里，不在代码里）。
+#
+# **每型号的硬件事实不在这里**：走哪条 USART、哪两个引脚、BOOT 怎么拉、帧格式、PID
+# 是**每型号**事实，写在芯片包的 `[boot.uart]`（本包 = `gigadevice/gd32vf103cbt6`）——
+# `zl` 拿不到就点名 E9320 + missing=boot.uart，**绝不套用别的型号**。
+# 为什么不在 probe.toml 再抄一份：`zl` 只从**芯片包**读这些字段（`crates/zl/src/probe.rs`
+# 的 run_serial 第 ② 步），写在探针包里就是**没人读的配置**，两份必然漂移 ——
+# 所以本包把 GD32VF103 的型号事实**列在下面的注释与 notes 里**（给人看 + 指路），
+# 机器读的那一份只有芯片包一处。这就是「配置优先、内核零厂商」：
+# 换型号 = 换芯片包的 [boot.uart] + 换一个探针包的能力声明，不改一行 Rust。
+
+[probe]
+name       = "zhul/gd32vf103-usart"
+backend    = "serial-bootloader"
+protocol   = "an3155"
+artifact   = "bin"          # ROM 引导按字节写：只吃 .bin（app.bin）
+interface  = "uart"
+
+# 支持的能力（spec/probes.md §2）。**没有 regs/halt/run/step/bp/debug**：
+# ROM 引导没有调试通道，缺了就是点名 E9308（不静默换成别的动作）。
+# erase = 整片擦除（0x44 的**特殊擦除**形态 FF FF 00）；按页擦未实现
+# （页号要页大小，内核没有这个字段 ⇒ 点名 E9320 + missing=flash_page_len），
+# 页大小是 1KB，出处见 SOURCE（UM Rev1.5 §2.2 与 Table 2-1，p.32）。
+capabilities = ["flash", "verify", "reset", "erase", "read", "write"]
+
+# GD32VF103 的型号事实（**机器读的那一份在芯片包 [boot.uart]**，这里只作说明与指路）：
+#
+#   引 脚   USART0：PA9 = USART0_TX、PA10 = USART0_RX（数据手册 Rev2.3 Table 2-6，印刷 p.30；
+#           用户手册 Rev1.5 §1.4 p.29 明说引导可由 USART0 的 PA9/PA10 激活）
+#   进 入   BOOT1 = 0 且 BOOT0 = 1（Boot loader 模式），引脚电平在**复位后 CK_SYS 的
+#           第 4 个上升沿**采样（UM Rev1.5 §1.4 Table 1-3 p.29）⇒ 拉高 BOOT0 → 按复位/上电
+#   帧 格 式 8 位数据 + **偶校验** + 1 停止位（AN027 §3.1 Table 3-1 p.7：USART_PM_EVEN +
+#           USART_WL_9BIT —— GD 的字长含校验位，线上就是 8E1）
+#   波 特 率 **115200 实测可用**（2026-10-19 全链跑过：擦 + 写 + 读回 + Go）；AN027 的官方做法
+#           用 **57600**（§3.1 Table 3-1 p.7）。GigaDevice 没有公开可接受范围 ⇒ 芯片包不声明
+#           baud_min/baud_max；万一日后某块板子在 115200 沉默，就试 --baud 57600
+#   Flash   主 Flash 0x0800 0000 起 128KB（UM Table 2-1 p.32）；页大小 **1KB**、共 128 页；
+#           Boot loader 在信息块 0x1FFF B000-0x1FFF F7FF（18KB，用户不可擦写）
+#   芯 片 ID **本机实测 0x0410**（Get ID 02 FD → `79 01 04 10 79`，2026-10-19）；厂商文档没有
+#           给出这颗的 ISP PID（UM p.45 的 FMC_PID 是 "Product reserved ID code register"，
+#           不是它）⇒ 芯片包的 [boot.uart] id 记的是**实测值**，不是手册值
+notes = "GD32VF103 的系统存储器串口引导（GD 的 USART ISP）：--port 指 USB-TTL 的串口设备；BOOT0=1 + BOOT1=0 后复位进引导（UM Rev1.5 Table 1-3 p.29）；8E1、115200（本机实测全链可用；AN027 的例程用 57600）；flash 只擦写、不跳转（跳转是 reset）；不带 --addr/--len 的 erase 是整片擦除（0x44 的特殊擦除 FF FF 00，AN228 §8 p.21）。**本机实测（2026-10-19）**：Get 应答 = 79 0D 30 00 01 02 11 21 31 43 44 63 73 82 92 06 79（协议版本 30、13 条命令、0x01/0x02/0x43/0x44 都在）、Get ID = 79 01 04 10 79（PID 0x0410）；**0x7F 在一次复位周期里只认第一次**，之后回 NACK 或把单个 0x7F 当命令码存着（实现在超时后补发一个 0x7F 冲掉半帧，见 spec/probes.md §6.4 第 11 条）"

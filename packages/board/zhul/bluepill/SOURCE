@@ -1,0 +1,35 @@
+板级包：zhul/bluepill（STM32F103C8T6 "蓝色药丸" 最小开发板）
+来源：① 板子的通用资料（Blue Pill 的经典电路：PC13 上的用户 LED、8 MHz 晶振、
+        BOOT0/BOOT1 跳线、外接 32.768 kHz 可选晶振）；
+      ② ST 官方 STM32F103C8 数据手册（引脚与复用功能表、Flash/RAM 容量）；
+      ③ 本项目 Wokwi 交付物里的实测（`wokwi/stm32f103c8-bluepill/README.md` 与
+        `diagram.json`：板载 LED 在 PC13，且**板级定义是 A→3V3、C→C13** ⇒ 低电平点亮）。
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用上述资料
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处
+
+- **板载 LED 在 PC13、低电平点亮**：Blue Pill 的经典电路把 LED 阳极接 3V3、阴极经限流
+  电阻接 PC13；本项目 Wokwi 交付物的 `diagram.json` 用的是官方板级定义的 `board-led`，
+  实测（`wokwi_handoff.rs` 的引脚名断言）为 `A→3V3 / C→C13` ⇒ 声明
+  `Gpio.Output(active_low = true)`。**真机未验证**（没有板子；Wokwi 一次仿真都没跑过）。
+- **8 MHz 晶振 → 72 MHz（HSE×9）**：板载 HSE 晶体为 8 MHz（Blue Pill 的通用资料），
+  目标主频 72 MHz 是 STM32F103 的上限（STM32F103 数据手册：最高 72 MHz）。
+  这是 `[clock]` 的唯一来源，板级包与芯片包的 `max_sysclk_hz = 72_000_000` 一致。
+- **外接 LED/按键/串口绑在 PB12/PB13/PB0/PA0/PA1/PA6/PA9**：这些是**本项目示例与 Wokwi
+  电路**用的引脚（`examples/wokwi-bluepill`、`wokwi/stm32f103c8-bluepill/diagram.json`），
+  不是"板上固有的器件" —— 它们是排针上可自由接线的脚。**声明它们是为了让示例能编译**，
+  来源是本仓库自己的示例与电路（可复现），不是厂商文档。
+- **BOOT0/BOOT1 跳线**：板载跳线决定从 Flash / 系统存储器 / SRAM 启动。
+  来源：通用资料。**未在本包体现**（不涉及软件）；烧写时"BOOT0 接 1 再复位"进 ROM
+  引导加载器 —— 本仓库**没有**验证过这条（没有板子）。
+
+## 本包**故意没有**写的（缺来源，不猜）
+
+- **完整 48 脚引脚表与复用功能**：芯片包的 `[pin.*]` 只写了示例会用到的那几个脚；
+  完整表要 STM32F103C8 数据手册的引脚定义章节（docs/15 的 W9，属"可选"）。
+- **板上按键**：Blue Pill 只有 RESET 与 BOOT0 跳线，**没有用户按键**（这与 CH32V003 EVT、
+  ESP32-C3 的板子不同）；`btn1` 绑在 PA0 是**外接**按键的位置（Wokwi 电路里那颗）。
+- **LED2/LED3/LED4 的板载语义**：它们不是板载器件，只是排针脚（见上）。
+- **上板验证**：❌ 未验证。Wokwi 交付物已就绪（`wokwi/stm32f103c8-bluepill/`），
+  但本机没有 `WOKWI_CLI_TOKEN`，一次仿真都没跑过。

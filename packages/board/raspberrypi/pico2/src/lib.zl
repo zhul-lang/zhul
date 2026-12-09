@@ -1,0 +1,20 @@
+// raspberrypi/pico2 —— 板级包：把 RP2350 的 GPIO 绑成 Pico 2 的板级名（docs/07 §5）
+//
+// 板载事实只有两条：LED 在 GPIO25（pico-sdk `boards/pico2.h` 的 `PICO_DEFAULT_LED_PIN 25`）、
+// 板载 Flash 4 MB（Pico 2 数据手册 §1）。其余是排针上可自由接线的脚 —— 按 pico-sdk 的
+// 默认绑定给出，方便示例直接用（不是"板上固有的器件"）。
+//
+// **只绑本芯片包已经实现的能力**（GPIO 与 Pwm 不需要额外驱动）：UART/I2C/SPI/ADC 的绑法
+// 见 SOURCE 的「点名缺口」——芯片包的驱动没实现，绑上去会是链接期报缺符号，
+// 那种"声明了却不能用"的板级名比没有更糟。等芯片包补上那些驱动再把它们加回来。
+
+import "raspberrypi/rp2350" as chip
+
+// 板载 LED：GPIO25 经电阻接 LED、另一端到 GND ⇒ **高电平点亮**（不是低电平，故不声明 active_low）
+pub periph led: Gpio.Output on chip.gpio25
+
+// BOOTSEL 是**芯片的 QSPI CSn 脚**（不是普通 GPIO）：按住它在复位时把芯片拉进 USB
+// 大容量盘模式。它不是可编程外设 ⇒ 这里只写下来（运行时步骤见 README / `zl flash` 的说明）。
+
+// 便捷赋值（`pub pin x = Gpio.Output`）：GPIO15 是排针上的常用脚
+pub pin gpio15 = Gpio.Output

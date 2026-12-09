@@ -1,0 +1,11 @@
+[package]
+name        = "ssd1306-hello"
+version     = "0.1.0"
+kind        = "app"
+description = "solomon/ssd1306 最小示例：初始化 + 清屏 + 写一行字符（5x7 字库）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"solomon/ssd1306" = { path = "../../packages/driver/solomon/ssd1306" }

@@ -1,0 +1,1569 @@
+// zhul/mfrc522 —— NXP **MFRC522**（13.56 MHz ISO/IEC 14443 A / MIFARE 前端）的驱动。
+//
+// 分工（与 `spec/packages.md` §1 的 driver 定义一致）：
+//   · 协议事实全部在 `nxp/mfrc522`：SPI 地址字节、寄存器地址/复位值/位域、命令集、
+//     CRC-A（0x1021/0x6363）、REQA/WUPA/ANTICOLL/SELECT/HALT/READ/WRITE 帧、
+//     MIFARE Classic 认证 FIFO 的 12 字节布局、PICC 状态机、版本与自检期望表。
+//     本包**不抄第二遍**，只做"模块语义"：初始化序列、一次命令的 SPI 事务、有界等待、
+//     具名错误、状态机迁移、参数校验。
+//   · **不认识任何芯片包/板级包**：每条函数收 `Spi.Master` 句柄 + 两个 `Gpio.Output`
+//     （片选 CS 与复位 NRSTPD）。SPI 模式 0、MSB first；频率上限 10 Mbit/s（手册
+//     §8.1.2 p.10），示例用 F103 能给出的 9 MHz（见 examples/nfc-mfrc522 的注释）。
+//   · **包自身静态 RAM = 0**：没有任何 `state`、没有 static 表；状态由调用方用一个
+//     `St = u8[32]` 字节仓持有，响应缓冲 `Buf = u8[18]`、块 `Block = u8[16]`、
+//     UID `Uid = u8[4]`、密钥 `Key = u8[6]` 全部由调用方给。
+//   · **无堆、无浮点**：时间只有 `busy_wait_us`（硬复位后的等待，手册只给 ≥100 ns 与
+//     td=37.74 µs，1 ms 是**驱动选择**）与**轮询次数**（一次命令的完成等待）。
+//
+// ── 具名错误与"三态"分类（**不静默、不夹取**）────────────────────────────────
+//   三态是 `CLS_OK` / `CLS_BUSY_TIMEOUT` / `CLS_BAD_CONFIG`；三态之外还必须有几档，
+//   否则只能撒谎（与 `zhul/sx1278` 的 `CLS_BAD_DEVICE` / `CLS_BAD_PACKET` 同一处理）：
+//     · `CLS_NO_CARD`   —— 场里没有卡（**不是**超时：硬件定时器到点、FIFO 空，可预期）；
+//     · `CLS_BAD_PACKET`—— 长度/CRC/BCC/冲突/NAK/奇偶/协议错；
+//     · `CLS_AUTH`      —— 卡回了，但认证没成（ProtocolErr 或 MFCrypto1On=0）；
+//     · `CLS_BAD_DEVICE`—— 版本不对 / 自检不对。
+//   越界块号（MIFARE Classic 1K 是 0..63）、未 init、未 select、未认证、cascade 卡、
+//   认证后 HALT（需要 Crypto1）**一律返回具名码**，**绝不夹取、绝不静默当成功**。
+//
+// ── **Crypto1 不实现**（重要，明说）──────────────────────────────────────────
+//   MIFARE Classic 的三遍认证与之后的加密用 NXP 的私有流密码 Crypto1；公开数据手册
+//   只说明"认证成功后通信被加密"（MF1S50 §8.2.4 p.6）与"认证成功后 HLTA 必须加密发送"，
+//   **没有算法描述**。本驱动只做：
+//     · 把 12 字节（60h/61h、块号、6 字节密钥、4 字节 UID）写进 FIFO；
+//     · 写 `CommandReg = MFAuthent`（0x0E）；
+//     · 读 `Status2Reg` 的 MFCrypto1On 与 `ErrorReg` 的 ProtocolErr —— 硬件自己完成
+//       三遍交换与加解密，驱动**不碰密码学**。
+//   因此认证后的 `read_block` / `write_block` 之所以能工作，是因为 MFRC522 硬件在
+//   MFCrypto1On=1 时替主机加解密；驱动发的是**明文命令字节**。这一点在 SOURCE 的
+//   「未验证」里逐条写明：真卡上的加密链路没有实测过。
+//
+// ── 有界等待（为什么不写"等 25 ms"）─────────────────────────────────────────
+//   Transceive 与 MFAuthent 的完成时间取决于卡的回答；MFAuthent 在卡不答时**不会自己
+//   结束**，手册要求把定时器设成自动模式（§10.3.1.9 p.73）—— 本驱动把定时器配成
+//   25 ms（13.56 MHz / (2×169+1) = 40 kHz ⇒ 25 µs × 1000，p.32 的例子），
+//   同时保留 `limit`（最多查多少次 IRQ）作为**驱动这边的保险丝**：
+//     · TimerIRq 到点且 FIFO 空 ⇒ `ERR_NO_CARD`（卡没应答）；
+//     · `limit` 次查完既没 RxIRq 也没 TimerIRq ⇒ `ERR_TIMEOUT`（驱动预算用尽）；
+//   两者**分开**，调用方不用猜。
+//
+// ── 状态仓布局（`St = u8[32]`；布局是本包内部约定，应用只通过函数访问）────────
+//   +0  标志位（bit0 init、bit1 selected、bit2 Crypto1/认证、bit3 Key B、bit4 自检过）
+//   +1  最近错误码          +2  最近 ErrorReg        +3  最近 ComIrqReg
+//   +4  最近 SAK            +5  最近 BCC             +6  最近操作的块号
+//   +7  最近响应字节数      +8  版本寄存器           +9..+10 最近 ATQA（小端）
+//   +11 成功计数（u16）     +13 错误计数（u16）      +15..+18 最近 UID
+//   +19 最近 NAK 的 4 位值  +20 最近分频器 IRQ       +21 最近 FIFO 级别
+//   +22 最近 CollReg        +23 最近认证用的块号     +24 最近认证用的密钥种类
+//   +25 最近一次命令码      +26 保留                 +27..+31 保留（0）
+//
+// **未验证**：真芯片、真模块（RC522 蓝板）、真卡、天线、Crypto1 加密链路 —— 全部
+// 断言都在宿主档用 `FakeSpi` + `FakeGpio` 逐字节跑；SOURCE §五 逐条列了未验证项。
+
+import "nxp/mfrc522" as g
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承）──────────────────────
+periph bus: Spi.Master(mode = 0, hz = 9_000_000)
+periph cs: Gpio.Output
+periph rst: Gpio.Output
+
+// ── 类型 ────────────────────────────────────────────────────────────────────
+
+/// 驱动状态仓（32 字节；布局见文件头）。应用声明它、传给每条函数。
+pub type St = u8[32]
+/// 状态仓的字节数。
+pub const ST_BYTES: u8 = 32
+/// 一次命令的响应缓冲（最长 = 16 字节块 + 2 字节 CRC = 18）。
+pub type Buf = u8[18]
+/// 响应缓冲的字节数。
+pub const BUF_BYTES: u8 = 18
+/// MIFARE Classic 的一个数据块（16 字节）。
+pub type Block = u8[16]
+/// 卡的 4 字节 UID（CL1）。
+pub type Uid = u8[4]
+/// 一把 6 字节密钥（Key A / Key B）。
+pub type Key = u8[6]
+/// 驱动内部的一帧（最长 18 字节的写数据 + CRC）。
+type Frame = u8[32]
+/// 两字节的寄存器事务缓冲（地址 + 数据）。
+type Two = u8[2]
+
+// ── 具名返回码 ──────────────────────────────────────────────────────────────
+
+/// 成功。
+pub const OK: u8 = 0x00
+/// 参数非法：块号 > 63（MIFARE Classic 1K 只有 0..63）、别的越界。
+pub const ERR_BAD_CONFIG: u8 = 0xE1
+/// 响应长度不对（REQA 不是 2、anticoll 不是 5、select 不是 3、read 不是 18…）。
+pub const ERR_BAD_LEN: u8 = 0xE2
+/// anticoll 的 BCC 不等于前 4 字节 XOR。
+pub const ERR_BAD_BCC: u8 = 0xE3
+/// CRC-A 校验失败。
+pub const ERR_CRC: u8 = 0xE4
+/// 位冲突（ErrorReg.CollErr，106 kBd 的位级防冲突）。
+pub const ERR_COLLISION: u8 = 0xE5
+/// 场里没有卡（硬件定时器到点 + FIFO 空）。**不是**超时，是可预期的空场。
+pub const ERR_NO_CARD: u8 = 0xE6
+/// 有界等待用尽（`limit` 次 IRQ 查询都没看到完成位）。
+pub const ERR_TIMEOUT: u8 = 0xE7
+/// 认证失败（ErrorReg.ProtocolErr=1 或 Status2Reg.MFCrypto1On=0）。
+pub const ERR_AUTH: u8 = 0xE8
+/// 还没 `init()`。
+pub const ERR_NOT_INIT: u8 = 0xE9
+/// VersionReg 不是 0x91/0x92（SPI 不通、不是 MFRC522、或复位没完成）。
+pub const ERR_BAD_VERSION: u8 = 0xEA
+/// 数字自检的 64 字节与手册期望表不一致。
+pub const ERR_SELF_TEST: u8 = 0xEB
+/// 卡回了 NAK（MIFARE 的 4 位 NAK；值见 `last_nak`）。
+pub const ERR_NAK: u8 = 0xEC
+/// 奇偶错（ErrorReg.ParityErr）。
+pub const ERR_PARITY: u8 = 0xED
+/// 协议错（ErrorReg.ProtocolErr，非认证命令）。
+pub const ERR_PROTOCOL: u8 = 0xEE
+/// 这一步需要 Crypto1 加密，但本驱动**不实现 Crypto1**（典型：认证后 HALT）。
+pub const ERR_CRYPTO1: u8 = 0xEF
+/// 还没 `select()` 就调了认证/读/写/HALT。
+pub const ERR_NOT_SELECTED: u8 = 0xF0
+/// 还没成功认证就读/写块。
+pub const ERR_NOT_AUTHENTICATED: u8 = 0xF1
+/// SAK 的 cascade 位 = 1：这是 7 字节 UID 的卡，本驱动只做 CL1（4 字节 UID）。
+pub const ERR_CASCADE: u8 = 0xF2
+
+/// **三态分类**：成功。
+pub const CLS_OK: u8 = 0u8
+/// **三态分类**：等待类（`ERR_TIMEOUT`）。
+pub const CLS_BUSY_TIMEOUT: u8 = 1u8
+/// **三态分类**：配置类（越界/未 init/未 select/未认证/cascade/Crypto1）。
+pub const CLS_BAD_CONFIG: u8 = 2u8
+/// 包类（长度/CRC/BCC/冲突/NAK/奇偶/协议）—— 三态之外必须的一档。
+pub const CLS_BAD_PACKET: u8 = 3u8
+/// 空场（没有卡）—— 与"超时"分开的一档。
+pub const CLS_NO_CARD: u8 = 4u8
+/// 认证失败 —— 与"包坏"分开的一档。
+pub const CLS_AUTH: u8 = 5u8
+/// 设备类（版本/自检）—— 同上。
+pub const CLS_BAD_DEVICE: u8 = 6u8
+/// 未知码（防御；本包不会返回它）。
+pub const CLS_UNKNOWN: u8 = 0xFF
+
+// ── 状态仓偏移（**内部约定**）──────────────────────────────────────────────
+
+const S_FLAGS: u8 = 0u8
+const S_ERR: u8 = 1u8
+const S_ERR_REG: u8 = 2u8
+const S_IRQ: u8 = 3u8
+const S_SAK: u8 = 4u8
+const S_BCC: u8 = 5u8
+const S_BLOCK: u8 = 6u8
+const S_RX_LEN: u8 = 7u8
+const S_VERSION: u8 = 8u8
+const S_ATQA: u8 = 9u8
+const S_OK_N: u8 = 11u8
+const S_ERR_N: u8 = 13u8
+const S_UID: u8 = 15u8
+const S_NAK: u8 = 19u8
+const S_DIV_IRQ: u8 = 20u8
+const S_FIFO_LEVEL: u8 = 21u8
+const S_COLL: u8 = 22u8
+const S_AUTH_BLOCK: u8 = 23u8
+const S_AUTH_KEY: u8 = 24u8
+const S_CMD: u8 = 25u8
+
+const F_INIT: u8 = 0x01u8
+const F_SELECTED: u8 = 0x02u8
+const F_CRYPTO1: u8 = 0x04u8
+const F_KEY_B: u8 = 0x08u8
+const F_SELFTEST: u8 = 0x10u8
+
+// ── 状态仓读写（字节 ↔ 整数只在这里）────────────────────────────────────────
+
+fn get8(inout st: St, at: u8) -> u8 {
+  st[at]
+}
+
+fn set8(inout st: St, at: u8, v: u8) {
+  st[at] = v
+}
+
+fn get16(inout st: St, at: u8) -> u16 {
+  (st[at] as u16) or ((st[at + 1u8] as u16) << 8)
+}
+
+fn set16(inout st: St, at: u8, v: u16) {
+  st[at] = v as u8
+  st[at + 1u8] = (v >> 8) as u8
+}
+
+fn bump16(inout st: St, at: u8) {
+  let v: u16 = get16(inout st, at)
+  set16(inout st, at, v +% 1u16)
+}
+
+fn flag_on(inout st: St, f: u8) {
+  let v: u8 = get8(inout st, S_FLAGS)
+  set8(inout st, S_FLAGS, v or f)
+}
+
+fn flag_off(inout st: St, f: u8) {
+  let v: u8 = get8(inout st, S_FLAGS)
+  set8(inout st, S_FLAGS, v and (f xor 0xFFu8))
+}
+
+fn flag_has(inout st: St, f: u8) -> bool {
+  (get8(inout st, S_FLAGS) and f) != 0u8
+}
+
+// ── 状态查询（应用只走这些函数，不直接碰字节偏移）──────────────────────────
+
+/// 清零整个状态仓（不动硬件）。
+pub fn reset(inout st: St) {
+  let i: u8 = 0u8
+  while i < ST_BYTES {
+    st[i] = 0u8
+    i = i +% 1u8
+  }
+}
+
+/// 是否已经成功 `init()` 过（自检会把它清掉：自检后寄存器是复位值）。
+pub fn initialized(inout st: St) -> bool {
+  flag_has(inout st, F_INIT)
+}
+
+/// 是否已经成功 `select()`（CL1，4 字节 UID）。
+pub fn selected(inout st: St) -> bool {
+  flag_has(inout st, F_SELECTED)
+}
+
+/// 是否已通过 MIFARE Classic 认证（Status2Reg 的 MFCrypto1On 被硬件置 1）。
+pub fn authenticated(inout st: St) -> bool {
+  flag_has(inout st, F_CRYPTO1)
+}
+
+/// 最近一次操作的具名错误码（成功 ⇒ `OK`）。
+pub fn last_error(inout st: St) -> u8 {
+  get8(inout st, S_ERR)
+}
+
+/// 最近一次读到的 ErrorReg（0x06 的原始字节）。
+pub fn last_error_reg(inout st: St) -> u8 {
+  get8(inout st, S_ERR_REG)
+}
+
+/// 最近一次读到的 ComIrqReg（0x04 的原始字节）。
+pub fn last_irq(inout st: St) -> u8 {
+  get8(inout st, S_IRQ)
+}
+
+/// 最近一次读到的 DivIrqReg（0x05 的原始字节）。
+pub fn last_div_irq(inout st: St) -> u8 {
+  get8(inout st, S_DIV_IRQ)
+}
+
+/// 最近一次读到的 CollReg（0x0E 的原始字节）。
+pub fn last_coll(inout st: St) -> u8 {
+  get8(inout st, S_COLL)
+}
+
+/// 最近一次 `select()` 的 SAK。
+pub fn last_sak(inout st: St) -> u8 {
+  get8(inout st, S_SAK)
+}
+
+/// 最近一次 `anticoll()` 收到的 BCC（**收到的原值**；BCC 错时也照实留）。
+pub fn last_bcc(inout st: St) -> u8 {
+  get8(inout st, S_BCC)
+}
+
+/// 最近一次命令的响应字节数。
+pub fn rx_len(inout st: St) -> u8 {
+  get8(inout st, S_RX_LEN)
+}
+
+/// 最近一次读到的 VersionReg（0x91/0x92）。
+pub fn version_code(inout st: St) -> u8 {
+  get8(inout st, S_VERSION)
+}
+
+/// 最近一次 `request_a()` 的 ATQA（**小端合成**：`out[0] | out[1]<<8`）。
+pub fn atqa(inout st: St) -> u16 {
+  get16(inout st, S_ATQA)
+}
+
+/// 最近一次 `authenticate()` 用的块号。
+pub fn auth_block(inout st: St) -> u8 {
+  get8(inout st, S_AUTH_BLOCK)
+}
+
+/// 最近一次 `authenticate()` 用的是不是 Key B。
+pub fn auth_key_b(inout st: St) -> bool {
+  (get8(inout st, S_AUTH_KEY) and 0x01u8) != 0u8
+}
+
+/// 最近一次 `authenticate()` 之后读到的 MFCrypto1On 位（0 或 1）。
+pub fn crypto1_on(inout st: St) -> bool {
+  flag_has(inout st, F_CRYPTO1)
+}
+
+/// 最近一次收到的 NAK 的 4 位值（`ERR_NAK` 时有效）。
+pub fn last_nak(inout st: St) -> u8 {
+  get8(inout st, S_NAK)
+}
+
+/// 最近一次读到的 FIFOLevel（低 7 位）。
+pub fn last_fifo_level(inout st: St) -> u8 {
+  get8(inout st, S_FIFO_LEVEL)
+}
+
+/// 最近一次写进 CommandReg 的值。
+pub fn last_command(inout st: St) -> u8 {
+  get8(inout st, S_CMD)
+}
+
+/// 成功计数（u16，回绕用 `+%`）。
+pub fn ok_count(inout st: St) -> u16 {
+  get16(inout st, S_OK_N)
+}
+
+/// 失败计数（u16）。
+pub fn error_count(inout st: St) -> u16 {
+  get16(inout st, S_ERR_N)
+}
+
+/// 最近一次 `anticoll()` 收到的 UID 的第 `i` 个字节（越界 ⇒ 0，不夹取内容）。
+pub fn uid_byte(inout st: St, i: u8) -> u8 {
+  if i < g.UID_BYTES {
+    get8(inout st, S_UID + i)
+  } else {
+    0u8
+  }
+}
+
+// ── 错误分类 ────────────────────────────────────────────────────────────────
+
+/// 把具名码归到三态（+ 四个补充态）。
+pub fn class_of(code: u8) -> u8 {
+  if code == OK {
+    CLS_OK
+  } else if code == ERR_TIMEOUT {
+    CLS_BUSY_TIMEOUT
+  } else if code == ERR_BAD_CONFIG or code == ERR_NOT_INIT or code == ERR_NOT_SELECTED or code == ERR_NOT_AUTHENTICATED {
+    CLS_BAD_CONFIG
+  } else if code == ERR_CRYPTO1 or code == ERR_CASCADE {
+    CLS_BAD_CONFIG
+  } else if code == ERR_BAD_LEN or code == ERR_BAD_BCC or code == ERR_CRC or code == ERR_COLLISION {
+    CLS_BAD_PACKET
+  } else if code == ERR_NAK or code == ERR_PARITY or code == ERR_PROTOCOL {
+    CLS_BAD_PACKET
+  } else if code == ERR_NO_CARD {
+    CLS_NO_CARD
+  } else if code == ERR_AUTH {
+    CLS_AUTH
+  } else if code == ERR_BAD_VERSION or code == ERR_SELF_TEST {
+    CLS_BAD_DEVICE
+  } else {
+    CLS_UNKNOWN
+  }
+}
+
+// ── SPI 原语（每条 = 一次 CS 低 → 事务 → CS 高）─────────────────────────────
+
+fn reg_write(spi: Spi.Master, cs: Gpio.Output, reg: u8, value: u8) {
+  let mosi: Two = 0
+  mosi[0] = g.write_addr(reg)
+  mosi[1] = value
+  cs.low()
+  spi.write(mosi)
+  cs.high()
+}
+
+fn reg_read(spi: Spi.Master, cs: Gpio.Output, reg: u8) -> u8 {
+  let mosi: Two = 0
+  mosi[0] = g.read_addr(reg)
+  mosi[1] = 0x00u8
+  let miso: Two = 0
+  cs.low()
+  spi.transfer(mosi, miso)
+  cs.high()
+  miso[1]
+}
+
+/// 写 FIFO 的一个字节（FIFODataReg 0x09；写指针自动 +1，p.44）。
+fn fifo_write(spi: Spi.Master, cs: Gpio.Output, b: u8) {
+  reg_write(spi, cs, g.REG_FIFO_DATA, b)
+}
+
+/// 读 FIFO 的一个字节（读指针自动 +1，p.44）。
+fn fifo_read(spi: Spi.Master, cs: Gpio.Output) -> u8 {
+  reg_read(spi, cs, g.REG_FIFO_DATA)
+}
+
+/// 有界等待 ComIrqReg 的 `mask` 位；返回**最后一次**读到的 IRQ 字。
+fn wait_irq(spi: Spi.Master, cs: Gpio.Output, inout st: St, mask: u8, limit: u32) -> u8 {
+  let polls: u32 = 0u32
+  let irq: u8 = 0u8
+  let hit: bool = false
+  while polls < limit and not hit {
+    irq = reg_read(spi, cs, g.REG_COM_IRQ)
+    set8(inout st, S_IRQ, irq)
+    if (irq and mask) != 0u8 {
+      hit = true
+    } else {
+      polls = polls + 1u32
+    }
+  }
+  irq
+}
+
+/// 有界等待 DivIrqReg 的 `mask` 位（CalcCRC 用）；返回最后一次读到的字。
+fn wait_div(spi: Spi.Master, cs: Gpio.Output, inout st: St, mask: u8, limit: u32) -> u8 {
+  let polls: u32 = 0u32
+  let irq: u8 = 0u8
+  let hit: bool = false
+  while polls < limit and not hit {
+    irq = reg_read(spi, cs, g.REG_DIV_IRQ)
+    set8(inout st, S_DIV_IRQ, irq)
+    if (irq and mask) != 0u8 {
+      hit = true
+    } else {
+      polls = polls + 1u32
+    }
+  }
+  irq
+}
+
+/// 唯一的失败出口：成功清错误码并计数、失败记具名码并加一。
+fn finish(inout st: St, rc: u8) -> u8 {
+  set8(inout st, S_ERR, rc)
+  if rc == OK {
+    bump16(inout st, S_OK_N)
+  } else {
+    bump16(inout st, S_ERR_N)
+  }
+  rc
+}
+
+/// 写 CommandReg 并记进状态仓。
+fn command(spi: Spi.Master, cs: Gpio.Output, inout st: St, cmd: u8) {
+  reg_write(spi, cs, g.REG_COMMAND, cmd)
+  set8(inout st, S_CMD, cmd)
+}
+
+// ── 硬复位 + 软复位 ─────────────────────────────────────────────────────────
+
+/// 硬复位：NRSTPD 低 100 µs → 高 → 等 1 ms。
+///
+/// 手册只给：低电平至少 **100 ns**（§8.8.1 p.34）、内部延时 td = 1024/27.12 MHz =
+/// **37.74 µs**（§8.8.2 p.34）、晶振启动时间 tstartup 由晶体决定（**手册没给毫秒数**）。
+/// 100 µs 与 1 ms 是**驱动选择**（远大于 100 ns/37.74 µs），不是手册数字。
+fn hard_reset(rst: Gpio.Output) {
+  rst.low()
+  busy_wait_us(100u32)
+  rst.high()
+  busy_wait_us(1000u32)
+}
+
+/// 软复位：写 `CommandReg=PCD_SOFTRESET`，然后有界轮询到 PowerDown 位落回 0。
+///
+/// 依据：软复位把全部寄存器恢复复位值（§10.3.1.10 p.73）；PowerDown 在唤醒期间读 1、
+/// 就绪后读 0（§8.6.2 p.33 / p.38 Table 24）。用尽 `limit` ⇒ 具名 `ERR_TIMEOUT`。
+fn soft_reset(spi: Spi.Master, cs: Gpio.Output, inout st: St, limit: u32) -> u8 {
+  command(spi, cs, inout st, g.PCD_SOFTRESET)
+  let polls: u32 = 0u32
+  let ready: bool = false
+  let v: u8 = 0u8
+  while polls < limit and not ready {
+    v = reg_read(spi, cs, g.REG_COMMAND)
+    if (v and g.COMMAND_POWER_DOWN) == 0u8 {
+      ready = true
+    } else {
+      polls = polls + 1u32
+    }
+  }
+  if ready {
+    OK
+  } else {
+    ERR_TIMEOUT
+  }
+}
+
+// ── 初始化 ──────────────────────────────────────────────────────────────────
+
+/// 初始化 MFRC522（逐字节序列见 README 与 test；每一步都标了手册页）。
+///
+/// 顺序：
+///   1. 硬复位（NRSTPD 低 100 µs → 高 → 1 ms；两个数字都是**驱动选择**，见 `hard_reset`）；
+///   2. 软复位 `CommandReg=0x0F`，有界轮询到 PowerDown=0（p.33/p.38/p.73）；
+///   3. 读 `VersionReg=0x37`，必须是 0x91/0x92（p.66），否则 `ERR_BAD_VERSION`；
+///   4. 定时器：`TModeReg=0x80`（TAuto=1、TPrescaler_Hi=0）、`TPrescalerReg=0xA9`
+///      （TPrescaler=169 ⇒ 25 µs/格，p.32 的例子）、`TReloadReg=0x03E7`（1000 格 ⇒
+///      25 ms）—— **TAuto=1 是 MFAuthent 的硬要求**（p.73 说卡不答时它不会自己结束）；
+///   5. `TxASKReg=0x40`（Force100ASK）、`ModeReg=0x21`（TxWaitRF=1 + CRCPreset=01b
+///      ⇒ 6363h，p.48/p.51）、`TxModeReg=0x00`/`RxModeReg=0x00`（106 kBd、CRC 由软件算，
+///      见下）、`TxControlReg=0x03`（Tx1RFEn|Tx2RFEn 开天线，p.50）。
+///
+/// **CRC 为什么走软件**：协议库的 CRC-A（0x1021/0x6363）与芯片的 CRC 协处理器是同一套
+/// 参数（p.29 Table 17），但本驱动把 CRC 当**普通数据字节**写进 FIFO、把收到的 CRC 也
+/// 当数据读出来自己校验（TxCRCEn=0/RxCRCEn=0）。这样每一笔 SPI 事务都能逐字节断言，
+/// 也不依赖"硬件 CRC 在加密链路上怎么算"这条没有硅上数据的路径。代价是 **硬件 CRC
+/// 协处理器这条路没有被断言**（SOURCE §五 已写明）。
+///
+/// 任何一步之前参数非法 ⇒ 一个 SPI 事务都不发、一次等待都不做，直接返回具名码。
+pub fn init(spi: Spi.Master, cs: Gpio.Output, rst: Gpio.Output, inout st: St, limit: u32) -> u8 {
+  reset(inout st)
+  hard_reset(rst)
+  let rc: u8 = soft_reset(spi, cs, inout st, limit)
+  if rc == OK {
+    let v: u8 = reg_read(spi, cs, g.REG_VERSION)
+    set8(inout st, S_VERSION, v)
+    if not g.version_valid(v) {
+      rc = ERR_BAD_VERSION
+    } else {
+      // 定时器 25 ms（TPrescaler=169 ⇒ 25 µs/格、reload=999 ⇒ 1000 格）
+      reg_write(spi, cs, g.REG_T_MODE, g.t_mode_word(true, false, 0u8))
+      reg_write(spi, cs, g.REG_T_PRESCALER, 0xA9u8)
+      reg_write(spi, cs, g.REG_T_RELOAD_H, 0x03u8)
+      reg_write(spi, cs, g.REG_T_RELOAD_L, 0xE7u8)
+      // 调制与 CRC 预置
+      reg_write(spi, cs, g.REG_TX_ASK, g.TX_ASK_FORCE_100)
+      reg_write(spi, cs, g.REG_MODE, g.mode_word(true, g.crc_preset_code(g.CRC_A_INIT)))
+      // 106 kBd，CRC 由软件算（见上面的注释）
+      reg_write(spi, cs, g.REG_TX_MODE, 0x00u8)
+      reg_write(spi, cs, g.REG_RX_MODE, 0x00u8)
+      // 打开两路天线驱动
+      reg_write(spi, cs, g.REG_TX_CONTROL, g.TX_CONTROL_ANTENNA_ON)
+      flag_on(inout st, F_INIT)
+      rc = OK
+    }
+  } else {
+  }
+  finish(inout st, rc)
+}
+
+/// 打开天线驱动（`TxControlReg=0x03`，Tx1RFEn|Tx2RFEn；p.50 Table 62）。
+pub fn antenna_on(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> u8 {
+  reg_write(spi, cs, g.REG_TX_CONTROL, g.TX_CONTROL_ANTENNA_ON)
+  finish(inout st, OK)
+}
+
+/// 关掉天线驱动（`TxControlReg=0x00`）：进入 Transmitter power-down，**RF 场消失**
+/// （§8.6.3 p.33）⇒ 卡失去供电、回到 IDLE。状态仓里的 selected/认证标志一起清掉。
+///
+/// 这是"不实现 Crypto1 时怎么结束一次会话"的正规做法：认证后 HLTA 必须加密（p.6），
+/// 本驱动做不到，所以用**关场**让卡复位，而不是发明文 HALT 让卡静默忽略。
+pub fn antenna_off(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> u8 {
+  reg_write(spi, cs, g.REG_TX_CONTROL, 0x00u8)
+  flag_off(inout st, F_SELECTED)
+  flag_off(inout st, F_CRYPTO1)
+  finish(inout st, OK)
+}
+
+/// 读一次 VersionReg（0x37）。不需要 init（这是"芯片在不在"的原语）。
+pub fn version(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> u8 {
+  let v: u8 = reg_read(spi, cs, g.REG_VERSION)
+  set8(inout st, S_VERSION, v)
+  v
+}
+
+// ── 一次 Transceive ─────────────────────────────────────────────────────────
+
+/// 一次 Transceive：Idle → 清 IRQ → 冲 FIFO → 写 n 字节 → BitFraming（TxLastBits）
+/// → `CommandReg=PCD_TRANSCEIVE` → `BitFraming|StartSend` → 有界等 RxIRq/TimerIRq/ErrIRq
+/// → 读 ErrorReg、FIFOLevel、FIFO。
+///
+/// 结果（**错误优先级**：超时 → 冲突 → CRC → 奇偶 → 协议 → 长度 → 空场 → OK）：
+///   · 没等到任何完成位 ⇒ `ERR_TIMEOUT`；
+///   · CollErr ⇒ `ERR_COLLISION`；CRCErr ⇒ `ERR_CRC`；ParityErr ⇒ `ERR_PARITY`；
+///     ProtocolErr ⇒ `ERR_PROTOCOL`；
+///   · FIFOLevel > `BUF_BYTES` ⇒ `ERR_BAD_LEN`（**不截断**，一个字节都不读）；
+///   · 长度 0 且 TimerIRq ⇒ `ERR_NO_CARD`（卡没应答）；
+///   · 其余 ⇒ `OK`，`rx_len(st)` 是读到的字节数。
+fn transceive(
+  spi: Spi.Master,
+  cs: Gpio.Output,
+  in f: Frame,
+  n: u8,
+  tx_last_bits: u8,
+  inout out: Buf,
+  inout st: St,
+  limit: u32
+) -> u8 {
+  command(spi, cs, inout st, g.PCD_IDLE)
+  reg_write(spi, cs, g.REG_COM_IRQ, g.COM_IRQ_CLEAR)
+  reg_write(spi, cs, g.REG_FIFO_LEVEL, g.FIFO_FLUSH)
+  let i: u8 = 0u8
+  while i < n and i < g.FRAME_BYTES {
+    fifo_write(spi, cs, f[i])
+    i = i +% 1u8
+  }
+  reg_write(spi, cs, g.REG_BIT_FRAMING, g.bit_framing_word(tx_last_bits, false))
+  command(spi, cs, inout st, g.PCD_TRANSCEIVE)
+  reg_write(spi, cs, g.REG_BIT_FRAMING, g.bit_framing_word(tx_last_bits, true))
+  let irq: u8 = wait_irq(spi, cs, inout st, g.COM_IRQ_DONE, limit)
+  if (irq and g.COM_IRQ_DONE) == 0u8 {
+    ERR_TIMEOUT
+  } else {
+    let err: u8 = reg_read(spi, cs, g.REG_ERROR)
+    set8(inout st, S_ERR_REG, err)
+    let lvl: u8 = reg_read(spi, cs, g.REG_FIFO_LEVEL)
+    set8(inout st, S_FIFO_LEVEL, g.fifo_level(lvl))
+    let lv: u8 = g.fifo_level(lvl)
+    if (err and g.ERROR_COLL) != 0u8 {
+      ERR_COLLISION
+    } else if (err and g.ERROR_CRC) != 0u8 {
+      ERR_CRC
+    } else if (err and g.ERROR_PARITY) != 0u8 {
+      ERR_PARITY
+    } else if (err and g.ERROR_PROTOCOL) != 0u8 {
+      ERR_PROTOCOL
+    } else if lv > BUF_BYTES {
+      ERR_BAD_LEN
+    } else {
+      let j: u8 = 0u8
+      while j < lv {
+        out[j] = fifo_read(spi, cs)
+        j = j +% 1u8
+      }
+      set8(inout st, S_RX_LEN, lv)
+      if lv == 0u8 and (irq and g.COM_IRQ_TIMER) != 0u8 {
+        ERR_NO_CARD
+      } else {
+        OK
+      }
+    }
+  }
+}
+
+/// 读 5 字节 anticoll 响应里的 UID 与 BCC 到状态仓（BCC 错也照实存）。
+fn keep_uid(inout st: St, inout out: Buf) {
+  let i: u8 = 0u8
+  while i < g.UID_BYTES {
+    set8(inout st, S_UID + i, out[i])
+    i = i +% 1u8
+  }
+  set8(inout st, S_BCC, out[4])
+}
+
+// ── REQA / ANTICOLL / SELECT / HALT ─────────────────────────────────────────
+
+/// 发 REQA（`0x26`，**7 位短帧**，MF1S50 Table 9 p.15），把 2 字节 ATQA 写进 `out`。
+///
+/// 判据：`ErrorReg.CollErr` ⇒ `ERR_COLLISION`；TimerIRq 且 0 字节 ⇒ `ERR_NO_CARD`；
+/// 长度不是 2 ⇒ `ERR_BAD_LEN`。ATQA 按小端合成到 `atqa(st)`（MF1S50 Table 11 p.17
+/// 的 0004h 在线路上是 `04 00`）。
+pub fn request_a(spi: Spi.Master, cs: Gpio.Output, inout out: Buf, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_reqa(f)
+    rc = transceive(spi, cs, f, n, 7u8, inout out, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) != 2u8 {
+        rc = ERR_BAD_LEN
+      } else {
+        set16(inout st, S_ATQA, (out[0] as u16) or ((out[1] as u16) << 8))
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+/// 发 ANTICOLLISION CL1（`93h 20h`，MF1S50 Table 9 p.15），读 5 字节响应：
+/// 4 字节 UID + **BCC = UID0⊕UID1⊕UID2⊕UID3**。
+///
+/// BCC 的 XOR 定义见 MF0ICU1 §7.5.1 p.10（同厂、同 ISO/IEC 14443-3 帧）。
+/// BCC 不匹配 ⇒ 具名 `ERR_BAD_BCC`，**UID 与收到的 BCC 都照实留在状态仓**（不静默丢）。
+pub fn anticoll(spi: Spi.Master, cs: Gpio.Output, inout uid: Uid, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_anticoll(f)
+    let out: Buf = 0
+    rc = transceive(spi, cs, f, n, 0u8, inout out, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) != 5u8 {
+        rc = ERR_BAD_LEN
+      } else {
+        keep_uid(inout st, inout out)
+        uid[0] = out[0]
+        uid[1] = out[1]
+        uid[2] = out[2]
+        uid[3] = out[3]
+        if not g.bcc_ok(uid, out[4]) {
+          rc = ERR_BAD_BCC
+        }
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+/// 发 SELECT CL1（`93h 70h` + UID + BCC + CRC-A），校验 3 字节响应（SAK + CRC-A）。
+///
+/// SAK 的 cascade 位（bit2）为 1 ⇒ 这是 7 字节 UID 的卡，本驱动只做 CL1 ⇒ 具名
+/// `ERR_CASCADE`（**不假装已选中**）。SAK=08h 是 MIFARE Classic 1K（MF1S50 p.17）。
+pub fn select(spi: Spi.Master, cs: Gpio.Output, in uid: Uid, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_select(uid, f)
+    let out: Buf = 0
+    rc = transceive(spi, cs, f, n, 0u8, inout out, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) != 3u8 {
+        rc = ERR_BAD_LEN
+      } else {
+        let chk: Frame = 0
+        chk[0] = out[0]
+        chk[1] = out[1]
+        chk[2] = out[2]
+        if not g.crc_ok(chk, 1u8) {
+          rc = ERR_CRC
+        } else {
+          set8(inout st, S_SAK, out[0])
+          if g.sak_cascade(out[0]) {
+            rc = ERR_CASCADE
+          } else {
+            let i: u8 = 0u8
+            while i < g.UID_BYTES {
+              set8(inout st, S_UID + i, uid[i])
+              i = i +% 1u8
+            }
+            flag_on(inout st, F_SELECTED)
+            rc = OK
+          }
+        }
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+/// 发 HALT（`50h 00h` + CRC-A，MF0ICU1 §7.6.6 p.16），期望 4 位 ACK（0x0A）。
+///
+/// **认证之后不能走这里**：MF1S50 §8.2.4 p.6 明确说认证成功后 HLTA 必须**加密**发送，
+/// 而本驱动不实现 Crypto1 ⇒ 返回具名 `ERR_CRYPTO1`，**不发明文帧**让卡静默忽略。
+pub fn halt(spi: Spi.Master, cs: Gpio.Output, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else if authenticated(inout st) {
+    rc = ERR_CRYPTO1
+  } else if not selected(inout st) {
+    rc = ERR_NOT_SELECTED
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_halt(f)
+    let out: Buf = 0
+    rc = transceive(spi, cs, f, n, 0u8, inout out, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) != 1u8 {
+        rc = ERR_BAD_LEN
+      } else if out[0] != g.PICC_ACK {
+        set8(inout st, S_NAK, out[0])
+        rc = ERR_NAK
+      } else {
+        flag_off(inout st, F_SELECTED)
+        flag_off(inout st, F_CRYPTO1)
+        rc = OK
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+// ── 认证（LoadKey → MFAuthent）──────────────────────────────────────────────
+
+/// MIFARE Classic 认证：12 字节 FIFO（`60h/61h` + 块号 + 6 字节密钥 + 4 字节 UID）
+/// → `CommandReg=PCD_MFAUTHENT`（0x0E）→ 有界等 IdleIRq/TimerIRq/ErrIRq →
+/// 读 `Status2Reg` 的 MFCrypto1On 与 `ErrorReg`。
+///
+/// 成功判据（p.73）：命令结束且 `MFCrypto1On=1` 且 `ProtocolErr=0`。
+/// 失败：ProtocolErr=1 或 MFCrypto1On=0 ⇒ 具名 `ERR_AUTH`；TimerIRq（卡不答）⇒
+/// `ERR_TIMEOUT` 并写 Idle 中止（p.70：任何命令可被新命令打断）。
+///
+/// **密钥不校验内容**（6 个字节都是合法密钥值）；块号必须是 0..63（1K 卡）。
+pub fn authenticate(
+  spi: Spi.Master,
+  cs: Gpio.Output,
+  block: u8,
+  key_b: bool,
+  in key: Key,
+  in uid: Uid,
+  inout st: St,
+  limit: u32
+) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else if not selected(inout st) {
+    rc = ERR_NOT_SELECTED
+  } else if not g.block_valid_1k(block) {
+    rc = ERR_BAD_CONFIG
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.auth_fifo(block, key_b, key, uid, f)
+    command(spi, cs, inout st, g.PCD_IDLE)
+    reg_write(spi, cs, g.REG_COM_IRQ, g.COM_IRQ_CLEAR)
+    reg_write(spi, cs, g.REG_FIFO_LEVEL, g.FIFO_FLUSH)
+    let i: u8 = 0u8
+    while i < n {
+      fifo_write(spi, cs, f[i])
+      i = i +% 1u8
+    }
+    command(spi, cs, inout st, g.PCD_MFAUTHENT)
+    let mask: u8 = g.COM_IRQ_IDLE or g.COM_IRQ_TIMER or g.COM_IRQ_ERR
+    let irq: u8 = wait_irq(spi, cs, inout st, mask, limit)
+    if (irq and mask) == 0u8 {
+      rc = ERR_TIMEOUT
+      command(spi, cs, inout st, g.PCD_IDLE)
+    } else if (irq and g.COM_IRQ_TIMER) != 0u8 and (irq and g.COM_IRQ_IDLE) == 0u8 {
+      rc = ERR_TIMEOUT
+      command(spi, cs, inout st, g.PCD_IDLE)
+    } else {
+      let s2: u8 = reg_read(spi, cs, g.REG_STATUS2)
+      let err: u8 = reg_read(spi, cs, g.REG_ERROR)
+      set8(inout st, S_ERR_REG, err)
+      set8(inout st, S_AUTH_BLOCK, block)
+      if key_b {
+        set8(inout st, S_AUTH_KEY, 0x01u8)
+      } else {
+        set8(inout st, S_AUTH_KEY, 0x00u8)
+      }
+      if (err and g.ERROR_PROTOCOL) != 0u8 {
+        rc = ERR_AUTH
+        command(spi, cs, inout st, g.PCD_IDLE)
+      } else if (s2 and g.STATUS2_CRYPTO1) == 0u8 {
+        rc = ERR_AUTH
+        command(spi, cs, inout st, g.PCD_IDLE)
+      } else {
+        flag_on(inout st, F_CRYPTO1)
+        if key_b {
+          flag_on(inout st, F_KEY_B)
+        } else {
+          flag_off(inout st, F_KEY_B)
+        }
+        rc = OK
+      }
+    }
+  }
+  finish(inout st, rc)
+}
+
+// ── 读 / 写块 ───────────────────────────────────────────────────────────────
+
+/// MIFARE Read：`30h` + 块号 + CRC-A，回 18 字节（16 数据 + CRC-A），校验后写进 `out`。
+///
+/// 前置：已 select、已认证（MFCrypto1On=1）。**认证后的加解密由 MFRC522 硬件完成**，
+/// 本驱动发的是明文命令字节；CRC 也是按明文算的（MIFARE 的 CRC 在加密之前算）。
+pub fn read_block(spi: Spi.Master, cs: Gpio.Output, block: u8, inout out: Block, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else if not selected(inout st) {
+    rc = ERR_NOT_SELECTED
+  } else if not authenticated(inout st) {
+    rc = ERR_NOT_AUTHENTICATED
+  } else if not g.block_valid_1k(block) {
+    rc = ERR_BAD_CONFIG
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_read(block, f)
+    let buf: Buf = 0
+    rc = transceive(spi, cs, f, n, 0u8, inout buf, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) == 1u8 {
+        set8(inout st, S_NAK, buf[0])
+        rc = ERR_NAK
+      } else if rx_len(inout st) != 18u8 {
+        rc = ERR_BAD_LEN
+      } else {
+        let chk: Frame = 0
+        let i: u8 = 0u8
+        while i < 18u8 {
+          chk[i] = buf[i]
+          i = i +% 1u8
+        }
+        if not g.crc_ok(chk, 16u8) {
+          rc = ERR_CRC
+        } else {
+          let j: u8 = 0u8
+          while j < g.BLOCK_BYTES {
+            out[j] = buf[j]
+            j = j +% 1u8
+          }
+          set8(inout st, S_BLOCK, block)
+          rc = OK
+        }
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+/// MIFARE Write：**两段**（MF1S50 §12.3 p.24）——
+///   第一段 `A0h` + 块号 + CRC-A，期望 4 位 ACK（0x0A）；
+///   第二段 16 字节数据 + CRC-A，再期望 ACK。
+/// 两段各自有 ACK/NAK；任一段不是 ACK ⇒ 具名 `ERR_NAK`（值留在 `last_nak`）。
+pub fn write_block(spi: Spi.Master, cs: Gpio.Output, block: u8, in data: Block, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else if not selected(inout st) {
+    rc = ERR_NOT_SELECTED
+  } else if not authenticated(inout st) {
+    rc = ERR_NOT_AUTHENTICATED
+  } else if not g.block_valid_1k(block) {
+    rc = ERR_BAD_CONFIG
+  } else {
+    let f: Frame = 0
+    let n: u8 = g.frame_write_part1(block, f)
+    let buf: Buf = 0
+    rc = transceive(spi, cs, f, n, 0u8, inout buf, inout st, limit)
+    if rc == OK {
+      if rx_len(inout st) != 1u8 {
+        rc = ERR_BAD_LEN
+      } else if buf[0] != g.PICC_ACK {
+        set8(inout st, S_NAK, buf[0])
+        rc = ERR_NAK
+      } else {
+        let f2: Frame = 0
+        let n2: u8 = g.frame_write_part2(data, f2)
+        let buf2: Buf = 0
+        rc = transceive(spi, cs, f2, n2, 0u8, inout buf2, inout st, limit)
+        if rc == OK {
+          if rx_len(inout st) != 1u8 {
+            rc = ERR_BAD_LEN
+          } else if buf2[0] != g.PICC_ACK {
+            set8(inout st, S_NAK, buf2[0])
+            rc = ERR_NAK
+          } else {
+            set8(inout st, S_BLOCK, block)
+            rc = OK
+          }
+        } else {
+        }
+      }
+    } else {
+    }
+  }
+  finish(inout st, rc)
+}
+
+// ── 数字自检 ────────────────────────────────────────────────────────────────
+
+/// 数字自检（§16.1.1 p.82）：软复位 → 25 字节 00h + `PCD_MEM` → `AutoTestReg=09h` →
+/// FIFO 写 00h → `PCD_CALCCRC` → 有界等 `DivIrqReg.CRCIRq` → 读 64 字节与手册表逐字节比。
+///
+/// 与手册的一处**解释**：手册第 2 步写的是"write 25 bytes of 00h and implement the
+/// Config command"，而 Table 149（p.70）里**没有 Config 命令**，只有 `Mem`（0001b）
+/// 是"把 25 字节存进内部缓冲"的命令 ⇒ 本驱动用 `PCD_MEM`。这一点在 SOURCE §二 里
+/// 标成"驱动对一处手册措辞的解释"，不是手册逐字写出的命令码。
+///
+/// 自检会改寄存器（软复位后是复位值、AutoTest 打开过），**结束后 `initialized()` 为 false**，
+/// 要正常工作必须再调 `init()`。
+pub fn self_test(spi: Spi.Master, cs: Gpio.Output, rst: Gpio.Output, inout st: St, limit: u32) -> u8 {
+  reset(inout st)
+  hard_reset(rst)
+  let rc: u8 = soft_reset(spi, cs, inout st, limit)
+  if rc == OK {
+    let v: u8 = reg_read(spi, cs, g.REG_VERSION)
+    set8(inout st, S_VERSION, v)
+    if not g.version_valid(v) {
+      rc = ERR_BAD_VERSION
+    } else {
+      // 1. 清内部缓冲：25 字节 00h + Mem
+      reg_write(spi, cs, g.REG_FIFO_LEVEL, g.FIFO_FLUSH)
+      let i: u8 = 0u8
+      while i < 25u8 {
+        fifo_write(spi, cs, 0x00u8)
+        i = i +% 1u8
+      }
+      command(spi, cs, inout st, g.PCD_MEM)
+      let mi: u8 = g.COM_IRQ_IDLE or g.COM_IRQ_TIMER or g.COM_IRQ_ERR
+      let irq: u8 = wait_irq(spi, cs, inout st, mi, limit)
+      if (irq and g.COM_IRQ_IDLE) == 0u8 {
+        rc = ERR_TIMEOUT
+      } else {
+        // 2. 打开自检 + FIFO 写 00h + CalcCRC
+        reg_write(spi, cs, g.REG_AUTO_TEST, g.AUTO_TEST_SELFTEST)
+        fifo_write(spi, cs, 0x00u8)
+        command(spi, cs, inout st, g.PCD_CALCCRC)
+        let div: u8 = wait_div(spi, cs, inout st, g.DIV_IRQ_CRC, limit)
+        if (div and g.DIV_IRQ_CRC) == 0u8 {
+          rc = ERR_TIMEOUT
+        } else {
+          // 3. 关自检，读 64 字节
+          reg_write(spi, cs, g.REG_AUTO_TEST, 0x00u8)
+          let lvl: u8 = reg_read(spi, cs, g.REG_FIFO_LEVEL)
+          set8(inout st, S_FIFO_LEVEL, g.fifo_level(lvl))
+          if g.fifo_level(lvl) != g.SELFTEST_BYTES {
+            rc = ERR_BAD_LEN
+          } else {
+            let bad: u8 = 0u8
+            let j: u8 = 0u8
+            while j < g.SELFTEST_BYTES {
+              let b: u8 = fifo_read(spi, cs)
+              if b != g.selftest_byte(v, j) {
+                bad = bad +% 1u8
+              } else {
+              }
+              j = j +% 1u8
+            }
+            if bad != 0u8 {
+              rc = ERR_SELF_TEST
+            } else {
+              flag_on(inout st, F_SELFTEST)
+              rc = OK
+            }
+          }
+        }
+      }
+      // 4. 清 IRQ；自检后寄存器是复位值（要工作请再 init）
+      reg_write(spi, cs, g.REG_COM_IRQ, g.COM_IRQ_CLEAR)
+      reg_write(spi, cs, g.REG_DIV_IRQ, g.DIV_IRQ_CLEAR)
+    }
+  } else {
+  }
+  finish(inout st, rc)
+}
+
+// ── 语言级单元测试（`zl test`；FakeSpi 逐字节 + FakeGpio + 假微秒时钟）────────
+//
+// 包内测试只能看事务计数/返回值；**逐字节的 MOSI/MISO 迹**在
+// `crates/zl/tests/driver_nfc.rs` 里对 `zl: spi[...]` 的输出做顺序断言。
+
+test "init：硬复位 100µs+1ms、软复位 0x0F → 等 PowerDown 落 0 → 版本 0x92 → 定时器/调制/天线，12 个事务" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  assert fake_wait_us(0u32) == 100u32
+  assert fake_wait_us(1u32) == 1000u32
+  assert fake_waited_us() == 1100u32
+  assert rst.writes() == 2u32
+  assert rst.last() == true
+  assert bus.transactions() == 12u32
+  assert bus.mosi_bytes() == 24u32
+  assert bus.miso_bytes() == 4u32
+  assert bus.short() == 0u32
+  assert initialized(st) == true
+  assert version_code(st) == 0x92u8
+  assert last_error(st) == OK
+  // 状态仓里的"最近一次命令"是软复位写进去的 0x0F（之后只写寄存器，不再写命令）
+  assert last_command(st) == g.PCD_SOFTRESET
+  assert ok_count(st) == 1u16
+  assert error_count(st) == 0u16
+}
+
+test "init：0x91（1.0 版）也接受；版本 0x00 ⇒ 具名 ERR_BAD_VERSION，只发到读版本" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x91u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  assert version_code(st) == 0x91u8
+  assert initialized(st) == true
+  // 版本 0x00：软复位 1 + 轮询 1 + 版本 1 = 3 个事务
+  fake_clock_reset()
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x00u8])
+  let st2: St = 0
+  assert init(bus, cs, rst, st2, 8u32) == ERR_BAD_VERSION
+  assert initialized(st2) == false
+  assert class_of(last_error(st2)) == CLS_BAD_DEVICE
+  assert error_count(st2) == 1u16
+
+}
+
+test "init：PowerDown 一直不落 ⇒ 具名 ERR_TIMEOUT（limit=3，3 次读、不发版本读）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x10u8, 0x00u8, 0x10u8, 0x00u8, 0x10u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 3u32) == ERR_TIMEOUT
+  assert initialized(st) == false
+  assert class_of(last_error(st)) == CLS_BUSY_TIMEOUT
+  assert bus.transactions() == 4u32 // 1 次软复位写 + 3 次轮询
+  assert bus.miso_bytes() == 6u32
+  assert error_count(st) == 1u16
+}
+
+test "request_a：REQA 0x26 是 7 位短帧（BitFraming 07/87）、ATQA 04 00 ⇒ 0x0004" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let t0: u32 = bus.transactions()
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8])
+  let a: Buf = 0
+  assert request_a(bus, cs, a, st, 8u32) == OK
+  assert atqa(st) == 0x0004u16
+  assert a[0] == 0x04u8
+  assert a[1] == 0x00u8
+  assert rx_len(st) == 2u8
+  assert bus.transactions() - t0 == 12u32
+  assert bus.short() == 0u32
+}
+
+test "anticoll：0x93 0x20 收 5 字节，BCC = DE^AD^BE^EF = 0x22；UID 逐字节" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let t0: u32 = bus.transactions()
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x22u8])
+  let uid: Uid = 0
+  assert anticoll(bus, cs, uid, st, 8u32) == OK
+  assert uid[0] == 0xDEu8
+  assert uid[1] == 0xADu8
+  assert uid[2] == 0xBEu8
+  assert uid[3] == 0xEFu8
+  assert last_bcc(st) == 0x22u8
+  assert rx_len(st) == 5u8
+  assert bus.transactions() - t0 == 16u32
+  assert bus.short() == 0u32
+}
+
+test "anticoll：BCC 0x23 ⇒ 具名 ERR_BAD_BCC（UID 填、BCC 原样留），不是 CRC 错" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+    0x00u8, 0xDEu8, 0x00u8, 0xADu8, 0x00u8, 0xBEu8, 0x00u8, 0xEFu8, 0x00u8, 0x23u8])
+  let uid: Uid = 0
+  assert anticoll(bus, cs, uid, st, 8u32) == ERR_BAD_BCC
+  assert class_of(last_error(st)) == CLS_BAD_PACKET
+  assert uid[0] == 0xDEu8
+  assert last_bcc(st) == 0x23u8
+  assert error_count(st) == 1u16
+}
+
+test "anticoll：CollErr(0x08) ⇒ 具名 ERR_COLLISION（冲突优先于长度/CRC）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  let uid: Uid = 0
+  assert anticoll(bus, cs, uid, st, 8u32) == ERR_COLLISION
+  assert class_of(last_error(st)) == CLS_BAD_PACKET
+  assert last_error_reg(st) == 0x08u8
+}
+
+test "select：93 70 + UID + BCC + CRC、SAK 08 + CRC ⇒ OK；SAK 04 ⇒ 具名 ERR_CASCADE" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  let t0: u32 = bus.transactions()
+  // SAK=08h，CRC-A([08h]) = 0x7F41 ⇒ 41 7F
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  assert last_sak(st) == 0x08u8
+  assert selected(st) == true
+  assert bus.transactions() - t0 == 21u32
+  // cascade：SAK=04h ⇒ ERR_CASCADE（不假装已选中）
+  let st2: St = 0
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  assert init(bus, cs, rst, st2, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x04u8, 0x00u8, 0x41u8, 0x00u8, 0x7Fu8])
+  assert select(bus, cs, uid, st2, 8u32) == ERR_CASCADE
+  assert selected(st2) == false
+  assert class_of(last_error(st2)) == CLS_BAD_CONFIG
+}
+
+test "无卡 vs 超时：TimerIRq+0 字节 ⇒ ERR_NO_CARD；轮询用尽 ⇒ ERR_TIMEOUT（两者分开）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  // 硬件定时器到点（TimerIRq=0x01）、ErrorReg=0、FIFOLevel=0
+  bus.feed([0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  let a: Buf = 0
+  assert request_a(bus, cs, a, st, 8u32) == ERR_NO_CARD
+  assert class_of(last_error(st)) == CLS_NO_CARD
+  assert last_irq(st) == 0x01u8
+  // 轮询用尽：limit=2，两次都 0x00 ⇒ 只发 7 条命令 + 2 次读
+  let t0: u32 = bus.transactions()
+  bus.feed([0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  assert request_a(bus, cs, a, st, 2u32) == ERR_TIMEOUT
+  assert class_of(last_error(st)) == CLS_BUSY_TIMEOUT
+  assert bus.transactions() - t0 == 9u32
+}
+
+test "authenticate：12 字节 FIFO（60 04 + 6×FF + UID）、命令 0x0E、MFCrypto1On=1 ⇒ OK" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  // 先 select（SAK 08）
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  // 认证：IdleIRq、MFCrypto1On=1、ErrorReg=0
+  let t0: u32 = bus.transactions()
+  bus.feed([0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st, 8u32) == OK
+  assert authenticated(st) == true
+  assert crypto1_on(st) == true
+  assert auth_block(st) == 0x04u8
+  assert auth_key_b(st) == false
+  assert bus.transactions() - t0 == 19u32
+  assert bus.short() == 0u32
+}
+
+test "authenticate：ProtocolErr=1 / MFCrypto1On=0 ⇒ 具名 ERR_AUTH；TimerIRq ⇒ ERR_TIMEOUT + 中止" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  // 失败：IdleIRq、Status2=0、ErrorReg=ProtocolErr(0x01)
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  bus.feed([0x00u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8])
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st, 8u32) == ERR_AUTH
+  assert class_of(last_error(st)) == CLS_AUTH
+  assert authenticated(st) == false
+  // 卡不答：TimerIRq ⇒ ERR_TIMEOUT，并写 Idle 中止
+  let st2: St = 0
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  assert init(bus, cs, rst, st2, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st2, 8u32) == OK
+  let t0: u32 = bus.transactions()
+  bus.feed([0x00u8, 0x01u8])
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st2, 8u32) == ERR_TIMEOUT
+  assert class_of(last_error(st2)) == CLS_BUSY_TIMEOUT
+  assert bus.transactions() - t0 == 18u32 // 3 条前导 + 12 FIFO + 1 命令 + 1 轮询 + 1 中止
+}
+
+test "前置状态：未 init/未 select/未认证各自具名，且 0 个新事务（不猜默认状态）" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let a: Buf = 0
+  let uid: Uid = 0
+  let k: Key = 0
+  let blk: Block = 0
+  assert request_a(bus, cs, a, st, 8u32) == ERR_NOT_INIT
+  assert anticoll(bus, cs, uid, st, 8u32) == ERR_NOT_INIT
+  assert authenticate(bus, cs, 0u8, false, k, uid, st, 8u32) == ERR_NOT_INIT
+  assert read_block(bus, cs, 0u8, blk, st, 8u32) == ERR_NOT_INIT
+  assert write_block(bus, cs, 0u8, blk, st, 8u32) == ERR_NOT_INIT
+  assert halt(bus, cs, st, 8u32) == ERR_NOT_INIT
+  assert bus.transactions() == 0u32
+  assert bus.mosi_bytes() == 0u32
+  assert cs.writes() == 0u32
+  assert rst.writes() == 0u32
+  assert fake_waited_us() == 0u32
+  assert class_of(ERR_NOT_INIT) == CLS_BAD_CONFIG
+  // init 之后、未 select：认证/读/写/HALT 都是 ERR_NOT_SELECTED
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let t0: u32 = bus.transactions()
+  assert authenticate(bus, cs, 0u8, false, k, uid, st, 8u32) == ERR_NOT_SELECTED
+  assert read_block(bus, cs, 0u8, blk, st, 8u32) == ERR_NOT_SELECTED
+  assert write_block(bus, cs, 0u8, blk, st, 8u32) == ERR_NOT_SELECTED
+  assert halt(bus, cs, st, 8u32) == ERR_NOT_SELECTED
+  assert bus.transactions() == t0
+}
+
+test "read_block：30h + 块号 + CRC、18 字节响应、CRC 逐字节校验、16 字节块" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  bus.feed([0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st, 8u32) == OK
+  // 16 字节数据 00 11 .. FF + CRC-A = 0x6401 ⇒ 01 64
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x12u8,
+    0x00u8, 0x00u8, 0x00u8, 0x11u8, 0x00u8, 0x22u8, 0x00u8, 0x33u8,
+    0x00u8, 0x44u8, 0x00u8, 0x55u8, 0x00u8, 0x66u8, 0x00u8, 0x77u8,
+    0x00u8, 0x88u8, 0x00u8, 0x99u8, 0x00u8, 0xAAu8, 0x00u8, 0xBBu8,
+    0x00u8, 0xCCu8, 0x00u8, 0xDDu8, 0x00u8, 0xEEu8, 0x00u8, 0xFFu8,
+    0x00u8, 0x01u8, 0x00u8, 0x64u8])
+  let blk: Block = 0
+  assert read_block(bus, cs, 0x04u8, blk, st, 8u32) == OK
+  assert blk[0] == 0x00u8
+  assert blk[1] == 0x11u8
+  assert blk[15] == 0xFFu8
+  assert rx_len(st) == 18u8
+  assert bus.short() == 0u32
+}
+
+test "write_block：两段（A0+块号+CRC → ACK；16 字节+CRC → ACK）；NAK ⇒ 具名 ERR_NAK" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  bus.feed([0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st, 8u32) == OK
+  let d: Block = 0
+  d[0] = 0x00u8
+  d[1] = 0x11u8
+  d[15] = 0xFFu8
+  // 第一段 ACK、第二段 ACK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x0Au8,
+    0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x0Au8])
+  assert write_block(bus, cs, 0x04u8, d, st, 8u32) == OK
+  // NAK：第一段回 0x00（不是 0x0A）
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8])
+  assert write_block(bus, cs, 0x04u8, d, st, 8u32) == ERR_NAK
+  assert class_of(last_error(st)) == CLS_BAD_PACKET
+  assert last_nak(st) == 0x00u8
+}
+
+test "halt：50 00 + CRC、ACK ⇒ OK 并清 selected；认证之后 ⇒ 具名 ERR_CRYPTO1（p.6）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x0Au8])
+  assert halt(bus, cs, st, 8u32) == OK
+  assert selected(st) == false
+  // 认证后 HALT：必须先加密（Crypto1），本驱动不做 ⇒ 具名拒绝、0 事务
+  let st2: St = 0
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  assert init(bus, cs, rst, st2, 8u32) == OK
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st2, 8u32) == OK
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  bus.feed([0x00u8, 0x10u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8])
+  assert authenticate(bus, cs, 0x04u8, false, k, uid, st2, 8u32) == OK
+  let t0: u32 = bus.transactions()
+  assert halt(bus, cs, st2, 8u32) == ERR_CRYPTO1
+  assert bus.transactions() == t0
+  assert class_of(last_error(st2)) == CLS_BAD_CONFIG
+}
+
+test "越界块号 64 与 255 ⇒ 具名 ERR_BAD_CONFIG、0 事务；class_of 覆盖全部具名码；reset 清 32 字节" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  let k: Key = 0
+  let blk: Block = 0
+  let t0: u32 = bus.transactions()
+  assert authenticate(bus, cs, 64u8, false, k, uid, st, 8u32) == ERR_BAD_CONFIG
+  assert authenticate(bus, cs, 255u8, false, k, uid, st, 8u32) == ERR_BAD_CONFIG
+  assert bus.transactions() == t0
+  // 三态 + 补充态
+  assert class_of(OK) == CLS_OK
+  assert class_of(ERR_TIMEOUT) == CLS_BUSY_TIMEOUT
+  assert class_of(ERR_BAD_CONFIG) == CLS_BAD_CONFIG
+  assert class_of(ERR_NOT_INIT) == CLS_BAD_CONFIG
+  assert class_of(ERR_NOT_SELECTED) == CLS_BAD_CONFIG
+  assert class_of(ERR_NOT_AUTHENTICATED) == CLS_BAD_CONFIG
+  assert class_of(ERR_CASCADE) == CLS_BAD_CONFIG
+  assert class_of(ERR_CRYPTO1) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_LEN) == CLS_BAD_PACKET
+  assert class_of(ERR_BAD_BCC) == CLS_BAD_PACKET
+  assert class_of(ERR_CRC) == CLS_BAD_PACKET
+  assert class_of(ERR_COLLISION) == CLS_BAD_PACKET
+  assert class_of(ERR_NAK) == CLS_BAD_PACKET
+  assert class_of(ERR_PARITY) == CLS_BAD_PACKET
+  assert class_of(ERR_PROTOCOL) == CLS_BAD_PACKET
+  assert class_of(ERR_NO_CARD) == CLS_NO_CARD
+  assert class_of(ERR_AUTH) == CLS_AUTH
+  assert class_of(ERR_BAD_VERSION) == CLS_BAD_DEVICE
+  assert class_of(ERR_SELF_TEST) == CLS_BAD_DEVICE
+  assert class_of(0x7Fu8) == CLS_UNKNOWN
+  // reset
+  st[0] = 0xFFu8
+  st[31] = 0xFFu8
+  reset(st)
+  assert st[0] == 0u8
+  assert st[31] == 0u8
+  assert initialized(st) == false
+  assert selected(st) == false
+  assert authenticated(st) == false
+  assert last_error(st) == OK
+  assert version_code(st) == 0u8
+  assert atqa(st) == 0u16
+  assert ok_count(st) == 0u16
+  assert error_count(st) == 0u16
+}
+
+test "self_test：64 字节与 2.0 版表逐字节相同 ⇒ OK（103 个事务），自检后 initialized=false" {
+  fake_clock_reset()
+  // 软复位轮询、版本、Mem 的 IdleIRq、CRCIRq、FIFOLevel=64、64 字节自检结果
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8, 0x00u8, 0x10u8, 0x00u8, 0x04u8, 0x00u8, 0x40u8])
+  let i: u8 = 0u8
+  while i < 64u8 {
+    let b: u8 = g.selftest_byte(0x92u8, i)
+    bus.feed([0x00u8, b])
+    i = i +% 1u8
+  }
+  let st: St = 0
+  assert self_test(bus, cs, rst, st, 8u32) == OK
+  assert version_code(st) == 0x92u8
+  assert initialized(st) == false // 自检后寄存器是复位值
+  assert bus.short() == 0u32
+  assert bus.transactions() == 103u32
+}
+
+test "self_test：第 10 个字节不符 ⇒ 具名 ERR_SELF_TEST（CLS_BAD_DEVICE）" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  bus.feed([0x00u8, 0x20u8, 0x00u8, 0x92u8, 0x00u8, 0x10u8, 0x00u8, 0x04u8, 0x00u8, 0x40u8])
+  let j: u8 = 0u8
+  while j < 64u8 {
+    if j == 10u8 {
+      bus.feed([0x00u8, 0x00u8])
+    } else {
+      let b: u8 = g.selftest_byte(0x92u8, j)
+      bus.feed([0x00u8, b])
+    }
+    j = j +% 1u8
+  }
+  let st: St = 0
+  assert self_test(bus, cs, rst, st, 8u32) == ERR_SELF_TEST
+  assert class_of(last_error(st)) == CLS_BAD_DEVICE
+}
+
+test "antenna_on/off：0x28 写 0x03/0x00，关场清 selected 与认证标志（卡会复位）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x20u8, 0x00u8, 0x92u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  assert init(bus, cs, rst, st, 8u32) == OK
+  let uid: Uid = 0
+  uid[0] = 0xDEu8
+  uid[1] = 0xADu8
+  uid[2] = 0xBEu8
+  uid[3] = 0xEFu8
+  bus.feed([0x00u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x08u8, 0x00u8, 0xCDu8, 0x00u8, 0xBEu8])
+  assert select(bus, cs, uid, st, 8u32) == OK
+  assert selected(st) == true
+  let t0: u32 = bus.transactions()
+  assert antenna_off(bus, cs, st) == OK
+  assert bus.transactions() - t0 == 1u32
+  assert selected(st) == false
+  assert authenticated(st) == false
+  assert antenna_on(bus, cs, st) == OK
+  assert bus.transactions() - t0 == 2u32
+  assert bus.short() == 0u32
+}

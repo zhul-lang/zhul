@@ -1,0 +1,29 @@
+# 板级包：Espressif 官方 ESP32-C3-DevKitM-1 开发板（spec/packages.md §3、§4.4、§7.6）
+#
+# 本包只写**有来源的板级事实**（用户指南/模组规格，见 SOURCE）：
+#   引脚   GPIO8 = 板载 RGB LED（WS2812 单总线，地址可编程）的数据线
+#          GPIO9 = BOOT 按键（按下接低）
+# **故意不写 `[clock]`**：这颗芯片的 CPU 时钟树配置序列没有来源（要 TRM 的
+# SYSTEM/RTC_CNTL 章节），而声明 `[clock]` 会要求芯片包实现 `zl_chip_clock_init`。
+# 系统时基（SYSTIMER）用的是 XTAL 40MHz ÷ 固定 2.5 分频 = 16MHz，**与 CPU 主频无关**，
+# 所以节拍不需要 `[clock]`。真写了会得到"看起来配了时钟、其实没配"的假事实。
+[package]
+name        = "espressif/esp32c3_devkitm_1"
+version     = "0.1.0"
+kind        = "board"
+description = "Espressif ESP32-C3-DevKitM-1 开发板（ESP32-C3-MINI-1 模组，4MB Flash）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32c3", "riscv", "board"]
+target      = "zhul/rv32imc"
+
+[dependencies]
+"espressif/esp32c3" = { path = "../../../chip/espressif/esp32c3" }
+
+[flash]
+# 板载 SPI Flash 容量 4 MB。
+# 出处：Espressif ESP32-C3-DevKitM-1 产品规格（板载 4 MB SPI flash）；
+#      同族 air2m/core_esp32c3 与 espressif/esp32c3 的 `[flash]` 亦为 0x400000。
+len    = 0x400000
+source = "Espressif ESP32-C3-DevKitM-1 产品规格（板载 4 MB SPI Flash）"

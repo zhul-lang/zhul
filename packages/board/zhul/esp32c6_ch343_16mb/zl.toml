@@ -1,0 +1,39 @@
+# 板级包：**本机实验台上那块 ESP32-C6 + CH343 的板子**（板名/丝印未知）。
+#
+# ⚠ 这个包**不是**某块厂商开发板的定义：本机没有这块板的原理图、没有丝印照片、
+# 也没有厂商的板级定义文件（`/tmp/esp-idf` 的 sparse checkout 里没有 `boards/`），
+# 所以 `[package].name` 用的是"我们自己的描述名（vendor = `zhul`）+ 两个**实测**特征"，
+# **不冒充** `espressif/esp32c6_devkitc_1` 之类（那会是一条没有来源的板级断言）。
+#
+# 本包只写两条**在真板上量到/读到**的板级事实（见 SOURCE）：
+#   ① `[flash] len = 0x1000000`（16 MiB）：出厂 IDF v5.2 引导日志原文
+#      `W (249) spi_flash: Detected size(16384k) larger than the size in the binary image
+#      header(2048k). Using the size in the binary image header.`
+#      ⇒ SPI Flash 器件容量被 IDF 的 `spi_flash` 驱动读成 **16384 KiB**（2026-10-20 实测）。
+#   ② 控制台：板载 **CH343** USB-TTL 接在 UART0 上（macOS 设备 `/dev/cu.usbmodem5CCD0033801`，
+#      USB 设备名 `USB Single Serial`）；出厂引导日志与我们的应用输出都从这条线出来（实测）。
+#
+# **故意不写的东西**（没有来源，写了就是编）：
+#   · `[clock]`：C6 的 CPU/PLL 配置序列要 TRM 的 PCR/HP_SYS 章节，本机没有；
+#   · 板载 LED / 按键的引脚：出厂固件的日志只说 GPIO8 是"addressable LED"（WS2812），
+#     那是一颗**单总线**器件，不当作普通 LED 用；按键引脚没有任何来源；
+#   · `[pin.*]` 别名：没有丝印/原理图 ⇒ 不替用户猜"哪个排针是哪个 GPIO"。
+[package]
+name        = "zhul/esp32c6_ch343_16mb"
+version     = "0.1.0"
+kind        = "board"
+description = "本机实验板：ESP32-C6（rev v0.2）+ CH343 USB 串口 + 16 MiB SPI Flash（板名/丝印未知）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32c6", "ch343", "riscv", "board"]
+target      = "zhul/rv32imac"
+
+[dependencies]
+"espressif/esp32c6" = { path = "../../../chip/espressif/esp32c6" }
+
+[flash]
+# 16 MiB：**真板实测**（见本文件头部第 ①条与同目录 SOURCE）。
+# 注意它**不是**应用分区的容量：出厂分区表里 factory 只有 0x100000（1 MiB，偏移 0x10000）。
+len    = 0x1000000
+source = "真板实测：出厂 IDF v5.2 引导日志 `spi_flash: Detected size(16384k)`（2026-10-20，/dev/cu.usbmodem5CCD0033801 @115200）"

@@ -1,0 +1,1092 @@
+// zhul/sx1278 —— Semtech **SX1278**（安信可 Ra-01 / Ra-02 模块）的 LoRa 收发驱动。
+//
+// 分工（与 `spec/packages.md` §1 的 driver 定义一致）：
+//   · 协议事实全部在 `zhul/sx127x`：寄存器地址/复位值/位域、频率/带宽/扩频因子/
+//     编码率/功率/前导码的编码公式、模式与 IRQ 位、DIO0 映射、RSSI/SNR 换算。
+//     本包**不抄第二遍**，只做"模块语义"：初始化序列、FIFO 事务、TX/RX 状态迁移、
+//     有界等待、具名错误、语义结果。
+//   · **不认识任何芯片包/板级包**：每条函数收 `Spi.Master` 句柄 + 两个 `Gpio.Output`
+//     （片选 CS 与复位 NRESET）。DIO0 **不是必需**的：本包用 `RegIrqFlags` 轮询判
+//     TX/RX 完成（这样宿主档可以用 `FakeSpi` 逐字节断言，而真机上 DIO0 仍按 Table 18
+//     映射成 TxDone/RxDone，想用中断的调用方可以直接接）。
+//   · **包自身静态 RAM = 0**：没有任何 `state`、没有 static 表；状态由调用方用一个
+//     `St = u8[32]` 字节仓持有（语言现状：包内不能声明 `state`，见 `nmea` 文件头）。
+//     收发缓冲 `Payload = u8[255]` 同样由调用方给。
+//   · **无堆、无浮点**：所有时间都是 `busy_wait_us`（复位/模式切换）或**轮询次数**
+//     （TX/RX 完成等待）；RSSI 用 i16 dBm、SNR 用 i16 0.01 dB。
+//
+// ── 器件事实（出处见同目录 SOURCE；原件在 vendor/）────────────────────────────
+//   · 芯片：Semtech SX1278，137..525 MHz（数据手册 Rev.4 p.1 器件表）；
+//     `FXOSC=32 MHz`（p.116 Table 45）、SPI `FSCK ≤ 10 MHz`（p.22 Table 11）。
+//   · 模块：安信可 Ra-01/Ra-02（模块手册 p.2/p.3）：射频芯片 **SX1278**、频段
+//     **410~525 MHz**、SPI 接口、+20 dBm、最大 105 mA；p.4 引脚：RESET=4、DIO0=5、
+//     SCK=12、MISO=13、MOSI=14、NSS=15、3.3V=3、GND=2/9/16；p.7 说工作频率 433 MHz、
+//     供电电流要 >250 mA。**模块的 410..525 与芯片的 137..525 不合并**：
+//     本包按**芯片**判 `137..525`（`sx127x.sx1278_freq_valid`），
+//     `sx127x.ra01_band_ok` 是给 Ra-01 用户的**第二个**判据（README 写明）。
+//   · 复位：NRESET 拉低 **100 µs**、释放后等 **5 ms**（手册 §7.2.2 p.116）。
+//   · LoRa 模式只能在 **Sleep** 里切（p.108 "This bit can be modified only in Sleep
+//     mode"；p.36 "this is the only mode permissible to switch between FSK/OOK mode and
+//     LoRa mode"）⇒ 序列是 `0x00`（FSK Sleep）→ `0x80`（LoRa Sleep）。
+//   · FIFO：256 字节（p.34）；TX/RX 基址都设 `0x00`（p.35：这样整块 FIFO 在各自方向
+//     都能用）。**LoRa FIFO 只能在 Standby 里填**（p.38）。
+//   · TX：填 FIFO → 写 `RegPayloadLength` → `RegOpMode=0x83`；完成后 TxDone 置起、
+//     芯片自动回 Standby（p.38）。RXSINGLE：`RegOpMode=0x86`；收到包 RxDone 置起、
+//     自动回 Standby；硬件超时（`RegSymbTimeout`，4..1023 符号）置 RxTimeout（p.40）。
+//   · IRQ **写 1 清零**（p.35 / p.111）；CRC 错时数据**仍然写进 FIFO**
+//     （p.35："all the received data will be written ... even if the CRC is invalid"）
+//     ⇒ 本包在 CRC 错时**照样读出**并返回具名 `ERR_CRC`（调用方可做后处理）。
+//   · RSSI/SNR：SX1278 走 LF 端口 ⇒ `RSSI = -164 + Rssi`；`SNR = PacketSnr/4`
+//     （p.87 §5.5.5、p.111–112）。
+//
+// ── 具名错误与"三态"分类（**不静默、不夹取**）────────────────────────────────
+//   `OK = 0`；两个**等待类**（Busy-timeout）：`ERR_TX_TIMEOUT 0xEA` / `ERR_RX_TIMEOUT 0xEB`；
+//   **配置类**（Bad-config）：0xE1..0xE8 与 `ERR_NOT_INIT 0xEE`；
+//   此外还有 `ERR_BAD_VERSION 0xE9`（设备类）、`ERR_CRC 0xEC`（包类）、
+//   `ERR_PLL_TIMEOUT 0xED`（设备类）。`class_of()` 把码归到
+//   `CLS_OK / CLS_BUSY_TIMEOUT / CLS_BAD_CONFIG` 三态（+ `CLS_BAD_DEVICE` /
+//   `CLS_BAD_PACKET` 两个"不能撒谎"的补充态，以及未知码的 `CLS_UNKNOWN`）。
+//   越界的频率/SF/BW/CR/功率/前导码/超时/负载**一律返回对应的具名码**，
+//   **绝不像 C 里那样悄悄 `min(max(...))`**。
+//
+// ── 有界等待（为什么不写"等 100 ms"）────────────────────────────────────────
+//   TX 的空中时间由 SF/BW/CR/前导码/负载决定（手册 §4.1.1.7 p.31 的 `Tpacket` 公式），
+//   没有一个与配置无关的毫秒上界；RXSINGLE 的硬件超时是**符号数**。所以本包把
+//   `limit`（**最多查多少次 IRQ**）交给调用方，用尽就返回具名超时：
+//     · 每次查询 = 1 次 2 字节 SPI 读（9 MHz 下约 2 µs + 函数开销）；
+//     · `limit` 的取值是调用方按自己的节拍/空中时间算的**有界预算**，不是本包编的毫秒数。
+//   复位/模式切换的微秒等待是**手册数字**（100 µs / 5 ms），1 ms 的模式切换等待
+//   在注释里**明确标成驱动选择**（手册没有给这个数字）。
+//
+// ── 状态仓布局（`St = u8[32]`；布局是本包内部约定，应用只通过函数访问）────────
+//   +0  标志位（bit0 已 init、bit1 CRC 开）   +1  最近模式（`sx127x.MODE_*`）
+//   +2  最近错误码                            +3  最近 IRQ 字
+//   +4  最近一次收/发的负载长度               +5  最近一次收的字节数
+//   +6  发送成功计数（u16）                   +8  接收成功计数（u16）
+//   +10 具名错误计数（u16）                   +12 最近 RSSI 原始值
+//   +13 最近 SNR 原始值（i8 的位模式）         +14 最近 RegModemStat
+//   +15 最近 RegHopChannel                    +16 初始化时的 Frf 字（u32）
+//   +20 初始化时的频率 Hz（u32）              +24 SF
+//   +25 带宽 0.1kHz（u16）                    +27 编码率分母
+//   +28 功率 dBm                              +29 同步字
+//   +30..+31 保留（0）
+//
+// **未验证**：真芯片、真模块、真天线、空中收发 —— 本包的全部断言都在宿主档用
+// `FakeSpi` + `FakeGpio` 逐字节跑；能不能在空中通是另一回事（SOURCE §五）。
+
+import "zhul/sx127x" as x
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 winbond/w25q64 的同一段注释）──
+periph bus: Spi.Master(mode = 0, hz = 9_000_000)
+periph cs: Gpio.Output
+periph rst: Gpio.Output
+
+// ── 类型 ────────────────────────────────────────────────────────────────────
+
+/// 驱动状态仓（32 字节；布局见文件头）。应用声明它、传给每条函数。
+pub type St = u8[32]
+/// 状态仓的字节数。
+pub const ST_BYTES: u8 = 32
+/// 一块负载缓冲（= FIFO 的单包上限 255 字节）。**长度在类型里**：
+/// 语言层数组形参要求精确同长，所以收发都用这一个类型，`n` 表示其中有效的字节数。
+pub type Payload = u8[255]
+/// 一块负载缓冲的字节数（= `x.PAYLOAD_MAX`）。
+pub const PAYLOAD_BYTES: u16 = 255
+/// 寄存器事务的两字节缓冲（地址 + 数据）。
+type Two = u8[2]
+
+/// LoRa 配置（由 `config()` 构造；**跨包构造记录**在语言层不支持，所以构造器在本包里）。
+pub type Cfg = {
+  /// 载波频率（Hz），必须落在 SX1278 的 137..525 MHz 内。
+  freq_hz: u32 = 0u32
+  /// 扩频因子 7..12（SF6 不支持，见 `sx127x.sf_valid` 的注释）。
+  sf: u8 = 7u8
+  /// 带宽，单位 0.1 kHz（`x.BW_125K` = 1250）。
+  bw_x10: u16 = 1250u16
+  /// 编码率分母 5..8（4/5、4/6、4/7、4/8）。
+  cr: u8 = 5u8
+  /// 功率 dBm：2..17（PA_BOOST 常规）或 20（PaDac 高压档）。
+  power_dbm: u8 = 14u8
+  /// 前导码符号数 6..65535。
+  preamble: u16 = 8u16
+  /// RXSINGLE 的硬件超时（符号数）4..1023。
+  symb_timeout: u16 = 100u16
+  /// 负载 CRC 开/关（写 `RegModemConfig2[2]`，p.113）。
+  crc_on: bool = true
+  /// LoRa 同步字（`RegSyncWord`，复位 0x12；0x34 留给 LoRaWAN，p.114）。
+  sync_word: u8 = 0x12u8
+}
+
+/// 最近一个包的语义状态（`packet_status()` 的返回值；单位见每个字段）。
+pub type PktStatus = {
+  /// 包 RSSI（dBm，LF 端口：`-164 + Rssi`，p.87）。
+  rssi_dbm: i16 = 0i16
+  /// **当前** RSSI（dBm，`RegRssiValue`，p.87；与包 RSSI 不是同一个寄存器）。
+  current_rssi_dbm: i16 = 0i16
+  /// 包 SNR（**0.01 dB**，`PacketSnr × 25`）。
+  snr_cdb: i16 = 0i16
+  /// `RegPktRssiValue` 的原始值（0..255）。
+  pkt_rssi_raw: u8 = 0u8
+  /// `RegPktSnrValue` 的原始值（两补数 i8）。
+  pkt_snr_raw: i8 = 0i8
+  /// 包头是否声明了 CRC（`RegHopChannel[6]`）。
+  crc_on: bool = false
+  /// 本次 IRQ 里是否置了 PayloadCrcError。
+  crc_error: bool = false
+  /// `RegHopChannel[7]`：PLL 是否没锁上。
+  pll_timeout: bool = false
+  /// `RegRxNbBytes`：最近一个包的字节数。
+  rx_len: u8 = 0u8
+  /// `RegModemStat`（p.111；用 `x.modem_stats_*` 解读）。
+  modem_stat: u8 = 0u8
+  /// `RegIrqFlags`（**读不清**；要清用 `IRQ_CLEAR_ALL` 写 1）。
+  irq: u8 = 0u8
+  /// `RegHopChannel[5:0]` 的跳频频道。
+  channel: u8 = 0u8
+}
+
+// ── 具名返回码 ──────────────────────────────────────────────────────────────
+
+/// 成功。
+pub const OK: u8 = 0x00
+/// 频率不在 SX1278 的 137..525 MHz 内。
+pub const ERR_BAD_FREQ: u8 = 0xE1
+/// 扩频因子不在 7..12 内（SF6 也不支持，理由见 `sx127x`）。
+pub const ERR_BAD_SF: u8 = 0xE2
+/// 带宽不是手册 Table 15 的十个档位之一。
+pub const ERR_BAD_BW: u8 = 0xE3
+/// 编码率分母不在 5..8 内。
+pub const ERR_BAD_CR: u8 = 0xE4
+/// 功率不可表示（2..17 或 20 dBm；18/19 不夹取）。
+pub const ERR_BAD_POWER: u8 = 0xE5
+/// 前导码不在 6..65535 内。
+pub const ERR_BAD_PREAMBLE: u8 = 0xE6
+/// RX 单次超时不在 4..1023 符号内。
+pub const ERR_BAD_SYMB: u8 = 0xE7
+/// 负载长度不在 1..255 内（0 与超 FIFO 都是这个码）。
+pub const ERR_BAD_LEN: u8 = 0xE8
+/// `RegVersion` 不是 0x12（SPI 不通或不是 SX127x）。
+pub const ERR_BAD_VERSION: u8 = 0xE9
+/// TX 等待用尽：`limit` 次 IRQ 查询都没看到 TxDone。
+pub const ERR_TX_TIMEOUT: u8 = 0xEA
+/// RX 等待用尽或硬件 RxTimeout（用 `last_irq()` 区分：0x80 = 硬件超时）。
+pub const ERR_RX_TIMEOUT: u8 = 0xEB
+/// 负载 CRC 错（数据已读出，见文件头）。
+pub const ERR_CRC: u8 = 0xEC
+/// `RegHopChannel[7]` 说 PLL 没锁上。
+pub const ERR_PLL_TIMEOUT: u8 = 0xED
+/// 还没 `init()` 就调了 `send()`/`recv()`。
+pub const ERR_NOT_INIT: u8 = 0xEE
+
+/// **三态分类**：成功。
+pub const CLS_OK: u8 = 0u8
+/// **三态分类**：等待类（TX/RX 超时；硬件 RxTimeout 也在内）。
+pub const CLS_BUSY_TIMEOUT: u8 = 1u8
+/// **三态分类**：配置类（所有越界/非法参数 + 未初始化）。
+pub const CLS_BAD_CONFIG: u8 = 2u8
+/// 设备类（版本不对 / PLL 没锁）—— 三态之外**必须**有的一档，否则只能撒谎。
+pub const CLS_BAD_DEVICE: u8 = 3u8
+/// 包类（CRC 错）—— 同上。
+pub const CLS_BAD_PACKET: u8 = 4u8
+/// 未知码（防御；本包不会返回它）。
+pub const CLS_UNKNOWN: u8 = 0xFF
+
+// ── 状态仓偏移（**内部约定**）──────────────────────────────────────────────
+
+const S_FLAGS: u8 = 0u8
+const S_MODE: u8 = 1u8
+const S_ERR: u8 = 2u8
+const S_IRQ: u8 = 3u8
+const S_LEN: u8 = 4u8
+const S_RX_LEN: u8 = 5u8
+const S_TX_N: u8 = 6u8
+const S_RX_N: u8 = 8u8
+const S_ERR_N: u8 = 10u8
+const S_RSSI: u8 = 12u8
+const S_SNR: u8 = 13u8
+const S_MODEM: u8 = 14u8
+const S_HOP: u8 = 15u8
+const S_FRF: u8 = 16u8
+const S_FREQ: u8 = 20u8
+const S_SF: u8 = 24u8
+const S_BW: u8 = 25u8
+const S_CR: u8 = 27u8
+const S_POWER: u8 = 28u8
+const S_SYNC: u8 = 29u8
+
+const F_INIT: u8 = 0x01u8
+const F_CRC: u8 = 0x02u8
+
+// ── 状态仓读写（字节 ↔ 整数只在这里）────────────────────────────────────────
+
+fn get8(inout st: St, at: u8) -> u8 {
+  st[at]
+}
+
+fn set8(inout st: St, at: u8, v: u8) {
+  st[at] = v
+}
+
+fn get16(inout st: St, at: u8) -> u16 {
+  (st[at] as u16) or ((st[at + 1u8] as u16) << 8)
+}
+
+fn set16(inout st: St, at: u8, v: u16) {
+  st[at] = v as u8
+  st[at + 1u8] = (v >> 8) as u8
+}
+
+fn get32(inout st: St, at: u8) -> u32 {
+  (st[at] as u32) or ((st[at + 1u8] as u32) << 8) or ((st[at + 2u8] as u32) << 16) or ((st[at + 3u8] as u32) << 24)
+}
+
+fn set32(inout st: St, at: u8, v: u32) {
+  st[at] = v as u8
+  st[at + 1u8] = (v >> 8) as u8
+  st[at + 2u8] = (v >> 16) as u8
+  st[at + 3u8] = (v >> 24) as u8
+}
+
+fn bump16(inout st: St, at: u8) {
+  let v: u16 = get16(inout st, at)
+  set16(inout st, at, v +% 1u16)
+}
+
+// ── 状态查询（应用只走这些函数，不直接碰字节偏移）──────────────────────────
+
+/// 清零整个状态仓（不动硬件）。
+pub fn reset(inout st: St) {
+  let i: u8 = 0u8
+  while i < ST_BYTES {
+    st[i] = 0u8
+    i = i +% 1u8
+  }
+}
+
+/// 是否已经成功 `init()` 过。
+pub fn initialized(inout st: St) -> bool {
+  (get8(inout st, S_FLAGS) and F_INIT) != 0u8
+}
+
+/// 最近一次操作的具名错误码（成功 ⇒ `OK`）。
+pub fn last_error(inout st: St) -> u8 {
+  get8(inout st, S_ERR)
+}
+
+/// 最近一次读到的 `RegIrqFlags`（**读不清**）。
+pub fn last_irq(inout st: St) -> u8 {
+  get8(inout st, S_IRQ)
+}
+
+/// 最近一次收/发的负载长度；从没成功过 ⇒ 0。
+pub fn last_len(inout st: St) -> u8 {
+  get8(inout st, S_LEN)
+}
+
+/// 最近一次**收到**的字节数（CRC 错也照实记，因为数据已写进 FIFO）。
+pub fn rx_len(inout st: St) -> u8 {
+  get8(inout st, S_RX_LEN)
+}
+
+/// 发送成功计数（u16，回绕用 `+%`）。
+pub fn tx_count(inout st: St) -> u16 {
+  get16(inout st, S_TX_N)
+}
+
+/// 接收成功（CRC 通过）计数。
+pub fn rx_count(inout st: St) -> u16 {
+  get16(inout st, S_RX_N)
+}
+
+/// 具名错误计数（每次失败加 1）。
+pub fn error_count(inout st: St) -> u16 {
+  get16(inout st, S_ERR_N)
+}
+
+/// 最近一次写进 `RegOpMode` 的模式号（0..7）。
+pub fn mode(inout st: St) -> u8 {
+  get8(inout st, S_MODE)
+}
+
+/// 初始化时算出的 24 位 `Frf` 字（可回读核对；未 init ⇒ 0）。
+pub fn freq_word(inout st: St) -> u32 {
+  get32(inout st, S_FRF)
+}
+
+/// 初始化时的频率（Hz；未 init ⇒ 0）。
+pub fn frequency_hz(inout st: St) -> u32 {
+  get32(inout st, S_FREQ)
+}
+
+/// 最近一次 `rssi()`/`packet_status()` 读到的原始 RSSI 字节。
+pub fn rssi_raw(inout st: St) -> u8 {
+  get8(inout st, S_RSSI)
+}
+
+/// 最近一次 `snr()`/`packet_status()` 读到的原始 SNR 字节（两补数 i8）。
+pub fn snr_raw(inout st: St) -> i8 {
+  get8(inout st, S_SNR) as i8
+}
+
+/// 最近一次 `packet_status()` 读到的 `RegModemStat`。
+pub fn modem_stat(inout st: St) -> u8 {
+  get8(inout st, S_MODEM)
+}
+
+/// 最近一次 `packet_status()` 读到的 `RegHopChannel`。
+pub fn hop_channel_byte(inout st: St) -> u8 {
+  get8(inout st, S_HOP)
+}
+
+// ── 错误分类 ────────────────────────────────────────────────────────────────
+
+/// 把具名码归到三态（+ 两个补充态）。
+pub fn class_of(code: u8) -> u8 {
+  if code == OK {
+    CLS_OK
+  } else if code == ERR_TX_TIMEOUT or code == ERR_RX_TIMEOUT {
+    CLS_BUSY_TIMEOUT
+  } else if code == ERR_BAD_VERSION or code == ERR_PLL_TIMEOUT {
+    CLS_BAD_DEVICE
+  } else if code == ERR_CRC {
+    CLS_BAD_PACKET
+  } else if (code >= ERR_BAD_FREQ and code <= ERR_BAD_LEN) or code == ERR_NOT_INIT {
+    CLS_BAD_CONFIG
+  } else {
+    CLS_UNKNOWN
+  }
+}
+
+// ── 配置 ────────────────────────────────────────────────────────────────────
+
+/// 构造一份配置（CRC 默认开、同步字 0x12）。
+///
+/// **不在构造时夹取/纠正任何值**：非法值原样留在记录里，`validate()` / `init()`
+/// 会给出具名错误。要改 CRC/同步字用 `with_crc()` / `with_sync()`（记录不能作
+/// `inout`，所以它们是"返回修改后的副本"）。
+pub fn config(freq_hz: u32, sf: u8, bw_x10: u16, cr: u8, power_dbm: u8, preamble: u16, symb_timeout: u16) -> Cfg {
+  Cfg(
+    freq_hz = freq_hz,
+    sf = sf,
+    bw_x10 = bw_x10,
+    cr = cr,
+    power_dbm = power_dbm,
+    preamble = preamble,
+    symb_timeout = symb_timeout,
+    crc_on = true,
+    sync_word = x.SYNC_WORD_RESET
+  )
+}
+
+/// 返回"改了 CRC 开关"的副本。
+pub fn with_crc(c: Cfg, enable: bool) -> Cfg {
+  Cfg(
+    freq_hz = c.freq_hz,
+    sf = c.sf,
+    bw_x10 = c.bw_x10,
+    cr = c.cr,
+    power_dbm = c.power_dbm,
+    preamble = c.preamble,
+    symb_timeout = c.symb_timeout,
+    crc_on = enable,
+    sync_word = c.sync_word
+  )
+}
+
+/// 返回"改了同步字"的副本（任意 u8 都接受；0x34 是 LoRaWAN 保留值，本包不拦）。
+pub fn with_sync(c: Cfg, sync_word: u8) -> Cfg {
+  Cfg(
+    freq_hz = c.freq_hz,
+    sf = c.sf,
+    bw_x10 = c.bw_x10,
+    cr = c.cr,
+    power_dbm = c.power_dbm,
+    preamble = c.preamble,
+    symb_timeout = c.symb_timeout,
+    crc_on = c.crc_on,
+    sync_word = sync_word
+  )
+}
+
+/// 校验配置，返回**第一个**具名错误（顺序：频率 → SF → 带宽 → 编码率 → 功率 →
+/// 前导码 → RX 超时）。**不夹取、不四舍五入**。
+///
+/// 带宽的 250/500 kHz 在 **169 MHz Band 3（137..175 MHz）** 不支持（手册 p.28 Note；
+/// Band 3 的范围见 p.133 的 `Band 3 (LF) 137-175 MHz`）—— 这条由 `x.bw_ok_at`
+/// 一起判，返回具名 `ERR_BAD_BW`，**不静默放行**；本包也不替用户改配置。
+pub fn validate(c: Cfg) -> u8 {
+  if not x.sx1278_freq_valid(c.freq_hz) {
+    ERR_BAD_FREQ
+  } else if not x.sf_valid(c.sf) {
+    ERR_BAD_SF
+  } else if not x.bw_ok_at(c.freq_hz, c.bw_x10) {
+    ERR_BAD_BW
+  } else if not x.cr_valid(c.cr) {
+    ERR_BAD_CR
+  } else if not x.power_valid(c.power_dbm) {
+    ERR_BAD_POWER
+  } else if not x.preamble_valid(c.preamble as u32) {
+    ERR_BAD_PREAMBLE
+  } else if not x.symb_timeout_valid(c.symb_timeout) {
+    ERR_BAD_SYMB
+  } else {
+    OK
+  }
+}
+
+// ── SPI 原语（每条 = 一次 CS 低 → 事务 → CS 高）─────────────────────────────
+
+fn reg_write(spi: Spi.Master, cs: Gpio.Output, reg: u8, value: u8) {
+  let mosi: Two = [reg, value]
+  cs.low()
+  spi.write(mosi)
+  cs.high()
+}
+
+fn reg_read(spi: Spi.Master, cs: Gpio.Output, reg: u8) -> u8 {
+  let mosi: Two = [reg, 0x00u8]
+  let miso: Two = [0x00u8, 0x00u8]
+  cs.low()
+  spi.transfer(mosi, miso)
+  cs.high()
+  miso[1]
+}
+
+/// 往 FIFO 写一个字节（`RegFifo` 的地址指针在每次访问后自动 +1，p.35）。
+fn fifo_write(spi: Spi.Master, cs: Gpio.Output, b: u8) {
+  reg_write(spi, cs, x.REG_FIFO, b)
+}
+
+/// 从 FIFO 读一个字节（同上，指针自动 +1）。
+fn fifo_read(spi: Spi.Master, cs: Gpio.Output) -> u8 {
+  reg_read(spi, cs, x.REG_FIFO)
+}
+
+/// 有界等待 IRQ：最多查 `limit` 次 `RegIrqFlags`，返回**最后一次**读到的 IRQ 字。
+///
+/// 判据由调用方用 `x.irq_tx_done()` / `x.irq_rx_done()` / `x.irq_rx_timeout()` 做。
+/// `limit == 0` ⇒ 一次都不查、返回 0（调用方判超时）。
+fn wait_irq(spi: Spi.Master, cs: Gpio.Output, inout st: St, want: u8, limit: u32) -> u8 {
+  let polls: u32 = 0u32
+  let flags: u8 = 0u8
+  let hit: bool = false
+  while polls < limit and not hit {
+    flags = reg_read(spi, cs, x.REG_IRQ_FLAGS)
+    set8(inout st, S_IRQ, flags)
+    if (flags and want) != 0u8 {
+      hit = true
+    } else {
+      polls = polls + 1u32
+    }
+  }
+  flags
+}
+
+/// 唯一的失败出口：成功清错误码、失败记具名码并加一。
+fn finish(inout st: St, rc: u8) -> u8 {
+  set8(inout st, S_ERR, rc)
+  if rc != OK {
+    bump16(inout st, S_ERR_N)
+  }
+  rc
+}
+
+// ── 初始化 ──────────────────────────────────────────────────────────────────
+
+/// 初始化 SX1278（**逐字节序列见 README 与 test**；每一步都标了手册页）。
+///
+/// 顺序（`0x..` 是写 `RegOpMode` 的值）：
+///   1. 硬件复位：NRESET 低 100 µs → 高 → 等 5 ms（§7.2.2 p.116）；
+///   2. `RegOpMode=0x00`（FSK Sleep）→ `RegOpMode=0x80`（LoRa Sleep）→ 等 1 ms
+///      （LoRa 位只能在 Sleep 改，p.36/p.108；1 ms 是**驱动选择**，手册没给这个数）；
+///   3. 读 `RegVersion`，**必须 = 0x12**，否则 `ERR_BAD_VERSION`（p.105）；
+///   4. `RegOpMode=0x81`（Standby）；
+///   5. `RegFrfMsb/Mid/Lsb`（§4.1.4 p.37 的公式）；
+///   6. `RegPaConfig`（+20 dBm 时再写 `RegPaDac=0x87`）；
+///   7. `RegModemConfig1`（BW/CR/显式头）、`RegModemConfig2`（SF/CRC/超时高位）、
+///      `RegSymbTimeoutLsb`、`RegModemConfig3=0x04`（AGC 开，**驱动选择**）；
+///   8. `RegPreambleMsb/Lsb`、`RegSyncWord`；
+///   9. FIFO TX/RX 基址（都 0x00）、`RegIrqFlagsMask=0x00`、DIO0=RxDone、清全部 IRQ。
+///
+/// 任何一步之前配置非法 ⇒ **一个 SPI 事务都不发、一次等待都不做**，直接返回具名码。
+pub fn init(spi: Spi.Master, cs: Gpio.Output, rst: Gpio.Output, cfg: Cfg, inout st: St) -> u8 {
+  reset(inout st)
+  let rc: u8 = validate(cfg)
+  if rc == OK {
+    // 1. 硬件复位（手册 §7.2.2：低 100 µs、释放后等 5 ms）
+    rst.low()
+    busy_wait_us(100u32)
+    rst.high()
+    busy_wait_us(5000u32)
+    // 2. FSK Sleep → LoRa Sleep（LongRangeMode 只能在 Sleep 改）
+    reg_write(spi, cs, x.REG_OP_MODE, 0x00u8)
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_SLEEP_LORA)
+    busy_wait_us(1000u32)
+    // 3. 芯片在不在（RegVersion 复位值 0x12）
+    let ver: u8 = reg_read(spi, cs, x.REG_VERSION)
+    if ver != x.VERSION_RESET {
+      rc = ERR_BAD_VERSION
+    } else {
+      // 4. Standby
+      reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+      set8(inout st, S_MODE, x.MODE_STANDBY)
+      // 5. 频率字（24 位，MSB 先）
+      let fw: u32 = x.freq_word(cfg.freq_hz)
+      reg_write(spi, cs, x.REG_FRF_MSB, (fw >> 16) as u8)
+      reg_write(spi, cs, x.REG_FRF_MID, (fw >> 8) as u8)
+      reg_write(spi, cs, x.REG_FRF_LSB, fw as u8)
+      // 6. 功率
+      reg_write(spi, cs, x.REG_PA_CONFIG, x.pa_config(cfg.power_dbm))
+      if cfg.power_dbm == x.POWER_BOOST_DBM {
+        reg_write(spi, cs, x.REG_PA_DAC, x.pa_dac(cfg.power_dbm))
+      } else {
+      }
+      // 7. 调制参数
+      let bwc: u8 = x.bw_code(cfg.bw_x10)
+      let crc: u8 = x.cr_code(cfg.cr)
+      reg_write(spi, cs, x.REG_MODEM_CONFIG1, (bwc << 4) or (crc << 1))
+      let crc_bit: u8 = 0x00u8
+      if cfg.crc_on {
+        crc_bit = 0x04u8
+      } else {
+      }
+      reg_write(
+        spi,
+        cs,
+        x.REG_MODEM_CONFIG2,
+        (cfg.sf << 4) or crc_bit or x.symb_timeout_msb2(cfg.symb_timeout)
+      )
+      reg_write(spi, cs, x.REG_SYMB_TIMEOUT_LSB, x.symb_timeout_lsb(cfg.symb_timeout))
+      reg_write(spi, cs, x.REG_MODEM_CONFIG3, 0x04u8) // AgcAutoOn（p.114 bit2，驱动选择）
+      // 8. 前导码与同步字
+      reg_write(spi, cs, x.REG_PREAMBLE_MSB, x.preamble_msb(cfg.preamble))
+      reg_write(spi, cs, x.REG_PREAMBLE_LSB, x.preamble_lsb(cfg.preamble))
+      reg_write(spi, cs, x.REG_SYNC_WORD, cfg.sync_word)
+      // 9. FIFO 基址、IRQ 掩码、DIO0、清 IRQ
+      reg_write(spi, cs, x.REG_FIFO_TX_BASE, x.FIFO_BASE)
+      reg_write(spi, cs, x.REG_FIFO_RX_BASE, x.FIFO_BASE)
+      reg_write(spi, cs, x.REG_IRQ_FLAGS_MASK, 0x00u8)
+      reg_write(spi, cs, x.REG_DIO_MAPPING1, x.DIO0_RX_DONE)
+      reg_write(spi, cs, x.REG_IRQ_FLAGS, x.IRQ_CLEAR_ALL)
+      // 状态仓里的配置快照
+      let flags: u8 = F_INIT
+      if cfg.crc_on {
+        set8(inout st, S_FLAGS, flags or F_CRC)
+      } else {
+        set8(inout st, S_FLAGS, flags)
+      }
+      set32(inout st, S_FRF, fw)
+      set32(inout st, S_FREQ, cfg.freq_hz)
+      set8(inout st, S_SF, cfg.sf)
+      set16(inout st, S_BW, cfg.bw_x10)
+      set8(inout st, S_CR, cfg.cr)
+      set8(inout st, S_POWER, cfg.power_dbm)
+      set8(inout st, S_SYNC, cfg.sync_word)
+      set8(inout st, S_MODE, x.MODE_STANDBY)
+      rc = OK
+    }
+  } else {
+  }
+  finish(inout st, rc)
+}
+
+// ── 发送 ────────────────────────────────────────────────────────────────────
+
+/// 发送 `n` 字节（`n` 取 `data` 的前 `n` 个字节；`1..=255`）。
+///
+/// 事务（手册 §4.1.3 p.38–39）：
+///   `RegOpMode=0x81`（Standby，FIFO 只能在这里填）→ `RegDioMapping1=0x40`（DIO0=TxDone）
+///   → `RegFifoAddrPtr=0x00`（TX 基址）→ **逐字节**写 `RegFifo`（n 次）
+///   → `RegPayloadLength=n` → `RegOpMode=0x83`（TX）→ 有界轮询 `RegIrqFlags` 等 TxDone
+///   → 清全部 IRQ。成功加 `tx_count`；`limit` 次查完仍没有 TxDone ⇒ `ERR_TX_TIMEOUT`
+///   （回 Standby、清 IRQ，**不静默当成功**）。
+///
+/// 为什么 FIFO 是**逐字节**写而不是一次 burst：语言层的 `Spi.Master.write` 只收
+/// **定长数组**（`spec/stdlib.json`），而负载长度是运行期值；要 burst 就得按 1..255
+/// 分 255 个分支（ws2812 用 8 个分支处理 9 字节帧）。逐字节写每个事务 2 字节
+/// （地址 0x00 + 数据），`RegFifo` 的地址指针自动 +1，语义与 burst 相同。
+pub fn send(spi: Spi.Master, cs: Gpio.Output, in data: Payload, n: u16, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else if not x.payload_valid(n) {
+    rc = ERR_BAD_LEN
+  } else {
+    let nb: u8 = n as u8
+    // 1. 回 Standby（FIFO 只能在 Standby 填，p.38；上一次可能是 RX/TX/Sleep）
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+    set8(inout st, S_MODE, x.MODE_STANDBY)
+    // 2. DIO0 = TxDone（Table 18 p.46）
+    reg_write(spi, cs, x.REG_DIO_MAPPING1, x.DIO0_TX_DONE)
+    // 3. FIFO 指针回到 TX 基址
+    reg_write(spi, cs, x.REG_FIFO_ADDR_PTR, x.FIFO_BASE)
+    // 4. 逐字节填 FIFO
+    let i: u8 = 0u8
+    while i < nb {
+      fifo_write(spi, cs, data[i])
+      i = i +% 1u8
+    }
+    // 5. 负载长度 + 触发 TX
+    reg_write(spi, cs, x.REG_PAYLOAD_LENGTH, nb)
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_TX_LORA)
+    set8(inout st, S_MODE, x.MODE_TX)
+    // 6. 有界等待 TxDone
+    let flags: u8 = wait_irq(spi, cs, inout st, x.IRQ_TX_DONE, limit)
+    if x.irq_tx_done(flags) {
+      rc = OK
+      set8(inout st, S_LEN, nb)
+      bump16(inout st, S_TX_N)
+      set8(inout st, S_MODE, x.MODE_STANDBY) // TxDone 后芯片自动回 Standby（p.38）
+    } else {
+      rc = ERR_TX_TIMEOUT
+      // 不把"还在发"留在总线上：点名超时 + 强制回 Standby + 清 IRQ
+      reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+      set8(inout st, S_MODE, x.MODE_STANDBY)
+    }
+    // 7. 清全部 IRQ（写 1 清零，p.111）
+    reg_write(spi, cs, x.REG_IRQ_FLAGS, x.IRQ_CLEAR_ALL)
+  }
+  finish(inout st, rc)
+}
+
+// ── 接收 ────────────────────────────────────────────────────────────────────
+
+/// 收一个包到 `out`（最多 255 字节；收到几个用 `rx_len(st)` 查）。
+///
+/// 事务（手册 §4.1.3 p.39–41）：
+///   `RegOpMode=0x81` → `RegDioMapping1=0x00`（DIO0=RxDone）→ `RegFifoAddrPtr=0x00`
+///   → 清全部 IRQ → `RegOpMode=0x86`（RXSINGLE）→ 有界轮询 `RegIrqFlags`
+///   等 RxDone **或** RxTimeout → 读 `RegRxNbBytes` / `RegHopChannel`
+///   → 读 `RegFifoRxCurrentAddr` → `RegFifoAddrPtr=当前地址` → 逐字节读 `RegFifo`
+///   → 清 IRQ、回 Standby。
+///
+/// 结果：
+///   · RxDone + CRC 对 ⇒ `OK`，`rx_count` 加一；
+///   · RxDone + PayloadCrcError ⇒ **数据照样读出**（p.35），返回具名 `ERR_CRC`；
+///   · 硬件 RxTimeout（`RegIrqFlags[7]`）或 `limit` 次查完 ⇒ `ERR_RX_TIMEOUT`
+///     （用 `last_irq(st)` 区分：0x80 是硬件超时）；
+///   · `RegHopChannel[7]=1` ⇒ `ERR_PLL_TIMEOUT`（PLL 没锁）。
+pub fn recv(spi: Spi.Master, cs: Gpio.Output, inout out: Payload, inout st: St, limit: u32) -> u8 {
+  let rc: u8 = OK
+  if not initialized(inout st) {
+    rc = ERR_NOT_INIT
+  } else {
+    // 1. Standby（RXSINGLE 从 Standby 进）
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+    set8(inout st, S_MODE, x.MODE_STANDBY)
+    // 2. DIO0 = RxDone
+    reg_write(spi, cs, x.REG_DIO_MAPPING1, x.DIO0_RX_DONE)
+    // 3. FIFO 指针回到 RX 基址
+    reg_write(spi, cs, x.REG_FIFO_ADDR_PTR, x.FIFO_BASE)
+    // 4. 清旧 IRQ（否则上一次的 RxDone 会让这一次"秒完成"）
+    reg_write(spi, cs, x.REG_IRQ_FLAGS, x.IRQ_CLEAR_ALL)
+    // 5. RXSINGLE
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_RX_SINGLE_LORA)
+    set8(inout st, S_MODE, x.MODE_RX_SINGLE)
+    // 6. 有界等待 RxDone 或硬件 RxTimeout
+    let want: u8 = x.IRQ_RX_DONE or x.IRQ_RX_TIMEOUT
+    let flags: u8 = wait_irq(spi, cs, inout st, want, limit)
+    if x.irq_rx_done(flags) {
+      let nb: u8 = reg_read(spi, cs, x.REG_RX_NB_BYTES)
+      let hop: u8 = reg_read(spi, cs, x.REG_HOP_CHANNEL)
+      set8(inout st, S_HOP, hop)
+      if x.pll_timeout(hop) {
+        rc = ERR_PLL_TIMEOUT
+      } else if nb == 0u8 {
+        // RegPayloadLength=0 在手册里不允许（p.113）；收到 0 字节不猜成"空包成功"
+        rc = ERR_BAD_LEN
+      } else {
+        let cur: u8 = reg_read(spi, cs, x.REG_FIFO_RX_CURRENT)
+        reg_write(spi, cs, x.REG_FIFO_ADDR_PTR, cur)
+        let i: u8 = 0u8
+        while i < nb {
+          out[i] = fifo_read(spi, cs)
+          i = i +% 1u8
+        }
+        set8(inout st, S_LEN, nb)
+        set8(inout st, S_RX_LEN, nb)
+        if x.irq_crc_error(flags) {
+          rc = ERR_CRC  // 数据已读出（p.35），但包不合法
+        } else {
+          rc = OK
+          bump16(inout st, S_RX_N)
+        }
+      }
+    } else {
+      rc = ERR_RX_TIMEOUT
+    }
+    // 7. 清 IRQ + 回 Standby（RXSINGLE 收完/超时本来就会自动回，这里显式做）
+    reg_write(spi, cs, x.REG_IRQ_FLAGS, x.IRQ_CLEAR_ALL)
+    reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+    set8(inout st, S_MODE, x.MODE_STANDBY)
+  }
+  finish(inout st, rc)
+}
+
+// ── 信号质量 ────────────────────────────────────────────────────────────────
+
+/// 当前 RSSI（dBm，i16）。SX1278 走 LF 端口 ⇒ `-164 + RegRssiValue`（p.87）。
+/// 手册 p.87 Note 2：-164 这个常数会随前端（LnaBoost/外部 LNA/失配）变化，
+/// 精确值需要单点校准 —— 本包给的是**手册公式**，不是标定值。
+pub fn rssi(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> i16 {
+  let raw: u8 = reg_read(spi, cs, x.REG_RSSI)
+  set8(inout st, S_RSSI, raw)
+  x.rssi_lf_dbm(raw)
+}
+
+/// 最近一个包的 SNR（**0.01 dB**，i16；`PacketSnr/4`，p.111）。
+pub fn snr(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> i16 {
+  let raw: u8 = reg_read(spi, cs, x.REG_PKT_SNR)
+  set8(inout st, S_SNR, raw)
+  x.snr_cdb(raw as i8)
+}
+
+/// 最近一个包的语义状态（RSSI/SNR/CRC/长度/PLL/频道/ModemStat/IRQ 一次读齐）。
+///
+/// 读 7 个寄存器：`RegPktSnrValue`、`RegPktRssiValue`、`RegRssiValue`、
+/// `RegHopChannel`、`RegModemStat`、`RegRxNbBytes`、`RegIrqFlags`。
+/// **不清 IRQ**（读不算清；要清得写 1）。
+pub fn packet_status(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> PktStatus {
+  let snr_u: u8 = reg_read(spi, cs, x.REG_PKT_SNR)
+  let pkt_rssi: u8 = reg_read(spi, cs, x.REG_PKT_RSSI)
+  let cur_rssi: u8 = reg_read(spi, cs, x.REG_RSSI)
+  let hop: u8 = reg_read(spi, cs, x.REG_HOP_CHANNEL)
+  let stat: u8 = reg_read(spi, cs, x.REG_MODEM_STAT)
+  let nb: u8 = reg_read(spi, cs, x.REG_RX_NB_BYTES)
+  let irq: u8 = reg_read(spi, cs, x.REG_IRQ_FLAGS)
+  set8(inout st, S_SNR, snr_u)
+  set8(inout st, S_RSSI, pkt_rssi)
+  set8(inout st, S_MODEM, stat)
+  set8(inout st, S_HOP, hop)
+  PktStatus(
+    rssi_dbm = x.rssi_lf_dbm(pkt_rssi),
+    current_rssi_dbm = x.rssi_lf_dbm(cur_rssi),
+    snr_cdb = x.snr_cdb(snr_u as i8),
+    pkt_rssi_raw = pkt_rssi,
+    pkt_snr_raw = snr_u as i8,
+    crc_on = x.crc_on_payload(hop),
+    crc_error = x.irq_crc_error(irq),
+    pll_timeout = x.pll_timeout(hop),
+    rx_len = nb,
+    modem_stat = stat,
+    irq = irq,
+    channel = x.hop_channel(hop)
+  )
+}
+
+// ── 低功耗 ──────────────────────────────────────────────────────────────────
+
+/// 进入 Sleep（LoRa + Sleep = `0x80`；FIFO 在 Sleep 里不可访问，p.108）。
+pub fn sleep(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> u8 {
+  reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_SLEEP_LORA)
+  set8(inout st, S_MODE, x.MODE_SLEEP)
+  finish(inout st, OK)
+}
+
+/// 进入 Standby（LoRa + Standby = `0x81`；Rx/Tx 之后回这里）。
+pub fn standby(spi: Spi.Master, cs: Gpio.Output, inout st: St) -> u8 {
+  reg_write(spi, cs, x.REG_OP_MODE, x.OPMODE_STANDBY_LORA)
+  set8(inout st, S_MODE, x.MODE_STANDBY)
+  finish(inout st, OK)
+}
+
+// ── 语言级单元测试（`zl test`；FakeSpi 逐字节 + FakeGpio + 假微秒时钟）────────
+
+test "init：复位 100µs + 5ms、0x00→0x80 后等 1ms、读版本 0x12、20 个事务逐条对账" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  // 复位：低 100µs → 高 → 等 5ms；模式切换后再等 1ms（驱动选择）
+  assert fake_wait_us(0u32) == 100u32
+  assert fake_wait_us(1u32) == 5000u32
+  assert fake_wait_us(2u32) == 1000u32
+  assert fake_waited_us() == 6100u32
+  assert rst.writes() == 2u32
+  assert rst.last() == true
+  // 20 个事务：0x00、0x80、读版本、0x81、FRF×3、PA、MC1、MC2、Symb、MC3、
+  //              Preamble×2、Sync、TxBase、RxBase、IrqMask、Dio、IrqClear
+  assert bus.transactions() == 20u32
+  assert bus.mosi_bytes() == 40u32
+  assert bus.miso_bytes() == 2u32
+  assert bus.short() == 0u32
+  assert cs.writes() == 40u32
+  // 状态仓
+  assert initialized(st) == true
+  assert last_error(st) == OK
+  assert frequency_hz(st) == 433_920_000u32
+  assert freq_word(st) == 7_109_345u32
+  assert mode(st) == x.MODE_STANDBY
+  assert tx_count(st) == 0u16
+  assert rx_count(st) == 0u16
+  assert error_count(st) == 0u16
+}
+
+test "init：+20 dBm 多写一条 RegPaDac=0x87（21 个事务）；其它功率不写" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 20u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  assert bus.transactions() == 21u32
+  assert bus.mosi_bytes() == 42u32
+  assert initialized(st) == true
+}
+
+test "init：版本不是 0x12 ⇒ 具名 ERR_BAD_VERSION，只发了 0x00/0x80/读版本三条" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x00u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == ERR_BAD_VERSION
+  assert class_of(last_error(st)) == CLS_BAD_DEVICE
+  assert initialized(st) == false
+  assert error_count(st) == 1u16
+  assert bus.transactions() == 3u32
+  assert bus.mosi_bytes() == 6u32
+}
+
+test "非法配置：频率/SF/带宽/编码率/功率/前导码/超时各一个具名码；0 事务、0 等待" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  // 频率 600 MHz 是 SX1278（137..525）之外，虽然家族 SX1276 能到 1020
+  assert validate(config(600_000_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == ERR_BAD_FREQ
+  // SF 6 与 13 都不在 7..12（SF6 有独立的 implicit 路径，本包不做）
+  assert validate(config(433_920_000u32, 6u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == ERR_BAD_SF
+  assert validate(config(433_920_000u32, 13u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == ERR_BAD_SF
+  // 带宽 10（0.1kHz）= 1 kHz，不是 Table 15 的档位
+  assert validate(config(433_920_000u32, 12u8, 10u16, 5u8, 17u8, 8u16, 100u16)) == ERR_BAD_BW
+  // 169 MHz Band 3 不支持 250/500 kHz（手册 p.28 Note）——同样是具名 ERR_BAD_BW
+  assert validate(config(169_000_000u32, 12u8, x.BW_500K, 5u8, 17u8, 8u16, 100u16)) == ERR_BAD_BW
+  assert validate(config(169_000_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)) == OK
+  assert validate(config(433_920_000u32, 12u8, x.BW_500K, 5u8, 17u8, 8u16, 100u16)) == OK
+  assert validate(config(433_920_000u32, 12u8, x.BW_125K, 4u8, 17u8, 8u16, 100u16)) == ERR_BAD_CR
+  assert validate(config(433_920_000u32, 12u8, x.BW_125K, 5u8, 18u8, 8u16, 100u16)) == ERR_BAD_POWER
+  assert validate(config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 5u16, 100u16)) == ERR_BAD_PREAMBLE
+  assert validate(config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 3u16)) == ERR_BAD_SYMB
+  // init 见到非法配置：一个 SPI 事务都不发、一次等待都不做
+  let bad: Cfg = config(600_000_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, bad, st) == ERR_BAD_FREQ
+  assert bus.transactions() == 0u32
+  assert cs.writes() == 0u32
+  assert rst.writes() == 0u32
+  assert fake_waited_us() == 0u32
+  assert class_of(ERR_BAD_FREQ) == CLS_BAD_CONFIG
+}
+
+test "send：11 个事务（Standby/DIO0/指针/4 字节 FIFO/长度/TX/1 次轮询/清 IRQ）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  let t0: u32 = bus.transactions()
+  let m0: u32 = bus.mosi_bytes()
+  bus.feed([0x00u8, 0x08u8]) // 第一次查 IRQ 就 TxDone
+  let data: Payload = 0
+  data[0] = 0x11u8
+  data[1] = 0x22u8
+  data[2] = 0x33u8
+  data[3] = 0x44u8
+  assert send(bus, cs, data, 4u16, st, 8u32) == OK
+  assert bus.transactions() - t0 == 11u32
+  assert bus.mosi_bytes() - m0 == 22u32
+  assert bus.short() == 0u32
+  assert tx_count(st) == 1u16
+  assert last_len(st) == 4u8
+  assert last_error(st) == OK
+  assert mode(st) == x.MODE_STANDBY
+}
+
+test "send：一直不 TxDone ⇒ 具名 ERR_TX_TIMEOUT（limit=3，3 次轮询后放弃）" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  bus.feed([0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  let data: Payload = 0
+  data[0] = 0x55u8
+  assert send(bus, cs, data, 1u16, st, 3u32) == ERR_TX_TIMEOUT
+  assert class_of(last_error(st)) == CLS_BUSY_TIMEOUT
+  assert last_irq(st) == 0x00u8
+  assert tx_count(st) == 0u16
+  assert error_count(st) == 1u16
+  assert bus.short() == 0u32
+}
+
+test "send：负载 0 与 256 都具名 ERR_BAD_LEN（超 FIFO），一个 FIFO 字节都不写" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  let t0: u32 = bus.transactions()
+  let data: Payload = 0
+  assert send(bus, cs, data, 0u16, st, 8u32) == ERR_BAD_LEN
+  assert send(bus, cs, data, 256u16, st, 8u32) == ERR_BAD_LEN
+  assert bus.transactions() == t0
+  assert class_of(last_error(st)) == CLS_BAD_CONFIG
+  assert error_count(st) == 2u16
+}
+
+test "send/recv 未 init：具名 ERR_NOT_INIT，0 事务（不猜一个默认配置）" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  let st: St = 0
+  let data: Payload = 0
+  assert send(bus, cs, data, 1u16, st, 8u32) == ERR_NOT_INIT
+  assert recv(bus, cs, data, st, 8u32) == ERR_NOT_INIT
+  assert bus.transactions() == 0u32
+  assert class_of(ERR_NOT_INIT) == CLS_BAD_CONFIG
+}
+
+test "recv：RxDone + CRC 对 ⇒ 15 个事务、读出 3 字节 AA BB CC、rx_count 加一" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  let t0: u32 = bus.transactions()
+  // RxDone(0x40) / RxNbBytes=3 / HopChannel=0x40（CrcOnPayload） / CurrentAddr=0 / 3 字节
+  bus.feed([0x00u8, 0x40u8, 0x00u8, 0x03u8, 0x00u8, 0x40u8, 0x00u8, 0x00u8, 0x00u8, 0xAAu8, 0x00u8, 0xBBu8, 0x00u8, 0xCCu8])
+  let out: Payload = 0
+  assert recv(bus, cs, out, st, 8u32) == OK
+  assert out[0] == 0xAAu8
+  assert out[1] == 0xBBu8
+  assert out[2] == 0xCCu8
+  assert rx_len(st) == 3u8
+  assert last_len(st) == 3u8
+  assert rx_count(st) == 1u16
+  assert bus.transactions() - t0 == 15u32
+  assert bus.short() == 0u32
+  assert mode(st) == x.MODE_STANDBY
+}
+
+test "recv：PayloadCrcError ⇒ 具名 ERR_CRC（数据仍读出，p.35），rx_count 不加" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  // RxDone|PayloadCrcError(0x60) / 2 字节 / CRC on / 地址 0 / 数据 DE AD
+  bus.feed([0x00u8, 0x60u8, 0x00u8, 0x02u8, 0x00u8, 0x40u8, 0x00u8, 0x00u8, 0x00u8, 0xDEu8, 0x00u8, 0xADu8])
+  let out: Payload = 0
+  assert recv(bus, cs, out, st, 8u32) == ERR_CRC
+  assert class_of(last_error(st)) == CLS_BAD_PACKET
+  assert out[0] == 0xDEu8
+  assert out[1] == 0xADu8
+  assert rx_len(st) == 2u8
+  assert rx_count(st) == 0u16
+  assert error_count(st) == 1u16
+}
+
+test "recv：硬件 RxTimeout(0x80) 与轮询用尽都返回 ERR_RX_TIMEOUT，用 last_irq 区分" {
+  fake_clock_reset()
+  bind bus = FakeSpi(miso = [0x00u8, 0x12u8])
+  bind cs = FakeGpio()
+  bind rst = FakeGpio()
+  let st: St = 0
+  let c: Cfg = config(433_920_000u32, 12u8, x.BW_125K, 5u8, 17u8, 8u16, 100u16)
+  assert init(bus, cs, rst, c, st) == OK
+  // 硬件超时：第一次查就 0x80
+  bus.feed([0x00u8, 0x80u8])
+  let out: Payload = 0
+  assert recv(bus, cs, out, st, 8u32) == ERR_RX_TIMEOUT
+  assert last_irq(st) == 0x80u8
+  assert class_of(last_error(st)) == CLS_BUSY_TIMEOUT
+  // 轮询用尽：limit=2，两次都是 0x00
+  bus.feed([0x00u8, 0x00u8, 0x00u8, 0x00u8])
+  assert recv(bus, cs, out, st, 2u32) == ERR_RX_TIMEOUT
+  assert last_irq(st) == 0x00u8
+  assert error_count(st) == 2u16
+}
+
+test "rssi/snr/packet_status：-164+Rssi、PacketSnr×25、CRC/PLL/长度/频道逐字段" {
+  // 9 次读：rssi(0x64) / snr(0x07) / 包 snr(0x07) / 包 rssi(0x64) / 当前 rssi(0x64)
+  //          / hop(0xC5) / stat(0x03) / nb(0x03) / irq(0x20)
+  bind bus = FakeSpi(miso = [0x00u8, 0x64u8, 0x00u8, 0x07u8, 0x00u8, 0x07u8, 0x00u8, 0x64u8, 0x00u8, 0x64u8, 0x00u8, 0xC5u8, 0x00u8, 0x03u8, 0x00u8, 0x03u8, 0x00u8, 0x20u8])
+  let st: St = 0
+  assert rssi(bus, cs, st) == -64i16
+  assert snr(bus, cs, st) == 175i16
+  let p: PktStatus = packet_status(bus, cs, st)
+  assert p.rssi_dbm == -64i16
+  assert p.current_rssi_dbm == -64i16
+  assert p.snr_cdb == 175i16
+  assert p.pkt_rssi_raw == 0x64u8
+  assert p.pkt_snr_raw == 0x07i8
+  assert p.crc_on == true
+  assert p.crc_error == true
+  assert p.pll_timeout == true
+  assert p.rx_len == 3u8
+  assert p.modem_stat == 0x03u8
+  assert p.irq == 0x20u8
+  assert p.channel == 0x05u8
+  assert bus.short() == 0u32
+}
+
+test "sleep/standby：各一条 0x80/0x81 写，模式跟着变；class_of 覆盖全部具名码" {
+  bind bus = FakeSpi()
+  let st: St = 0
+  assert sleep(bus, cs, st) == OK
+  assert mode(st) == x.MODE_SLEEP
+  assert standby(bus, cs, st) == OK
+  assert mode(st) == x.MODE_STANDBY
+  assert bus.transactions() == 2u32
+  assert bus.mosi_bytes() == 4u32
+  // 三态分类：两个超时 → Busy；配置类 → Bad-config；设备/包类单独
+  assert class_of(OK) == CLS_OK
+  assert class_of(ERR_TX_TIMEOUT) == CLS_BUSY_TIMEOUT
+  assert class_of(ERR_RX_TIMEOUT) == CLS_BUSY_TIMEOUT
+  assert class_of(ERR_BAD_FREQ) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_SF) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_BW) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_CR) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_POWER) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_PREAMBLE) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_SYMB) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_LEN) == CLS_BAD_CONFIG
+  assert class_of(ERR_NOT_INIT) == CLS_BAD_CONFIG
+  assert class_of(ERR_BAD_VERSION) == CLS_BAD_DEVICE
+  assert class_of(ERR_PLL_TIMEOUT) == CLS_BAD_DEVICE
+  assert class_of(ERR_CRC) == CLS_BAD_PACKET
+  assert class_of(0x7Fu8) == CLS_UNKNOWN
+}
+
+test "reset：32 字节清零；getter 的默认值（未 init 时 freq/word/rx_len 都是 0）" {
+  let st: St = 0
+  st[0] = 0xFFu8
+  st[31] = 0xFFu8
+  reset(st)
+  assert st[0] == 0u8
+  assert st[31] == 0u8
+  assert initialized(st) == false
+  assert last_error(st) == OK
+  assert frequency_hz(st) == 0u32
+  assert freq_word(st) == 0u32
+  assert rx_len(st) == 0u8
+  assert tx_count(st) == 0u16
+  assert rx_count(st) == 0u16
+  assert error_count(st) == 0u16
+}

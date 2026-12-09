@@ -1,0 +1,10 @@
+[package]
+name        = "espressif/esp32s3"
+version     = "0.1.0"
+kind        = "chip"
+description = "ESP32-S3（Xtensa LX7 双核 240 MHz，Wi-Fi/BLE，45 GPIO）：事实来自 ESP32-S3 Datasheet v2.2 与 TRM"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32s3", "xtensa", "wifi"]
+target      = "espressif/xtensa-lx7"

@@ -1,0 +1,26 @@
+[package]
+name = "zl-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "探针契约与后端注册表：统一报告（JSON/text 同源）、后端注册表、本机 USB 原生后端（probe-rs），并重新导出独立 crate 里的厂商协议实现（zl-uf2 / zl-esp-rom / zl-wch-isp / zl-stc-isp / zl-stc-usb）"
+
+[dependencies]
+zl-diag.workspace = true
+zl-pkg.workspace = true
+# 共享契约（报告 / 串口传输层 / 读回比对 / 注册表类型）：与厂商无关的最底层。
+zl-probe-core.workspace = true
+# 三个厂商协议实现：**独立 crate**，本 crate 只做注册与再导出（外部路径不变）。
+zl-uf2.workspace = true
+zl-esp-rom.workspace = true
+zl-wch-isp.workspace = true
+zl-stc-isp.workspace = true
+zl-stc-usb.workspace = true
+# 自研本机探针后端：MIT/Apache-2.0。默认特性 = builtin-targets（内置芯片描述）+ cmsisdap_v1（HID 版 CMSIS-DAP）
+probe-rs = "0.32"
+# 直接走 USB 的自研 WCH-Link 后端（与 probe-rs 同一个 nusb 版本，已在 Cargo.lock 里，不新增依赖）。
+nusb = "0.2"
+
+[lints]
+workspace = true

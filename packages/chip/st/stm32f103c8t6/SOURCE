@@ -1,0 +1,184 @@
+芯片：STM32F103（CPU cortex-m3，优先级位宽 4）
+来源：packages/chip/st/stm32f103c8t6/vendor/STM32F103.svd
+许可证：ST SLA0044
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+手写补充（2026-10-17）：**输入引脚**（`zl_gpio_init_input_pin` 按 RM0008 §9.1.4 的 CRL/CRH 编码 +
+上下拉由 ODR 位选（**ODR=1 上拉、ODR=0 下拉**，RM0008 表 20「输入模式」；⇒ `Gpio.InputPullUp`
+与 `Gpio.InputPullDown` 都能表达，2026-10-30）；`zl_gpio_read_pin` 读 RM0008 §9.1.5 的 **IDR**）与
+**NVIC 侧中断使能**（`zl_chip_irq_route_enable` 写 PM0214 §4.4.5 的 `NVIC_ISERn`）。
+以前只配输出脚、也只读"上次写入值"（docs/15 S28），中断控制器那一侧则**从来没人使能**（S29）。
+手写补充（2026-10-18，微秒时基）：新增 `zl_chip_us_now()` —— 读 **DWT 的 CYCCNT**（0xE0001004，
+出处是 **ARMv7-M 架构参考手册**的 DWT 章 + CMSIS `core_cm3.h` 的符号名；STM32F1 的厂商 SVD 里
+**没有 DWT**，见 `drivers.h` 那段注释），用纯函数 `zl_f1_cycles_to_us(CYCCNT, SYSCLK)` = `CYCCNT / (SYSCLK/10^6)`
+换算成 µs；**与 `zl_delay_us` 同一个计数器** ⇒「等 n 微秒」与「两次读数的差」是同一条时间轴。
+懒初始化沿用 `zl_delay_init` 的「读两次必须不同」验证（没在计数就点名停机，不返回冻住的时刻）。
+语言层符号叫 `zl_us_now`（宿主运行时 / cgen 的 glue 提供），**芯片钩子必须叫别的名字**，否则 glue 自己调自己。
+无硬件断言：`crates/zl/tests/us_time.rs`（宿主档时刻账 / 回绕 / 测宽 / 真机档 ELF 未定义符号 0 /
+缺实现的 F401 编译期 `#error` / `zl_f1_cycles_to_us` 与 Rust 独立真值比对）。**真板未验证**（没有逻辑分析仪）。
+
+手写补充（2026-10-18，开漏输出）：新增 `zl_gpio_init_pin_od(port, bit)` —— 按 **RM0008 §9.1.4
+Table 20** 的「Output MODE bits」配 **CNF=01 + MODE=10**（CRL/CRH 的每脚 4 位 = `0x6`；
+推挽是 CNF=00 + MODE=10 = `0x2`）。CNF=01 的语义是**开漏**：输出 1 = 释放（外部上拉拉高）、
+输出 0 = 强拉低；IDR 仍反映引脚真实电平（RM0008 §9.1.5），所以 1-Wire/DHT11/22 的
+"写 1 = 释放、读回看从机拉低"是同一个句柄。**没有**"缺实现就退回推挽"的分支：
+C 后端在芯片包缺这个函数时由 cgen 发 `#error` 点名。`[pin.*].caps` 只给**有 `Gpio.Output`
+的脚**加 `Gpio.OpenDrain`（PA0 这类纯输入/ADC 脚不加）；c8t6 与 cbt6 的能力表逐项一致。
+无硬件断言：`crates/zl/tests/fixtures/hal_stm32f103_fake.c` 真跑 `registers.c`，断言
+PB12 的 4 位是 `0x6`、PB13 推挽对照是 `0x2`、开漏下读 IDR 仍是引脚电平；
+`crates/zl/tests/gpio_open_drain.rs` 断言 cgen 的 `zl_pin_od[]`、启动分派与真机档 ELF
+（未定义符号 0）。**真板未验证**（没有外部上拉/示波器）。
+
+手写补充（2026-10-18）：**六个 HAL 接口**（UART 补齐 / I2C 新增 / SPI 新增 / PWM 补齐 /
+ADC 修两处真缺陷 / 微秒延时新增）＋ 一份**参考器件驱动**（AT24C02）＋ 一套**无硬件断言**。
+
+一、六个接口与出处（每条都写进 `registers.c` 的注释；`svd:NNNN` = 本包 `vendor/STM32F103.svd` 的行号）
+
+  · UART（补全）：波特率换算抽成纯函数 `zl_f1_uart_brr()`（USARTDIV = fCK/(16·baud) ⇒
+    BRR = round(fCK/baud)，RM0008 §27 的 USART_BRR 分数编码，字段见 svd:12414）；
+    新增 `zl_uart_tx_ready_pin`（SR.TXE，svd:12315 位7）/`zl_uart_rx_ready_pin`（RXNE，位5）/
+    `zl_uart_tx_flush_pin`（等 **TC**，位6 —— TXE 只表示 DR 空，最后一个字节可能还在移位寄存器）/
+    `zl_uart_clear_errors_pin`（RM0008 §27 的清除条件：**读 SR 再读 DR**，会顺带丢一个已收字节，
+    所以只放在显式的清除入口里）。
+    **中断路径如实登记为"未接线"**：语言层的 `zl_uart_hooks` 是轮询的，cgen 不生成
+    RXNEIE/TXEIE，也没有 USART 的 ISR 分发 ⇒ 本包**不提供**一个没人调用的"中断使能"函数。
+
+  · ADC（修两处真缺陷 + 采样时间按通道写对）：
+    ① **ADC 时钟没配**：`RCC_CFGR.ADCPRE[15:14]`（svd:1695）复位值 00 = PCLK2/2 = 36MHz，
+       而 STM32F1 的 ADC 时钟上限 14MHz（数据手册 ADC 特性表）⇒ 现在写 /6（72/6 = 12MHz），
+       并在超限时点名停机。
+    ② **等错了标志**：EOC 是 `SR[1]`（svd:12736），旧代码等的是 `SR[0]`（= AWD 模拟看门狗），
+       那个位在普通转换里永远不置 ⇒ 每次读 ADC 都要走满超时再停机。
+    ③ 采样时间按**这个引脚的通道**写 `SMPR1/SMPR2`（svd:12975/13042），编码 101 = 55.5 个
+       ADC 时钟（RM0008 的 ADC 章 SMPx 编码表）；旧代码写死通道 3 的字段、被采的通道还停在 1.5 个周期。
+       软件触发按 RM0008 的"SWSTART"要求把 `EXTSEL[19:17]` 写成 111 再置 `EXTTRIG`/`SWSTART`。
+
+  · PWM（补全）：`PSC/ARR` 由纯函数 `zl_f1_pwm_psc_arr()` 算（1MHz 计数：PSC = fTIM/1e6-1、
+    ARR = 1e6/hz-1，RM0008 的通用定时器章的 TIMx_PSC/TIMx_ARR，svd:10212/10229），
+    **不再写死 72MHz**（`ZL_TIMER_CLK_HZ` 由板级 `[clock]` 派生）；频率/占空比不可表示时**点名停机**
+    （不静默夹取）；`zl_pwm_write_pin` 换频率时**同步 ARR/PSC**（旧代码只写 CCR，ARR 还停在 init 的频率上）；
+    新增 `zl_pwm_off_pin`（清 CCxE，svd:10127）。
+
+  · I2C（**新增**）：主机、标准/快速模式、7 位地址。出处是 **RM0008 第 26 章**（主发送/主接收事件流程、
+    CCR/TRISE 公式、AF 的清除条件=写 0、ADDR 的清除条件=读 SR1 再读 SR2、STOP 后等 BUSY 落下）；
+    位号见 svd:11427/11524/11631/11648/11762/11825/11855。引脚：I2C1 = SCL/PB6 + SDA/PB7、
+    I2C2 = SCL/PB10 + SDA/PB11（数据手册的引脚定义表，无重映射），两脚都配**复用开漏**。
+    **每个等待点一个具名错误码**（`ZL_I2C_ERR_*`：NACK 地址 / NACK 数据 / 等 BUSY / 等 SB / 等 ADDR /
+    等 TxE / 等 BTF / 等 RxNE / 等 STOP / BERR / ARLO / OVR 分得开），`zl_i2c_error_name()` 给可读名；
+    超时后 `zl_i2c_recover_pin()` 用 `CR1.SWRST`（svd:11427 位15）做软复位自恢复。
+    **重复起始不等 BUSY**：BUSY 表示"总线忙"，重复起始的前提就是总线还被我方占着 —— 等它必然超时
+    （这条是夹具先照出来的：写寄存器→重复起始→读的那条最常用事务一开始就是失败的）。
+    API 形状与语言层对齐：`write` / `read` / `write_read` / `probe` 各有对应的 `*_pin` 版本。
+
+  · SPI（**新增**）：主机、8 位、全双工，模式 0..3（CPOL/CPHA）、LSB/MSB、分频。
+    出处是 **RM0008 第 28 章**（`CR1` 的 MSTR/BR/CPOL/CPHA/LSBFIRST/SPE/SSM/SSI、`SR` 的
+    TXE/RXNE/BSY/MODF/OVR）；位号见 svd:11905/12003/12052/12118。SCLK = fPCLK / 2^(BR+1)
+    （最小可表示 fPCLK/256，连它都比 hz 大就点名停机，不静默给错频率）。
+    引脚：SPI1 = PA5/PA6/PA7（APB2）、SPI2 = PB13/PB14/PB15（APB1）；SCK/MOSI 复用推挽、
+    MISO 浮空输入（主机模式下 MISO 是输入，配成推挽会打架）。
+
+  · 微秒延时（**新增**）：`zl_delay_us()` 走 **DWT 周期计数器**。出处是 **ARMv7-M 架构参考手册**
+    的 DWT 章 + CMSIS `core_cm3.h` 的符号名（`DWT_CTRL` 0xE0001000 / bit0 CYCCNTENA、
+    `DWT_CYCCNT` 0xE0001004、`DEMCR` 0xE000EDFC / bit24 TRCENA）。**本包的厂商 SVD 里没有 DWT**
+    （`grep -c DWT vendor/STM32F103.svd` = 0），所以这三个地址不在生成的 `registers.h` 里。
+    `zl_delay_init()` **验证计数器真的在数**（读两次必须不同）：没开 TRCENA 时点名停机，
+    绝不返回一个短得离谱的"延时"（WS2812/DHT 的时序会因此静默错位）。
+    `zl_delay_us()` 分块（每块 ≤1ms）避免 `us × 周期/微秒` 溢出 u32；差值按无符号回绕比较，
+    72MHz 下 59.6 秒回绕一次也安全。
+
+二、引脚能力表（`chip.toml` 的 `[pin.*]`，手写段）修正与补充
+  · **删掉 PB12/PB13 上错误的 `I2c.Master`**：那是 SPI2 的 NSS/SCK，不是 I²C 引脚
+    （STM32F103 数据手册的引脚定义表）。声明错的引脚能力比缺它更糟 —— 驱动会按"能当 I2C"
+    去配复用开漏，上板一根线都不通。
+  · 补 PB6/PB7（I2C1）、PB10/PB11（I2C2）的 `I2c.Master`；补 PA7/PB14/PB15，并给 PA6 补 `Spi.Master`
+    （SPI1 = PA5/PA6/PA7、SPI2 = PB12/13/14/15）。
+
+三、参考器件驱动（证明"HAL 真的够用"）
+  · `devices/at24c02.{h,c}`：AT24C02（256×8、页 8 字节、地址 0x50..0x57、tWR ≤ 5ms）的 C 参考驱动 ——
+    按页切块、写周期 ACK 轮询、越界/超时/NACK 各自具名。
+    事实出处写在 `devices/at24c02.h` 的文件头（Microchip/Atmel AT24C02C 数据手册的容量/页大小/
+    器件地址/写周期/页写回绕/随机读的重复起始）。
+  · ZL 侧的同一份驱动：`packages/driver/atmel/at24c02c`（`I2c.Master` 句柄形参 + 具名错误码）。
+
+四、无硬件断言（为什么这些代码能被跑过）
+  · `registers.c` 的每一次寄存器访问都走 `ZL_HW_R` / `ZL_HW_W` 两个宏：真机档展开成一次
+    volatile 访存（clang 出 LDR/STR，零开销）；宿主档由夹具指向"假寄存器文件 + 设备模型"。
+    这样**本文件的真实现**能在开发机上被逐字节断言，而不是另写一份"测试用驱动"。
+  · 夹具：`crates/zl/tests/fixtures/hal_stm32f103_fake.c`（假 I²C 从机状态机、SPI 移位寄存器、
+    USART 收发队列、ADC 的 EOC/校准、DWT 假周期读数），**106 条** PASS 断言；
+    测试入口：`crates/zl/tests/hal_stm32f103.rs`（6 条 cargo 测试：假外设 / 纯换算真值 /
+    thumbv7m 目标文件符号 / 两颗 F103 产物无 undefined symbol / 语言层假总线逐字节 / 外设种类）。
+  · 为了让夹具能编译/驱动：`ZL_CHIP_HOST_TEST` 关掉 `cpsid/cpsie`，`ZL_DWT_CTRL/ZL_DWT_CYCCNT/ZL_DEMCR`
+    用 `#ifndef` 让夹具改写。**真机档不定义这些宏 ⇒ 走下面/default 的那一套**，产物里没有任何测试痕迹。
+
+五、未验证（如实登记，不猜）
+  · **真板一律未验证**：本机 ST-Link 不在线（`st-info --probe` = `Found 0 stlink programmers`），
+    所以「I²C 上拉电阻 4.7k 下 400kHz 能不能跑」「SPI 模式 0..3 的相位与从机器件对不对得上」
+    「AT24C02 的写周期 ACK 轮询实测耗时」「DWT 在复位后是否随调试电源域自动上电」全部没有硅上数据。
+  · 断言只证明**寄存器序列/换算/错误路径**是对的，不证明"接上器件就能通"。
+    上板复验步骤写在 `docs/15` §6.8 的「STM32F1 HAL」行。
+
+## ADC 事实（2026-11-02）
+
+- 本节的每个数都来自包内原文；`chip.toml` 的 `[adc]` 段逐键对应。**没有出处的键不写**
+  （缺键 = 未取证 ⇒ 消费方必须点名 `E8002`，不许拿别的型号的数值顶上）。
+- `continuous = true`：`vendor/STM32F103.svd:12962-12965` 的 `ADC1_CR2.CONT`（bit1，原文
+  「Continuous conversion」）；`ADC2` 同一字段在 `svd:13758-13761`。
+- `resolution_bits` **未写（缺可引出处）**：本包 `vendor/` 里**只有 SVD**，而 SVD 不含分辨率数字
+  （`ADC_DR.DATA` 写成 16 位，`svd:13503-13525`）。包内现有证据只有：驱动 `registers.c` 第 237 行
+  `zl_adc_read_pin()` 里 `DR & 0xFFF`（=按 12 位读）＋本文件上文「STM32F1 的 ADC 时钟上限 14MHz
+  （数据手册 ADC 特性表）」那条同样**没有页号**的引用 ⇒ 属**次级证据**，按"没有出处不写"跳过。
+- `raw_align` **未写（缺可引出处）**：SVD 的 `ADC_CR2.ALIGN`（bit11，`svd:12938-12941`）只有
+  「Data alignment」一句、**没有 left/right 的编码**；驱动不写 ALIGN（用复位值 0）且按 `DR[11:0]`
+  取数 ⇒ 实际是右对齐，但这条链路是"驱动隐含"，不是厂商原文，故不写成芯片事实。
+- **驱动接口现状（2026-11-02）**：老接口 `zl_adc_init_pin()`（第 162 行）/
+  `zl_adc_read_pin()`（第 213 行）**逐字保留**（默认 = 12 位满分辨率 + 单次）；
+  新增扩展接口 `zl_adc_init_pin_ex()`（第 252 行）/ `zl_adc_read_pin_ex()`（第 274 行），
+  语义与出处见本文件最后一节「ADC 可配分辨率 / 连续转换（2026-11-02）」。
+- **真板未验证 ✗**：没有在 STM32F103 真板上量过位数/对齐/连续转换。
+
+## ADC 可配分辨率 / 连续转换（2026-11-02）
+
+- **接口（两个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_adc_init_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits, uint8_t continuous)` +
+  `uint16_t zl_adc_read_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits)`；
+  **老接口 `zl_adc_init_pin` / `zl_adc_read_pin` 逐字保留**（默认路径 = 硬件满分辨率 + 单次转换，
+  行为与以前一致）。为什么不用软件状态：芯片包的 `.bss` 必须为 0（CH32V003 只有 2KB SRAM，
+  `hal_*` 测试把这条钉死了）⇒ 连续模式从硬件寄存器读回、分辨率由调用方每次传参。
+- **本包 `[adc]` 事实同步**：`resolution_programmable = false`（固定 12 位、无分辨率字段）、
+  `resolution_driver = true`（`read_ex` 按 N 右移取高位）、`continuous_driver = true`。
+- **分辨率实现**：`zl_adc_init_pin_ex()`（第 252 行）只配硬件；`zl_adc_read_pin_ex()`（第 274 行）
+  读满分辨率原始码后右移 `(12−N)`（N=0 或满位 ⇒ 原样返回）。硬件事实见上一节。
+- **连续转换实现**：`zl_adc_init_pin_ex(..., continuous=1)` 写 `ADC_CR2.CONT`（`vendor/STM32F103.svd:12962-12965`「Continuous conversion」）并置 `SWSTART`（svd:12896）启动第一轮；`zl_adc_read_pin_ex()` 在连续模式（`CR2.CONT=1`）下只等 `EOC`、读 `DR`（最新一次），不再重新触发；`continuous=0` 清 `CONT`。
+- **真板未验证 ✗**：没有在真板上跑过连续采样/分辨率切换。本轮证据 = 宿主夹具逐寄存器断言
+  （`crates/zl/tests/hal_stm32f103.rs` 的 `hal_stm32f103_fake.c`，共 123 条断言、含 `adc_ex/` 段）+ 交叉编译/链接。
+
+## PWM 极性事实（task-53，2026-11-03）
+
+- **接口（一个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_pwm_init_pin_ex(uint8_t port, uint8_t bit, uint32_t hz, uint8_t invert)`；
+  **老接口 `zl_pwm_init_pin()`（第 522 行）/ `zl_pwm_write_pin()`（第 553 行）逐字保留**
+  —— 语言层不写 `invert` 时生成代码与产物**逐字节不变**（默认 = 硬件复位极性/非反相）。
+  为什么用 `_ex` 而不是给老函数加参数：老签名被所有芯片包/cgen/宿主夹具引用，改签名会让
+  默认路径的生成 C 与产物变化（与 ADC 的 `_ex` 同一条理由）。
+- **硬件事实：输出极性位存在** —— `TIMx_CCER` 的 `CCxP`（每通道 4 位一组的 bit1，
+  与 `CCxE` 相邻）。本包 `vendor/STM32F103.svd`：
+  - TIM2.CCER 寄存器 `svd:10127`（`<resetValue>0x0000</resetValue>` `svd:10135`）；
+  - `CC1P` bitOffset 1（`svd:10180-10184`）、`CC2P` bitOffset 5（`svd:10166-10170`）、
+    `CC3P` bitOffset 9（`svd:10152-10156`）、`CC4P` bitOffset 13（`svd:10138-10142`），
+    字段描述都是「Capture/Compare N output Polarity」；
+  - TIM3 与 TIM2 同布局（SVD 里 TIM3 由 TIM2 派生）⇒ 同一组位号适用于 TIM3_CH1/3/4。
+- **出处等级（如实登记，别升级）**：SVD 只给"这是极性字段"与位号，**没有 0/1 的枚举值**
+  （整个 SVD 里没有 ActiveHigh/ActiveLow 这类枚举）；RM0008 的 CCER 逐位 0/1 语义**没有**
+  可引页号（本仓库 vendor/ 里没有 RM0008，源码注释里也没登记该页）。本包实现为
+  **`invert != 0` ⇒ 置 1（低电平有效）、`invert == 0` ⇒ 清 0（高电平有效）**，依据是
+  「`CCER` 复位值 = 0x0000，且现有驱动不写 `CCxP` 时被当作非反相默认行为（PWM 模式 1）」。
+  ⇒ 这是"字段名 + 复位值"级的**实现推断**，不是手册原文。**真板未验证 ✗**
+  （没有在 F103 真板上用示波器/逻辑分析仪看过反相波形）。
+- **实现**：`registers.c` 的 `zl_pwm_init_pin_ex()`（第 600 行）先调老
+  `zl_pwm_init_pin()`（校验/引脚复用/PSC/ARR/CCMR/CCxE/开跑），再读-改-写
+  `CCER` 的 `CCxP` 位；占空比语义不变（`percent` 仍是高电平占比，不换成 100-percent，
+  0%/100% 边界才不会错）。**没有任何文件作用域状态**（极性只在硬件寄存器里）。
+- **`[pwm]` 事实同步**：`invert_hw = true`、`invert_driver = true`；`complementary`/`dead_time`
+  不写（驱动与 C 接口都没有 ⇒ cgen 对这两条仍发 `E8002` 点名"另立项"）。
+- **本轮证据** = 宿主夹具逐寄存器断言（`crates/zl/tests/hal_stm32f103.rs` 的
+  `hal_stm32f103_fake.c`，`pwm_ex/` 段）+ 交叉编译/链接。

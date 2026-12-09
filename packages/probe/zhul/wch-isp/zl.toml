@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/wch-isp"
+version     = "0.1.0"
+kind        = "probe"
+description = "WCH ISP 串口烧写探针：走芯片自带 BootLoader 的 ISP 协议（57 AB / 55 AA 帧 + IDENTIFY/PROGRAM/VERIFY），不需要任何 host 工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["wch", "ch592", "ch59x", "isp", "probe"]

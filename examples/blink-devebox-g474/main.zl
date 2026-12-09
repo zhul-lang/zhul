@@ -1,0 +1,14 @@
+// DEV EBOX STM32G474RET6 核心板：点亮板载 LED D1（= PC13，用户真板确认 ✓）
+// 跑法：zl build --release --target thumbv7em-none-eabihf \
+//         --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-devebox-g474/main.zl
+import "st/stm32g474ret6" as chip
+
+// 板载 LED D1 接 PC13（板级事实见 packages/board/devebox/stm32g474ret6/SOURCE）
+periph led: Gpio.Output on chip.pc13
+
+state Beat = { n: u32 = 1 }
+
+every 500ms {
+  state.n = state.n +% 1
+  led.set(state.n % 2u32 == 0u32)
+}

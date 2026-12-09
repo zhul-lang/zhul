@@ -1,0 +1,22 @@
+# 板级包：ESP32-C3 SuperMini（市面上最常见的袖珍 C3 板，USB-C 直连芯片内置 USB Serial/JTAG）
+#
+# 本包只写**有来源的板级事实**（见 SOURCE）：
+#   引脚   GPIO8 = 板载 LED（多数版本是单色 LED，**低电平点亮**）
+#          GPIO9 = BOOT 按键（按下接低；与所有 ESP32 系列的下载模式约定一致）
+# **故意不写 `[clock]`**：ESP32-C3 的 CPU 时钟树配置序列没有来源（要 TRM 的
+# SYSTEM/RTC_CNTL 章节）；系统时基（SYSTIMER）走 XTAL 40MHz ÷ 固定 2.5 分频 =
+# 16MHz，**与 CPU 主频无关**，所以节拍不需要 `[clock]`。写了会得到"看起来配了时钟、
+# 其实没配"的假事实（非 Arm 目标声明 `[clock]` 会要求芯片包实现 `zl_chip_clock_init`）。
+[package]
+name        = "espressif/esp32c3_supermini"
+version     = "0.1.0"
+kind        = "board"
+description = "ESP32-C3 SuperMini 袖珍开发板（4MB Flash、USB-C 直连、板载 LED 在 GPIO8）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "esp32c3", "supermini", "riscv", "board"]
+target      = "zhul/rv32imc"
+
+[dependencies]
+"espressif/esp32c3" = { path = "../../../chip/espressif/esp32c3" }

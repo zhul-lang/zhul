@@ -1,0 +1,28 @@
+// zhul/bluepill —— 板级包：把芯片引脚绑定为板级名（docs/07 §5）
+//
+// `pub periph` 暴露**已绑定的实例**；`pub pin` 显式为便捷赋值开放能力。
+
+import "st/stm32f103c8t6" as chip
+
+pub periph led1: Gpio.Output(active_low = true) on chip.pc13   // 板载 LED：阴极接引脚，低电平点亮
+pub periph led2: Gpio.Output      on chip.pb12
+pub periph led3: Gpio.Output      on chip.pb13
+pub periph led4: Gpio.Output      on chip.pb0
+pub periph btn1: Gpio.InputPullUp on chip.pa0
+pub periph pwm1: Pwm              on chip.pa1
+pub periph ldr1: Adc              on chip.pa6
+pub periph usart1: Uart           on chip.pa9
+
+pub pin    pa5 = Gpio.Output
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 演示 T2：**包自带测试**，用 `bind` 把外设换成替身，不需要硬件、不需要仿真器。
+
+test "FakeGpio：写两次、切换两次、最后为低" {
+  bind led1 = FakeGpio()
+  led1.high()
+  led1.low()
+  assert led1.writes() == 2u32
+  assert led1.transitions() == 2u32
+  assert led1.last() == false
+}

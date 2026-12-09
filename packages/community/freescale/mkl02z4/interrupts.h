@@ -1,0 +1,26 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改中断请改 SVD 后重新生成） */
+/* 来源：MKL02Z4（14 条中断） */
+#ifndef ZL_CHIP_INTERRUPTS_H
+#define ZL_CHIP_INTERRUPTS_H
+
+/* 外设中断号（IRQ0 起；向量表下标 = 16 + 中断号） */
+#define ZL_IRQ_ADC0 15
+#define ZL_IRQ_CMP0 16
+#define ZL_IRQ_FTFA 5
+#define ZL_IRQ_I2C0 8
+#define ZL_IRQ_I2C1 9
+#define ZL_IRQ_LPTMR0 28
+#define ZL_IRQ_LVD_LVW 6
+#define ZL_IRQ_MCG 27
+#define ZL_IRQ_PORTA 30
+#define ZL_IRQ_PORTB 31
+#define ZL_IRQ_SPI0 10
+#define ZL_IRQ_TPM0 17
+#define ZL_IRQ_TPM1 18
+#define ZL_IRQ_UART0 12
+
+/* 最大中断号与向量表规模（16 个内核异常 + 外设中断） */
+#define ZL_IRQ_MAX 31
+#define ZL_VECTOR_COUNT 48
+
+#endif /* ZL_CHIP_INTERRUPTS_H */

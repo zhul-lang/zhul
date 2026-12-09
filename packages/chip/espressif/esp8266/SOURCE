@@ -1,0 +1,329 @@
+包：espressif/esp8266（ESP8266EX，Xtensa LX106；ESP-12E 模块上的芯片）
+
+本包是**手写**的芯片包（不是 `zl svd` 生成物）：Espressif 不发布 Xtensa 核的 SVD，
+仓库里也没有 ESP8266 的 SVD。下面每一节都写清**来源**（URL / 文件:行 / 页码）与
+**许可证**；拿不到或没做的写在最后一节，**不填默认值、不猜编码**。
+
+第一阶段的范围：ISA 取证 + `zl-cgen-xtensa` 的编码器 + 自证测试。这个芯片包是骨架，
+`[xtensa.reg]` / `[image.esp8266]` / `[rom.esp8266]` 三个段**还没有代码读**
+（`zl-pkg` 目前不认识它们）；`[chip] image` 故意不写（理由见第 6 节）。
+
+════════════════════════════════════════════════════════════════════════
+1. 取证清单（每份都入库到 vendor/，SHA-256 记录在 vendor/SHA256SUMS）
+════════════════════════════════════════════════════════════════════════
+
+① 完整 ISA 手册（**编码的唯一真源**）
+   名称：Xtensa® Instruction Set Architecture (ISA) Reference Manual —
+         For All Xtensa Processor Cores
+   版本/页数：2010 年，638 页（正文页码 1..638）
+   URL：https://zxgit.org/RomanRom2/awesome-cpus/raw/commit/7008e78cfe6feaaee8c36200005389abd7885601/Xtensa/Reference_Manual.pdf
+   SHA-256：52c28fa26c5287825953c12bb69e4cd7683f46f2f0efa0994d1a78e6318dbd46
+   许可证：版权页原文 "© 2010 Tensilica, Inc. ... All Rights Reserved"（**不是开源许可证**；
+           只作为公开文档引用，不改内容、不编进二进制）
+   入库：vendor/xtensa-isa-reference-manual.pdf（19 MiB）
+   覆盖：每条指令的 "Instruction Word (格式) / Assembler Syntax / Operation / 位模式"；
+         本包用到的 15 条页码见第 3 节。
+
+② ISA 摘要（交叉核对；Espressif 官方发布）
+   名称：Overview of Xtensa ISA
+   版本：Version 0021604，2021-02-17，27 页
+   URL：https://dl.espressif.com/github_assets/espressif/xtensa-isa-doc/releases/download/latest/Xtensa.pdf
+   SHA-256：cce3a3135f7d66bf8836e130f287bde0a923301e7bf74af875ab472259b68402
+   许可证：© Espressif Systems；该 PDF 未标注开源许可证（仅引用，不改内容）
+   入库：vendor/xtensa-isa-overview.pdf
+   用途：格式图（§2.4）与逐条编码表（§3）做第二来源；**以①的 RM 为准**。
+         摘要里 L32I/S32I 的偏移单位与 J 的偏移单位写得有歧义，已在第 3 节按 RM 纠正。
+
+③ ESP8266EX 数据手册
+   名称：ESP8266EX Datasheet
+   版本：Version 7.1（31 页；PDF 页脚是 "Espressif / N26"）
+   URL：https://documentation.espressif.com/0a-esp8266ex_datasheet_en.pdf
+        （espressif.com 的同一路径返回 403；documentation.espressif.com 可取）
+   SHA-256：3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1
+   许可证：© Espressif Systems（数据手册版权；仅引用数值）
+   入库：vendor/esp8266ex-datasheet-en.pdf
+   关键页（**PDF 页码**，页脚页码=PDF 页码−5）：
+     · §3.1.1 CPU（PDF p.12）：Tensilica L106 32-bit RISC，最大 160 MHz
+     · §3.1.2/§3.1.3 Memory/External Flash（PDF p.13）：用户程序放外置 SPI Flash
+     · §2 Pin Definitions（PDF p.10）：GPIO0..16 的引出/复用
+     · §4.1 GPIO（PDF p.18）：17 个 GPIO；GPIO16 只能内部下拉、其它只能内部上拉
+
+④ ESP8266 技术参考手册（TRM）
+   名称：ESP8266 Technical Reference
+   版本：Version 1.7（111 页；PDF 页脚是 "Espressif / N98"）
+   URL：https://documentation.espressif.com/esp8266-technical_reference_en.pdf
+   SHA-256：25f08aa786724a9c82ad503fda6b4339b154d59efedc5c9dfff9544aca756211
+   许可证：© Espressif Systems（技术参考手册版权；仅引用数值）
+   入库：vendor/esp8266-technical-reference-en.pdf
+   关键页（**PDF 页码**，页脚页码=PDF 页码−9）：
+     · Appendix 1 GPIO Registers（PDF p.107）：GPIO Base 0x60000300 + 全部偏移
+     · Appendix 2 SPI Registers（PDF p.108）：SPI 寄存器偏移 0x0/0x4/0x8/0x14/0x18/0x1C
+     · Appendix 3 UART Registers（PDF p.109）：UART 寄存器偏移 0x0..0x24
+     · Appendix 4 Timer Registers（PDF p.110）：FRC1/FRC2 偏移
+     · §12.1.2 PWM（PDF p.92）：系统时钟 "can reach as high as 80MHz"
+
+⑤ esptool（ESP8266 ROM 串口下载协议 / 镜像格式）
+   名称：espressif/esptool v4.8.1（本机 pip 副本 /tmp/esptool_venv）
+   版本：v4.8.1（`esptool.py v4.8.1`；仓库 tag v4.8.1）
+   URL：https://github.com/espressif/esptool/tree/v4.8.1
+   许可证：GPL-2.0-or-later（文件头 SPDX；**只看事实**，不进二进制、不做构建依赖）
+   入库：
+     · vendor/esptool-targets-esp8266.py（targets/esp8266.py 逐字节原文，
+       6319 B，SHA-256 5c0afe2e59a930cfeb20fe4a26bb35067a4ee5c328a2b54b11ecff338e760dc9）
+     · vendor/esptool-loader-protocol-excerpt.txt（loader.py 的关键行逐字摘录；
+       整份 loader.py 的 SHA-256 b414c11d181e1e7737aacb4ec86ea3c492d2913abfd26a7c3058f3d051917eff）
+     · vendor/esptool-bin-image-excerpt.txt（bin_image.py 的关键行逐字摘录；
+       整份 bin_image.py 的 SHA-256 6c444ff65c6755c6c9987b50c3611adecf5c3714ec36ae73995f7a88a47d74cc）
+   关键行（原文件行号）：
+     · loader.py:214-223   ESP8266 ROM 命令号（SYNC=0x08 / READ_REG=0x0A / MEM_*=0x05..0x07 / FLASH_*=0x02..0x04）
+     · loader.py:258       ESP_ROM_BAUD = 115200
+     · loader.py:261/264   ESP_IMAGE_MAGIC = 0xE9 / ESP_CHECKSUM_MAGIC = 0xEF
+     · loader.py:275       CHIP_DETECT_MAGIC_REG_ADDR = 0x40001000
+     · loader.py:280-281   IROM_MAP_START/END = 0x40200000/0x40300000
+     · loader.py:538-541   ESP_SYNC 帧 = b"\x07\x07\x12\x20" + 32 * b"\x55"
+     · targets/esp8266.py:16  CHIP_DETECT_MAGIC_VALUE = [0xFFF0C101]
+     · targets/esp8266.py:23  SPI_REG_BASE = 0x60000200
+     · targets/esp8266.py:31  UART_CLKDIV_REG = 0x60000014
+     · targets/esp8266.py:54  BOOTLOADER_FLASH_OFFSET = 0
+     · targets/esp8266.py:56-61 MEMORY_MAP（DPORT/DRAM/IRAM/IROM）
+     · bin_image.py:467-475/551-558/614  v2 镜像头、`<BBBBI` 8 字节头、IROM_ALIGN=65536
+
+⑥ ESP8266 RTOS SDK（存储映射与寄存器基址的**公开源码文档**）
+   名称：espressif/ESP8266_RTOS_SDK
+   ref：commit 858c7c2eb9004691f2c736c64a23715f6ea900c4（master，2026-02-10）
+   URL：https://github.com/espressif/ESP8266_RTOS_SDK
+   许可证：MIT（各文件头 "ESPRESSIF MIT License"）
+   入库（原文，仅作事实引用，不参与构建）：
+     · vendor/esp8266-rtos-sdk-eagle_soc.h（SHA-256 3079b89cc88afa29fbe5d4d3898b62d3242fe708a580ea5096af13debe8f04d8）
+     · vendor/esp8266-rtos-sdk-uart_register.h（c96eac00068fec047ca9cb6b227ceebeee93c831873d7fad2e7c6b823f1f2421）
+     · vendor/esp8266-rtos-sdk-timer_register.h（c6b001ee535fd8fe26609536f95d65a9750f1e808bec42dbb91986d7212f1aa7）
+     · vendor/esp8266-rtos-sdk-memory.ld（413788e1384892449a72ca74a4335038387e9d6ef27ba9059aa204f61eeedadb）
+     · vendor/esp8266-rtos-sdk-Kconfig（442d9e4130a98f4815ef2a75b0ceec615aada96e6364e47b12c1819a571f2871）
+   关键行：
+     · eagle_soc.h:114  PERIPHS_DPORT_BASEADDR = 0x3ff00000
+     · eagle_soc.h:213-214 DRAM_BASE = 0x3FFE8000 / DRAM_SIZE = 96*1024
+     · eagle_soc.h:216-217 IRAM_BASE = 0x40100000 / IRAM_SIZE = CONFIG_SOC_IRAM_SIZE
+     · eagle_soc.h:219-220 FLASH_BASE = 0x40200000 / FLASH_SIZE = 1 MiB
+     · eagle_soc.h:228-229 ROM_BASE = 0x40000000 / ROM_SIZE = 0x10000
+     · Kconfig:113-116    SOC_IRAM_SIZE 缺省 0x8000（= 32 KiB）
+     · uart_register.h:24 REG_UART_BASE(i) = 0x60000000 + i*0xf00
+     · timer_register.h:27 PERIPHS_TIMER_BASEDDR = 0x60000600
+     · esp8266.ld:25-41   iram0_0_seg 0x40100000 / iram0_2_seg 0x40200010+APP_OFFSET /
+                          dram0_0_seg 0x3FFE8000 len 0x18000
+
+════════════════════════════════════════════════════════════════════════
+2. [chip] 每个数字的出处
+════════════════════════════════════════════════════════════════════════
+
+target/cpu = zhul/xtensa-lx106 / xtensa-lx106
+  出处：ESP8266EX 的核是 Tensilica L106（数据手册 §3.1.1 PDF p.12；
+        数据手册 §1 概览 PDF p.6 原文 "enhanced version of Tensilica's L106
+        Diamond series 32-bit processor"）。目标包 `zhul/xtensa-lx106`
+        是第二阶段要补的（packages/target/ 下目前没有）。
+
+flash_origin/flash_len = 0x40200000 / 0x100000
+  出处：SDK eagle_soc.h:219-220（FLASH_BASE / FLASH_SIZE = 1 MiB）；
+        交叉核对 esptool loader.py:280-281（IROM_MAP 0x40200000..0x40300000）。
+        这是 CPU 的映射窗，不是 Flash 器件容量（ESP-12E 常见 4 MB，属板级包）。
+  **Flash 偏移 0 ↔ CPU 0x40200000**：应用镜像在 Flash 偏移 0
+        （esptool targets/esp8266.py:54 BOOTLOADER_FLASH_OFFSET = 0）；IROM 窗
+        0x40200000 对应 Flash 偏移 0，0x40200010 对应偏移 0x10（SDK esp8266.ld:28
+        的 iram0_2_seg org = 0x40200010 + (APP_OFFSET & 0xFFFFF)，同文件注释说明
+        0x10 字节文件头不映射）。`[xtensa.mem]` 把 flash/dram/iram/rom 四条窗口
+        重复登记一份（Chip 结构只有一个 ram 窗口，IRAM 需要第二条）。
+
+[xtensa.mem]（0x40200000/0x100000 Flash、0x3FFE8000/0x18000 DRAM、
+             0x40100000/0x8000 IRAM、0x40000000/0x10000 ROM）
+  出处：同上面各条（eagle_soc.h:213-229、Kconfig:113-116、esp8266.ld:25-41、
+        esptool targets/esp8266.py:56-61）。`zl-pkg` 目前不读这个段（第二阶段）。
+
+ram_origin/ram_len = 0x3FFE8000 / 0x18000
+  出处：SDK eagle_soc.h:213-214（DRAM 96 KiB）；esp8266.ld:38（dram0_0_seg）；
+        esptool targets/esp8266.py:58（[0x3FFE8000, 0x40000000, "DRAM"]）。
+
+rom_origin/rom_len = 0x40000000 / 0x10000
+  出处：SDK eagle_soc.h:228-229（ROM_BASE / ROM_SIZE = 64 KiB）。
+
+IRAM = 0x40100000 / 0x8000（**不在 [chip] 里**，Chip 结构只有一个 ram 窗口）
+  出处：SDK eagle_soc.h:216-217 + Kconfig:113-116（SOC_IRAM_SIZE 缺省 0x8000）；
+        esp8266.ld:25（iram0_0_seg）；esptool targets/esp8266.py:59（IRAM 窗口）。
+        第二阶段从 `[xtensa.mem]` 第二条窗口取（本批不编造新字段）。
+
+cpu_hz/max_sysclk_hz = 80000000 / 160000000
+  出处：TRM §12.1.2（PDF p.92）"the frequency speed of which can reach as high as
+        80MHz"（系统时钟口径）；数据手册 §3.1.1（PDF p.12）"maximum clock speed of
+        160 MHz"（核的口径）。两个数分别写，不混。
+
+[pin.gpio0..gpio16] = 17 个 GPIO，port A，bit = GPIO 号
+  出处：数据手册 §4.1（PDF p.18）"ESP8266EX has 17 GPIO pins"；§2 Pin Definitions
+        （PDF p.10）逐脚：GPIO0/2/4/5/12/13/14/15、GPIO1=U0TXD、GPIO3=U0RXD、
+        GPIO6..11=SDIO、GPIO16=XPD_DCDC。
+        上拉能力：§4.1（PDF p.18）"XPD_DCDC can only be configured with internal
+        pull-down, other GPIO PAD can only be configured with internal pull-up"
+        ⇒ GPIO0..15 有 InputPullUp，GPIO16 没有。
+
+has_thumb2 / has_hw_divide / has_fpu / has_bitband：**都不写**。
+  理由：LX106 的官方配置选项表（哪个 Option 启用了）没有拿到；这几个字段缺省就是
+  false，但"缺省 false"不等于"有出处地证明它没有"。按"没有出处不写"的规矩留白。
+  （Xtensa 的 Divide Option 是**可选**扩展，RM 第 6 章有 QUOS/QUOU/REMS/REMU；
+   不能因为"核心表里没看到 DIV"就说 LX106 没有硬件除法。）
+
+════════════════════════════════════════════════════════════════════════
+3. ISA 编码（15 条；**每条两条页码**：RM = 完整手册，OV = Espressif 摘要）
+════════════════════════════════════════════════════════════════════════
+
+助记符   RM 页  OV 页  位模式（RM 第 6 章 "Instruction Word" 原文）
+add      248    12     1000 0000 r s t 0000
+sub      542    13     1100 0000 r s t 0000
+nop      459    12     0000 0000 0010 0000 1111 0000
+isync    364    12     0000 0000 0010 0000 0000 0000
+rsync    502    12     0000 0000 0010 0000 0001 0000
+addi     251    14     imm8 1100 s t 0010（imm8 符号扩展）
+movi     421    16     imm12b7..0 1010 imm12b11..8 t 0010
+l32i     378    16     imm8 0010 s t 0010（imm8 **零扩展后左移 2 位**）
+s32i     510    16     imm8 0110 s t 0010（同上）
+beqz     274    17     imm12 s 0001 0110（字节偏移，target = PC+imm12+4）
+bnez     290    17     imm12 s 0101 0110（同上）
+j        366    17     offset[17..0] 00 0110（**字节**偏移，RM p.366 的 nextPC 公式）
+call0    297    17     offset[17..0] 00 0101（**字**偏移，目标必须 4 字节对齐）
+ret      478    18     0000 0000 0000 0000 1000 0000
+l32r     382    18     imm16 t 0001（16 位 one-extend 后左移 2；只能取低地址常量池）
+
+**按完整 RM 纠正的两处**（摘要的公式有歧义，本包以 RM 为准）：
+  · L32I/S32I：RM p.378/p.510 原文 "8-bit zero-extended constant value ... shifted
+    left by two" ⇒ 偏移 0..1020、4 的倍数，编码时 imm8 = 偏移/4；
+  · J vs CALL0：J 是字节偏移（RM p.366 "nextPC ← PC + offset + 4"），CALL0 是字偏移
+    （RM p.297 "nextPC ← (PC31..2 + offset + 1)||00"）。两者同一个 CALL 格式，
+    但单位不同；混用会跳错地址。
+
+编码器实现：crates/zl-cgen-xtensa/src/isa.rs（每条的 doc 注释都带 RM 页）。
+测试：同文件 tests + encode.rs + lib.rs 共 42 条单元测试，另有 tests/smoke.rs 的 4 条
+公开 API 集成测试（合计 46 条），逐字节手算期望值。
+
+**没有 LLVM 逐位对比**（如实说明）：
+  · 本机 Homebrew LLVM 23.1.3 的 `llvm-mc --version` 目标清单里**没有 xtensa**
+    （上游 LLVM 没有 Xtensa 后端；只有 Espressif 的分支有）；
+  · 本机也没有 xtensa-lx106-elf-gcc / xtensa-esp-elf-*（~/.espressif 不存在）。
+  ⇒ 本批的证据是"RM 页码 + 逐位手算 + 自洽性质测试"，不是"与 LLVM 对过"。
+
+════════════════════════════════════════════════════════════════════════
+4. 寄存器地址（chip.toml 的 [xtensa.reg] 与 registers.h）
+════════════════════════════════════════════════════════════════════════
+
+GPIO（TRM Appendix 1，PDF p.107；Base 0x60000300）
+  GPIO_OUT 0x60000300 / GPIO_OUT_W1TS 0x60000304 / GPIO_OUT_W1TC 0x60000308 /
+  GPIO_ENABLE 0x6000030C / GPIO_ENABLE_W1TS 0x60000310 / GPIO_ENABLE_W1TC 0x60000314 /
+  GPIO_IN 0x60000318 / GPIO_STATUS 0x6000031C / GPIO_STATUS_W1TS 0x60000320 /
+  GPIO_STATUS_W1TC 0x60000324
+  出处：TRM Appendix 1 的 "GPIO Base Address 0x60000300" 与 RegAddr 列。
+
+UART0（Base 0x60000000）
+  出处：SDK uart_register.h:24（REG_UART_BASE(i) = 0x60000000 + i*0xf00）；
+        esptool targets/esp8266.py:31（UART_CLKDIV_REG = 0x60000014，与下表同值）。
+  偏移：TRM Appendix 3（PDF p.109）的 Address 列：
+  FIFO +0x0 / INT_RAW +0x4 / INT_ST +0x8 / INT_ENA +0xC / INT_CLR +0x10 /
+  CLKDIV +0x14 / AUTOBAUD +0x18 / STATUS +0x1C / CONF0 +0x20 / CONF1 +0x24。
+
+Timer（Base 0x60000600）
+  出处：SDK timer_register.h:27（PERIPHS_TIMER_BASEDDR 0x60000600）。
+  偏移：TRM Appendix 4（PDF p.110）：
+  FRC1_LOAD +0x0 / FRC1_COUNT +0x4 / FRC1_CTRL +0x8 / FRC1_INT +0xC /
+  FRC2_LOAD +0x20 / FRC2_COUNT +0x24 / FRC2_CTRL +0x28 / FRC2_INT +0x2C /
+  FRC2_ALARM +0x30。
+
+SPI（Base 0x60000200）
+  出处：esptool targets/esp8266.py:23（SPI_REG_BASE）；SPI_W0_OFFS = 0x40（同文件）。
+  偏移：TRM Appendix 2（PDF p.108）：SPI_CMD +0x0 / SPI_ADDR +0x4 / SPI_CTRL +0x8 /
+  SPI_CTRL2 +0x14 / SPI_CLOCK +0x18 / SPI_USER +0x1C / SPI_W0 +0x40。
+
+DPORT（Base 0x3FF00000）
+  出处：SDK eagle_soc.h:114。
+
+**没写**（TODO(出处)，见最后一节）：中断/异常向量表、GPIO_PINn 的驱动/中断位、
+UART 的位域定义——TRM 有表，但第二阶段用到时再逐条抄，避免现在写错一个位。
+
+════════════════════════════════════════════════════════════════════════
+5. ROM 串口下载协议（chip.toml 的 [rom.esp8266]）
+════════════════════════════════════════════════════════════════════════
+
+  协议：ESP8266 ROM 串口下载（esptool 的 "esp-rom" 那条）
+  同步帧：0x07 0x07 0x12 0x20 + 32 × 0x55（loader.py:538-541）
+  波特率：115200（loader.py:258；ROM 自动波特率）
+  命令号：SYNC=0x08 / READ_REG=0x0A / MEM_BEGIN=0x05 / MEM_DATA=0x07 /
+          MEM_END=0x06 / FLASH_BEGIN=0x02 / FLASH_DATA=0x03 / FLASH_END=0x04
+          （loader.py:214-223，原文注释 "Commands supported by ESP8266 ROM bootloader"）
+  芯片识别：读 0x40001000，期望 0xFFF0C101（loader.py:275 + targets/esp8266.py:16）
+  应用镜像 Flash 偏移：0（targets/esp8266.py:54 BOOTLOADER_FLASH_OFFSET = 0）
+  真板：/dev/cu.usbserial-310，AT 1.7.4 / SDK 3.0.5，115200，AT+GMR 已实测应答
+        （本任务现场信息；不是本包推导出来的——真板下载还没跑过，见最后一节）。
+
+**为什么不用 [boot.esp-rom]**：那个段的 `is_complete()` 把 `app_offset != 0` 当
+"够用"的判据（crates/zl-pkg/src/lib.rs 的 ChipBootEsp::is_complete），而 ESP8266
+的应用镜像就在偏移 0。写进去会被判成"缺字段"。本批不改 zl-pkg（写范围约束），
+所以先放在 [rom.esp8266]；第二阶段让 ChipBootEsp 接受 0（或给 ESP8266 单独结构）。
+
+════════════════════════════════════════════════════════════════════════
+6. 应用镜像格式（chip.toml 的 [image.esp8266]）
+════════════════════════════════════════════════════════════════════════
+
+ESP8266 的 ROM 引导读 **8 字节头** `<BBBBI`：magic / segments / flash_mode /
+flash_size_freq / entrypoint（esptool bin_image.py:551-558）。两种镜像：
+  · v1：magic 0xE9（loader.py:261），段直接由 ROM 加载；
+  · v2：第一头 magic 0xEA、段数字段固定 4（bin_image.py:467-475），然后 IROM 段
+    （load addr 写 0、按 16 字节补齐）、第二个 8 字节头（magic 0xE9）、其余段、
+    校验和（初值 0xEF）。
+  · IROM_ALIGN = 65536（bin_image.py:614）。
+  · ESP8266 v1/v2 **不追加 SHA-256**（与 ESP32 的 esp_app 缺省 true 相反）。
+
+**为什么不用 [image.esp_app]**：那是 ESP32 的段表打包规则（扩展头 chip_id、
+IROM 按 64 KiB MMU 页对齐、默认追加 SHA-256）；ESP8266 没有这些字段。硬套会写出
+"看起来像 ESP32、实际启动不了"的镜像。`[chip] image` 本批**不写**，
+[image.esp8266] 只是事实登记；打包器（zl-esp-image 只认 esp_app）是第二阶段。
+
+════════════════════════════════════════════════════════════════════════
+7. 未取到 / 不实现（如实列出，不填默认值）
+════════════════════════════════════════════════════════════════════════
+
+1. **Cadence 官网的 ISA RM 直链**：cadence.com 的 isa-reference-manual.pdf 返回
+   HTML 403/404；0x04.net 的镜像下载不完整（1.99 MB、16 页、xref 损坏）。
+   本包用的是 GitHub 镜像 RomanRom2/awesome-cpus 的 638 页完整 PDF（SHA 固定），
+   内容与 Tensilica 2010 版一致；**没有拿到 Cadence 官方下载页**。
+2. **ESP8266 的厂商 SVD**：Espressif 不发布 Xtensa 核 SVD ⇒ 本包没有 `vendor/*.svd`，
+   也没有用 `zl svd` 生成。
+3. **目标包 `packages/target/zhul/xtensa-lx106/`**：第二阶段补；现在 `[chip] target`
+   只写了名字（`zl pkg check` 不解析目标包）。
+4. **中断/异常向量表与 GPIO_PINn 位域**：TRM 有表，但本批不写（`TODO(出处)` 在
+   registers.h 里）；LX106 的 VECBASE 是特殊寄存器，向量表布局要从 RM 第 4/5 章
+   逐条核过再写，**不猜**。
+5. **LX106 的配置选项表**（Divide / Floating-Point / 位带等 Option 是否启用）：
+   没有拿到 Espressif 的官方配置清单 ⇒ `[chip]` 的四个布尔字段不写（见 §2）。
+6. **入口契约 `[entry]`**：ESP8266 的入口由镜像头的 entrypoint 决定，不是符号名；
+   第二阶段在链接器里定。
+7. **可烧写的 blink**：本批**没有**（要求里也不要求）。见第 8 节。
+8. **真板下载**：本批没有给 ESP8266 写 ROM 下载协议的 Rust 实现（本机 esptool 只用来
+   取证）；`/dev/cu.usbserial-310` 的 AT+GMR 是现场信息，不是本包的测试。
+   本批的测试全部是宿主侧测试（42 条单元 + 4 条集成 = 46 条）。
+
+════════════════════════════════════════════════════════════════════════
+8. 第二阶段还需要什么（要看到 blink，明确列表）
+════════════════════════════════════════════════════════════════════════
+
+A. 目标包 `packages/target/zhul/xtensa-lx106/target.toml`（arch = "xtensa"；
+   还需要 `zl-pkg` 的 `Targeting` 认识它）。
+B. `zl-cgen-xtensa` 的下译者 `lower(mir) -> Image`（本批只有 encode 层）：
+   - 寄存器分配（a0..a15；a1=SP、a0=返回地址、a2..a7 参数）；
+   - 常量池布局（L32R 只能取低地址，GCC 把 .literal 放在函数体前面）；
+   - 函数序/尾声：CALL0 + RET 的 a0 保存（非叶子函数要 s32i a0, sp, …）；
+   - 启动代码：复位向量/入口、SP 初值（DRAM 顶 0x40000000）、.bss 清零；
+   - `every` 定时器（FRC1/FRC2 寄存器已在 [xtensa.reg]）。
+C. 镜像打包器：ESP8266 v2 头（0xEA/0xE9、IROM 段、校验和 0xEF）——
+   目前 `zl-esp-image` 只有 ESP32 esp_app；要么加 ESP8266 后端，要么新 crate。
+D. `zl build` 接入：`crates/zl/src/main.rs` 的 `is_avr_isa` 旁边加 `is_xtensa_isa`，
+   在生成 C 之前分流；`CBackend::for_isa_arch(Some("xtensa"))` 接到
+   `CBackend::XTENSA_LX106`（本批只加了列，没接线）。
+E. Flash 烧写：ESP8266 的 ROM 下载协议（同步 0x20120707 + 32×0x55、MEM_BEGIN/
+   MEM_DATA/MEM_END、FLASH_BEGIN/DATA/END、115200）——本包只登记事实，
+   没有 Rust 实现；可以照 `zl-esp-rom`（ESP32 那套）另写一份 ESP8266 的。
+F. 板级包：ESP-12E 模块的 `[flash] len`（常见 4 MB，需按实物确认）、LED 引脚
+   （常见 GPIO2）、USB 串口（CH340/CP210x）与 DTR/RTS 自动复位电路。
+G. 真板验证：烧一个最小镜像，用串口打印/GPIO 翻转确认；再逐步加外设。

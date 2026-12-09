@@ -1,0 +1,14 @@
+# Arduino UNO（ATmega328P）串口回环：读到一字节就从 USART0 写回。
+[package]
+name        = "examples/echo-uno"
+version     = "0.1.0"
+kind        = "app"
+description = "Arduino UNO 串口回环（USART0 RX 环 + TX 直写/环；自研 AVR 后端出 HEX）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["arduino", "uno", "atmega328p", "avr", "echo"]
+
+[dependencies]
+"arduino/uno" = { path = "../../packages/board/arduino/uno" }
+"microchip/atmega328p" = { path = "../../packages/chip/microchip/atmega328p" }

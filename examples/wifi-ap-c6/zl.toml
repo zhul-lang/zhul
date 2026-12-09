@@ -1,0 +1,36 @@
+# ESP32-C6 真机示例：**AP 热点 + 浏览器看网页**（手机连 `ZL-C6` → `http://192.168.4.1/`）
+#
+# 与其它 C6 示例的差别：这条示例**链入 esp-idf 的 WiFi 栈**（esp_wifi / lwIP / FreeRTOS /
+# 闭源射频 blob），由芯片包 `espressif/esp32c6` 的 `vendor/idf/` 提供（清单
+# `vendor/idf/idf.toml`，出处与每份 SHA-256 见同目录 `SOURCE`）。构建链仍是我们的
+# clang + rust-lld + IDF 的链接脚本（`vendor/idf/ld/zl-esp32c6-app.ld`），**不换成 IDF
+# 的 CMake**。
+#
+# **接管条件**：`idf.toml` 里是 `trigger = "wifi"` —— 只有**程序声明了 `Wifi` / `Net`**
+# 的构建才走 IDF 那条链。不用 WiFi 的 C6 示例（`examples/blink-c6`）产物逐字节不变。
+#
+# 跑法（真板，CH343 在 /dev/cu.usbmodem5CCD0033801）：
+#   target/release/zl build --release --target zhul/rv32imac \
+#     --cc /opt/homebrew/opt/llvm/bin/clang examples/wifi-ap-c6/src/main.zl
+#   cd examples/wifi-ap-c6
+#   target/.../zl flash ../../target/zl-build/rv32imac-release-<…>/app.espimage.bin \
+#     --probe zhul/esp32c6-serial --port /dev/cu.usbmodem5CCD0033801 --format text
+#
+# **凭据不进仓库**：热点名/密码由构建期环境变量 `ZL_WIFI_SSID` / `ZL_WIFI_PASS` 注入
+# （注入优先于源码里的实参；没注入密码 = **开放热点**）。见 `src/main.zl` 与 README。
+[package]
+name        = "examples/wifi-ap-c6"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C6 真机：WiFi AP 热点 + 阻塞式 HTTP 服务端（手机连 ZL-C6 看网页、按钮切 GPIO4）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32c6", "riscv", "wifi", "ap", "http"]
+
+[dependencies]
+# 芯片包：WiFi HAL（`wifi.c`）＋ `vendor/idf/` 的 esp-idf WiFi 栈 ＋ 应用镜像格式
+"espressif/esp32c6" = { path = "../../packages/chip/espressif/esp32c6" }
+# 板级包：**只**承载这台实验板实测到的两条事实（16 MiB Flash、CH343 控制台）。
+# `zl flash` 的写入范围检查只认板级 `[flash] len`（芯片包的 flash_len 是映射窗口）。
+"zhul/esp32c6_ch343_16mb" = { path = "../../packages/board/zhul/esp32c6_ch343_16mb" }

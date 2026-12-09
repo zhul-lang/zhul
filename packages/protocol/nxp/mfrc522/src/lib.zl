@@ -1,0 +1,1462 @@
+// nxp/mfrc522 —— NXP **MFRC522**（ISO/IEC 14443 A / MIFARE 前端）的寄存器层与帧层
+// （kind = lib：纯计算，不碰任何硬件）。
+//
+// 分工（与 `spec/packages.md` §1 的 lib 定义一致）：
+//   · 本包只做**协议事实**：SPI 地址字节的构造、寄存器地址/复位值/位域、命令集、
+//     定时器公式、CRC-A（多项式 0x1021、初值 0x6363）、PICC（卡）侧的 REQA/WUPA/
+//     ANTICOLLISION/SELECT/HALT 帧、MIFARE Classic 的认证 FIFO 布局（12 字节）与
+//     读/写帧、SAK 的 cascade 判据、PICC 状态机、版本寄存器判据、自检的 64 字节期望表；
+//   · **不认识任何 SPI 句柄**：帧构造只写 `Frame` 缓冲，所以宿主上可完全断言；
+//   · **无堆、无浮点、无 static 数据**：包的静态 RAM = 0；所有缓冲由调用方给
+//     （`Frame = u8[32]`、`Key = u8[6]`、`Uid = u8[4]`、`Block = u8[16]`、`SelfTest = u8[64]`）；
+//   · **不实现 Crypto1**：MIFARE Classic 的加密算法是 NXP 的私有算法，公开数据手册
+//     只说明"认证成功后通信被加密"，没有算法描述。本包只做**帧层面正确 + 认证命令正确**
+//     （把 12 字节放进 FIFO、写 MFAuthent、读状态位），**绝不假装懂加密细节**。
+//
+// ── 器件事实（逐条标页；原件在 vendor/，URL/ref/SHA-256/许可证见 SOURCE）─────────
+//   来源 ①：NXP《MFRC522 Standard performance MIFARE and NTAG frontend》
+//     Rev. 3.9（页脚 27 April 2016；NXP 产品页写 4 May 2016 发布），95 页。
+//     · SPI 从机、上限 10 Mbit/s、MSB first —— §8.1.2 p.10
+//     · 读：先发地址、再读 n 字节（Table 6 p.10）；写：地址 + n 字节（Table 7 p.11）
+//     · **地址字节**：bit7 = 1 读 / 0 写，bit6..1 = 寄存器地址，bit0 = 0（§8.1.2.3
+//       p.11 Table 8）—— 所以读地址 = `0x80 | (reg << 1)`、写地址 = `reg << 1`
+//     · CRC 协处理器：16 位、算法按 ISO/IEC 14443 A 与 ITU-T、多项式固定
+//       `x^16 + x^12 + x^5 + 1`、预置值 0000h/6363h/A671h/FFFFh 由 ModeReg 的
+//       CRCPreset[1:0] 选（§8.2.5 p.29 Table 17；CRCPreset 编码见 p.48 Table 56）
+//     · FIFO 64 字节、FlushBuffer 清指针（§8.3 p.29；FIFOLevelReg p.44）
+//     · 命令集（Table 149 p.70）：Idle 0000 / Mem 0001 / Generate RandomID 0010 /
+//       CalcCRC 0011 / Transmit 0100 / NoCmdChange 0111 / Receive 1000 /
+//       Transceive 1100 / MFAuthent 1110 / SoftReset 1111；命令写在 CommandReg（0x01）
+//     · Transceive：连续"发 FIFO → 收"，每次发送由 BitFramingReg 的 StartSend 启动
+//       （§10.3.1.8 p.72）；BitFramingReg 的 TxLastBits[2:0] 决定短帧位数（p.46 Table 48）
+//     · MFAuthent：把 **12 字节**写进 FIFO（认证命令 60h/61h、块地址、6 字节密钥、
+//       4 字节卡序列号），再写 CommandReg=1110b；成功后 Status2Reg 的 MFCrypto1On=1；
+//       失败 ⇒ ErrorReg 的 ProtocolErr=1 且 MFCrypto1On=0；卡不答时它**不会自己结束**
+//       ⇒ 定时器必须在自动模式（§10.3.1.9 p.72–73；Status2Reg p.43；ErrorReg p.41）
+//     · 定时器：13.56 MHz、12 位预分频 + 16 位重装；
+//       `td = (2*TPrescaler+1)*(TReloadVal+1)/13.56MHz`（§8.5 p.31–32；p.32 的例子：
+//        25 µs 需要 339 个时钟、TPrescaler=169）
+//     · 软复位：CommandReg=1111b，所有寄存器回复位值（§10.3.1.10 p.73）；
+//       PowerDown 位在唤醒期间读作 1、就绪后读作 0（§8.6.2 p.33 / p.38 Table 24）
+//     · NRSTPD 低电平至少 100 ns 才算复位（§8.8.1 p.34）；晶振启动 td=37.74 µs
+//       （§8.8.2 p.34），tstartup 由晶体决定（手册不给毫秒数）
+//     · 版本寄存器 0x37：1.0 版 = 91h、2.0 版 = 92h；高 4 位 '9' = MFRC522
+//       （§9.3.4.8 p.66 Table 131/132）
+//     · 自检：软复位 → 25 字节 00h + 命令 → AutoTestReg=09h → FIFO 写 00h →
+//       CalcCRC → FIFO 里出 64 字节（1.0/2.0 两张表逐字节给在 §16.1.1 p.82）
+//   来源 ②：NXP《MF1S50yyX/V1 MIFARE Classic EV1 1K》Rev. 3.0（3 March 2014），40 页。
+//     · 1 kB = 16 扇区 × 4 块 × 16 字节；每扇区最后一块是 trailer（2 把密钥 + 访问位）
+//       —— §8.1 p.5
+//     · 卡侧命令码（Table 9 p.15）：REQA **26h（7 bit）**、WUPA **52h（7 bit）**、
+//       ANTICOLLISION CL1 **93h 20h**、SELECT CL1 **93h 70h**、CL2 **95h 20h / 95h 70h**、
+//       HALT **50h 00h**、Key A **60h**、Key B **61h**、Read **30h**、Write **A0h**、
+//       Decrement C0h / Increment C1h / Restore C2h / Transfer B0h
+//     · 三遍认证：认证成功后所有命令与响应都被加密；**认证成功后 HLTA 必须加密发送**
+//       （§8.2.4 p.6；§8.4 p.7 的三遍流程）
+//     · Read：30h + 块地址 + CRC，回 16 字节 + CRC（§12.2 p.23 Table 22）
+//     · Write：A0h + 块地址 + CRC（第一部分），再 16 字节 + CRC（第二部分）；
+//       两部分各有 ACK/NAK（§12.3 p.24 Table 24）
+//     · ACK/NAK：ACK = Ah；NAK = 0h/1h/4h/5h（4 位）（§9.3 p.17 Table 10）
+//     · 4 字节 NUID 的卡只用 CL1；7 字节 UID 的卡要 CL1+CL2（§10.2.1 p.20）
+//   来源 ③（BCC 的 XOR 定义与 SELECT/HALT 帧的逐字节长相）：NXP《MF0ICU1 MIFARE
+//     Ultralight》Rev. 3.9（23 July 2014），31 页。**为什么引它**：MF1S50 把帧细节
+//     交给 ISO/IEC 14443-3（Ref. 3/Ref. 4，收费标准，未入库），自己没逐字写出 BCC 的
+//     XOR 定义；MF0ICU1 是同一家、同一套 ISO/IEC 14443-3 帧，p.10 §7.5.1 逐字给出
+//     `BCC0 = CT ⊕ SN0 ⊕ SN1 ⊕ SN2`、`BCC1 = SN3 ⊕ SN4 ⊕ SN5 ⊕ SN6`；p.14 §7.6.3
+//     Table 8 / Fig 11 给出 `SELECT 93h 70h + UID + BCC + CRC` 与"SAK + CRC"应答；
+//     p.16 §7.6.5/§7.6.6 的 Fig 14/15 画出 `... + CRC C0 C1` 的**低字节在前**顺序。
+//     ISO/IEC 14443-3 原文本身**未入库、未引用其条款号**（见 SOURCE「缺」）。
+//
+// ── 命名与"LoadKey"────────────────────────────────────────────────────────────
+//   MFRC522 的 Table 149（p.70）**没有**独立的 LoadKey 命令：所谓 "LoadKey" 就是把
+//   12 字节写进 FIFO（§10.3.1.9 p.72 的那张列表），随后写 MFAuthent（0x0E）。
+//   本包把第一步叫 `auth_fifo()`（返回 12），**不发明 0x0C/0x14 之类的"LoadKey 命令码"**：
+//   0x0C 是 Transceive 的命令码、0x14 是 TxControlReg 的地址，都不是 LoadKey。
+//
+// ── 本包**故意没有**写的（缺出处/超出范围，不猜）──────────────────────────────
+//   1. **Crypto1 加密/解密**：私有算法，公开手册没有描述；本包只到"发密钥、读状态位"。
+//   2. **ISO/IEC 14443-3 原文**：收费标准，未入库；BCC/帧形状引 MF0ICU1（同厂、同标准帧）
+//      与 MF1S50 的命令表，**不引用 ISO 条款号**。
+//   3. **7 字节 UID 的 CL2**：命令码 95h/97h 写在常量里，但帧构造函数只做 CL1（4 字节
+//      UID）；CL2 的 BCC1 公式在 `bcc4` 里可直接用，驱动明确拒绝 cascade 卡。
+//   4. **Value block 的 Increment/Decrement/Restore/Transfer**：命令码写进常量，不做帧。
+//   5. **ATQA/SAK 的全部编码**：只给本包用到的判据（cascade 位、Classic 1K 的 08h），
+//      不把整张产品表抄进来。
+
+// ── 缓冲类型（长度在类型里；语言层数组形参要求精确同长）──────────────────────
+
+/// 一帧（最长 18 字节的写数据 + CRC 也装得下；32 留余量）。
+pub type Frame = u8[32]
+/// MIFARE Classic 的一把 6 字节密钥。
+pub type Key = u8[6]
+/// 卡的 4 字节 UID（CL1；7 字节 UID 的卡本包只做 CL1）。
+pub type Uid = u8[4]
+/// MIFARE Classic 的一个数据块（16 字节）。
+pub type Block = u8[16]
+/// 自检结果的 64 字节（§16.1.1 p.82 的两张表）。
+pub type SelfTest = u8[64]
+
+/// 一帧的最大字节数（`Frame` 的长度）。
+pub const FRAME_BYTES: u8 = 32
+/// 密钥字节数（MIFARE Classic 的 Key A/Key B）。
+pub const KEY_BYTES: u8 = 6
+/// UID 的字节数（CL1）。
+pub const UID_BYTES: u8 = 4
+/// 一个数据块的字节数。
+pub const BLOCK_BYTES: u8 = 16
+/// 自检期望表的字节数。
+pub const SELFTEST_BYTES: u8 = 64
+
+// ── SPI 地址字节（§8.1.2.3 p.11 Table 8）─────────────────────────────────────
+
+/// 寄存器地址的上界（bit6..1 ⇒ 6 位地址，0x00..0x3F）。
+pub const REG_MAX: u8 = 0x3F
+/// 非法寄存器地址的哨兵（真地址字节 bit0 恒为 0，所以 0xFF 不可能是合法地址）。
+pub const ADDR_INVALID: u8 = 0xFF
+
+/// 寄存器地址是否在 0x00..0x3F 内（Table 20 p.36–37 的全部寄存器都在这个范围）。
+pub fn reg_valid(reg: u8) -> bool {
+  reg <= REG_MAX
+}
+
+/// 写事务的地址字节：bit7=0、bit6..1=地址、bit0=0。非法地址 ⇒ `ADDR_INVALID`。
+pub fn write_addr(reg: u8) -> u8 {
+  if reg_valid(reg) {
+    (reg and REG_MAX) << 1
+  } else {
+    ADDR_INVALID
+  }
+}
+
+/// 读事务的地址字节：bit7=1、bit6..1=地址、bit0=0。非法地址 ⇒ `ADDR_INVALID`。
+pub fn read_addr(reg: u8) -> u8 {
+  if reg_valid(reg) {
+    0x80u8 or ((reg and REG_MAX) << 1)
+  } else {
+    ADDR_INVALID
+  }
+}
+
+// ── 寄存器地址（Table 20 p.36–37；每个都标了它的寄存器表页）───────────────────
+
+/// CommandReg（0x01；p.38 Table 23）。
+pub const REG_COMMAND: u8 = 0x01
+/// ComIEnReg（0x02；p.38 Table 25）。
+pub const REG_COM_IEN: u8 = 0x02
+/// DivIEnReg（0x03；p.39 Table 27）。
+pub const REG_DIV_IEN: u8 = 0x03
+/// ComIrqReg（0x04；p.39 Table 29）。
+pub const REG_COM_IRQ: u8 = 0x04
+/// DivIrqReg（0x05；p.40 Table 31）。
+pub const REG_DIV_IRQ: u8 = 0x05
+/// ErrorReg（0x06；p.41 Table 33）。
+pub const REG_ERROR: u8 = 0x06
+/// Status1Reg（0x07；p.42 Table 35）。
+pub const REG_STATUS1: u8 = 0x07
+/// Status2Reg（0x08；p.43 Table 37）。
+pub const REG_STATUS2: u8 = 0x08
+/// FIFODataReg（0x09；p.44 Table 39）。
+pub const REG_FIFO_DATA: u8 = 0x09
+/// FIFOLevelReg（0x0A；p.44 Table 41）。
+pub const REG_FIFO_LEVEL: u8 = 0x0A
+/// WaterLevelReg（0x0B；p.44 Table 43）。
+pub const REG_WATER_LEVEL: u8 = 0x0B
+/// ControlReg（0x0C；p.45 Table 45）。
+pub const REG_CONTROL: u8 = 0x0C
+/// BitFramingReg（0x0D；p.46 Table 47）。
+pub const REG_BIT_FRAMING: u8 = 0x0D
+/// CollReg（0x0E；p.46 Table 49）。
+pub const REG_COLL: u8 = 0x0E
+/// ModeReg（0x11；p.48 Table 55）。
+pub const REG_MODE: u8 = 0x11
+/// TxModeReg（0x12；p.48 Table 57）。
+pub const REG_TX_MODE: u8 = 0x12
+/// RxModeReg（0x13；p.49 Table 59）。
+pub const REG_RX_MODE: u8 = 0x13
+/// TxControlReg（0x14；p.50 Table 61）。
+pub const REG_TX_CONTROL: u8 = 0x14
+/// TxASKReg（0x15；p.51 Table 63）。
+pub const REG_TX_ASK: u8 = 0x15
+/// TxSelReg（0x16；p.51 Table 65）。
+pub const REG_TX_SEL: u8 = 0x16
+/// RxSelReg（0x17；p.52 Table 67）。
+pub const REG_RX_SEL: u8 = 0x17
+/// RxThresholdReg（0x18；p.53 Table 69）。
+pub const REG_RX_THRESHOLD: u8 = 0x18
+/// DemodReg（0x19；p.53 Table 71）。
+pub const REG_DEMOD: u8 = 0x19
+/// MfTxReg（0x1C；p.55 Table 77）。
+pub const REG_MF_TX: u8 = 0x1C
+/// MfRxReg（0x1D；p.55 Table 79）。
+pub const REG_MF_RX: u8 = 0x1D
+/// SerialSpeedReg（0x1F；p.55 Table 83）。
+pub const REG_SERIAL_SPEED: u8 = 0x1F
+/// CRCResultReg 高字节（0x21；p.57 Table 87）。
+pub const REG_CRC_RESULT_MSB: u8 = 0x21
+/// CRCResultReg 低字节（0x22；p.57 Table 89）。
+pub const REG_CRC_RESULT_LSB: u8 = 0x22
+/// ModWidthReg（0x24；p.58 Table 93）。
+pub const REG_MOD_WIDTH: u8 = 0x24
+/// RFCfgReg（0x26；p.59 Table 97）。
+pub const REG_RX_CFG: u8 = 0x26
+/// GsNReg（0x27；p.59 Table 99）。
+pub const REG_GS_N: u8 = 0x27
+/// CWGsPReg（0x28；p.60 Table 101）。
+pub const REG_CW_GS_P: u8 = 0x28
+/// ModGsPReg（0x29；p.60 Table 103）。
+pub const REG_MOD_GS_P: u8 = 0x29
+/// TModeReg（0x2A；p.60 Table 105）。
+pub const REG_T_MODE: u8 = 0x2A
+/// TPrescalerReg（0x2B；p.61 Table 107）。
+pub const REG_T_PRESCALER: u8 = 0x2B
+/// TReloadReg 高字节（0x2C；p.62 Table 109）。
+pub const REG_T_RELOAD_H: u8 = 0x2C
+/// TReloadReg 低字节（0x2D；p.62 Table 111）。
+pub const REG_T_RELOAD_L: u8 = 0x2D
+/// TCounterValReg 高字节（0x2E；p.63 Table 113）。
+pub const REG_T_COUNTER_H: u8 = 0x2E
+/// TCounterValReg 低字节（0x2F；p.63 Table 115）。
+pub const REG_T_COUNTER_L: u8 = 0x2F
+/// AutoTestReg（0x36；p.66 Table 129）。
+pub const REG_AUTO_TEST: u8 = 0x36
+/// VersionReg（0x37；p.66 Table 131）。
+pub const REG_VERSION: u8 = 0x37
+
+// ── 复位值（Table 20 p.36–37 与各寄存器表；`xx` = 手册没定义）──────────────────
+
+/// CommandReg 复位值（p.38 Table 23）。
+pub const RESET_COMMAND: u8 = 0x20
+/// ComIEnReg 复位值（p.38 Table 25）。
+pub const RESET_COM_IEN: u8 = 0x80
+/// DivIEnReg 复位值（p.39 Table 27）。
+pub const RESET_DIV_IEN: u8 = 0x00
+/// ComIrqReg 复位值（p.39 Table 29）。
+pub const RESET_COM_IRQ: u8 = 0x14
+/// DivIrqReg 复位值（p.40 Table 31，`x0h`：低 4 位为 0）。
+pub const RESET_DIV_IRQ: u8 = 0x00
+/// ErrorReg 复位值（p.41 Table 33）。
+pub const RESET_ERROR: u8 = 0x00
+/// Status1Reg 复位值（p.42 Table 35）。
+pub const RESET_STATUS1: u8 = 0x21
+/// Status2Reg 复位值（p.43 Table 37）。
+pub const RESET_STATUS2: u8 = 0x00
+/// FIFOLevelReg 复位值（p.44 Table 41）。
+pub const RESET_FIFO_LEVEL: u8 = 0x00
+/// WaterLevelReg 复位值（p.44 Table 43）。
+pub const RESET_WATER_LEVEL: u8 = 0x08
+/// ControlReg 复位值（p.45 Table 45）。
+pub const RESET_CONTROL: u8 = 0x10
+/// BitFramingReg 复位值（p.46 Table 47）。
+pub const RESET_BIT_FRAMING: u8 = 0x00
+/// ModeReg 复位值（p.48 Table 55）。
+pub const RESET_MODE: u8 = 0x3F
+/// TxModeReg 复位值（p.48 Table 57）。
+pub const RESET_TX_MODE: u8 = 0x00
+/// RxModeReg 复位值（p.49 Table 59）。
+pub const RESET_RX_MODE: u8 = 0x00
+/// TxControlReg 复位值（p.50 Table 61）。
+pub const RESET_TX_CONTROL: u8 = 0x80
+/// TxASKReg 复位值（p.51 Table 63）。
+pub const RESET_TX_ASK: u8 = 0x00
+/// TxSelReg 复位值（p.51 Table 65）。
+pub const RESET_TX_SEL: u8 = 0x10
+/// RxSelReg 复位值（p.52 Table 67）。
+pub const RESET_RX_SEL: u8 = 0x84
+/// RxThresholdReg 复位值（p.53 Table 69）。
+pub const RESET_RX_THRESHOLD: u8 = 0x84
+/// DemodReg 复位值（p.53 Table 71）。
+pub const RESET_DEMOD: u8 = 0x4D
+/// MfTxReg 复位值（p.55 Table 77）。
+pub const RESET_MF_TX: u8 = 0x62
+/// MfRxReg 复位值（p.55 Table 79）。
+pub const RESET_MF_RX: u8 = 0x00
+/// SerialSpeedReg 复位值（p.55 Table 83）。
+pub const RESET_SERIAL_SPEED: u8 = 0xEB
+/// CRCResultReg 的复位值（p.57 Table 87/89：两个字节都是 FFh）。
+pub const RESET_CRC_RESULT: u8 = 0xFF
+/// ModWidthReg 复位值（p.58 Table 93）。
+pub const RESET_MOD_WIDTH: u8 = 0x26
+/// RFCfgReg 复位值（p.59 Table 97）。
+pub const RESET_RX_CFG: u8 = 0x48
+/// GsNReg 复位值（p.59 Table 99）。
+pub const RESET_GS_N: u8 = 0x88
+/// CWGsPReg 复位值（p.60 Table 101）。
+pub const RESET_CW_GS_P: u8 = 0x20
+/// ModGsPReg 复位值（p.60 Table 103）。
+pub const RESET_MOD_GS_P: u8 = 0x20
+/// TModeReg 复位值（p.60 Table 105）。
+pub const RESET_T_MODE: u8 = 0x00
+/// TPrescalerReg 复位值（p.61 Table 107）。
+pub const RESET_T_PRESCALER: u8 = 0x00
+/// TReloadReg 复位值（p.62 Table 109/111）。
+pub const RESET_T_RELOAD: u8 = 0x00
+/// AutoTestReg 复位值（p.66 Table 129）。
+pub const RESET_AUTO_TEST: u8 = 0x40
+
+/// 该寄存器在手册里是否给了复位值（`xx` 的寄存器返回 false）。
+pub fn reset_defined(reg: u8) -> bool {
+  if reg == 0x00u8 or reg == REG_COMMAND or reg == REG_COM_IEN or reg == REG_DIV_IEN {
+    true
+  } else if reg == REG_COM_IRQ or reg == REG_DIV_IRQ or reg == REG_ERROR or reg == REG_STATUS1 {
+    true
+  } else if reg == REG_STATUS2 or reg == REG_FIFO_LEVEL or reg == REG_WATER_LEVEL or reg == REG_CONTROL {
+    true
+  } else if reg == REG_BIT_FRAMING or reg == REG_MODE or reg == REG_TX_MODE or reg == REG_RX_MODE {
+    true
+  } else if reg == REG_TX_CONTROL or reg == REG_TX_ASK or reg == REG_TX_SEL or reg == REG_RX_SEL {
+    true
+  } else if reg == REG_RX_THRESHOLD or reg == REG_DEMOD or reg == REG_MF_TX or reg == REG_MF_RX {
+    true
+  } else if reg == REG_SERIAL_SPEED or reg == REG_CRC_RESULT_MSB or reg == REG_CRC_RESULT_LSB {
+    true
+  } else if reg == REG_MOD_WIDTH or reg == REG_RX_CFG or reg == REG_GS_N or reg == REG_CW_GS_P {
+    true
+  } else if reg == REG_MOD_GS_P or reg == REG_T_MODE or reg == REG_T_PRESCALER {
+    true
+  } else if reg == REG_T_RELOAD_H or reg == REG_T_RELOAD_L or reg == REG_AUTO_TEST {
+    true
+  } else if reg == 0x3Cu8 or reg == 0x3Du8 or reg == 0x3Eu8 or reg == 0x3Fu8 {
+    true
+  } else {
+    false
+  }
+}
+
+/// 寄存器复位值；手册写 `xx`（未定义）或地址越界 ⇒ `0xFF`（先用 `reset_defined` 判）。
+pub fn reset_value(reg: u8) -> u8 {
+  if reg == 0x00u8 {
+    0x00u8
+  } else if reg == REG_COMMAND {
+    RESET_COMMAND
+  } else if reg == REG_COM_IEN {
+    RESET_COM_IEN
+  } else if reg == REG_DIV_IEN {
+    RESET_DIV_IEN
+  } else if reg == REG_COM_IRQ {
+    RESET_COM_IRQ
+  } else if reg == REG_DIV_IRQ {
+    RESET_DIV_IRQ
+  } else if reg == REG_ERROR {
+    RESET_ERROR
+  } else if reg == REG_STATUS1 {
+    RESET_STATUS1
+  } else if reg == REG_STATUS2 {
+    RESET_STATUS2
+  } else if reg == REG_FIFO_LEVEL {
+    RESET_FIFO_LEVEL
+  } else if reg == REG_WATER_LEVEL {
+    RESET_WATER_LEVEL
+  } else if reg == REG_CONTROL {
+    RESET_CONTROL
+  } else if reg == REG_BIT_FRAMING {
+    RESET_BIT_FRAMING
+  } else if reg == REG_MODE {
+    RESET_MODE
+  } else if reg == REG_TX_MODE {
+    RESET_TX_MODE
+  } else if reg == REG_RX_MODE {
+    RESET_RX_MODE
+  } else if reg == REG_TX_CONTROL {
+    RESET_TX_CONTROL
+  } else if reg == REG_TX_ASK {
+    RESET_TX_ASK
+  } else if reg == REG_TX_SEL {
+    RESET_TX_SEL
+  } else if reg == REG_RX_SEL {
+    RESET_RX_SEL
+  } else if reg == REG_RX_THRESHOLD {
+    RESET_RX_THRESHOLD
+  } else if reg == REG_DEMOD {
+    RESET_DEMOD
+  } else if reg == REG_MF_TX {
+    RESET_MF_TX
+  } else if reg == REG_MF_RX {
+    RESET_MF_RX
+  } else if reg == REG_SERIAL_SPEED {
+    RESET_SERIAL_SPEED
+  } else if reg == REG_CRC_RESULT_MSB or reg == REG_CRC_RESULT_LSB {
+    RESET_CRC_RESULT
+  } else if reg == REG_MOD_WIDTH {
+    RESET_MOD_WIDTH
+  } else if reg == REG_RX_CFG {
+    RESET_RX_CFG
+  } else if reg == REG_GS_N {
+    RESET_GS_N
+  } else if reg == REG_CW_GS_P {
+    RESET_CW_GS_P
+  } else if reg == REG_MOD_GS_P {
+    RESET_MOD_GS_P
+  } else if reg == REG_T_MODE {
+    RESET_T_MODE
+  } else if reg == REG_T_PRESCALER {
+    RESET_T_PRESCALER
+  } else if reg == REG_T_RELOAD_H or reg == REG_T_RELOAD_L {
+    RESET_T_RELOAD
+  } else if reg == REG_AUTO_TEST {
+    RESET_AUTO_TEST
+  } else if reg == 0x3Cu8 {
+    0xFFu8
+  } else if reg == 0x3Du8 {
+    0x00u8
+  } else if reg == 0x3Eu8 {
+    0x03u8
+  } else if reg == 0x3Fu8 {
+    0x00u8
+  } else {
+    0xFFu8
+  }
+}
+
+// ── 命令集（Table 149 p.70；命令写到 CommandReg = 0x01）───────────────────────
+
+/// Idle（0000b）：取消当前命令。
+pub const PCD_IDLE: u8 = 0x00
+/// Mem（0001b）：25 字节进出内部缓冲。
+pub const PCD_MEM: u8 = 0x01
+/// Generate RandomID（0010b）：10 字节随机数。
+pub const PCD_GENERATE_RANDOM_ID: u8 = 0x02
+/// CalcCRC（0011b）：CRC 协处理器 / 自检。
+pub const PCD_CALCCRC: u8 = 0x03
+/// Transmit（0100b）：发 FIFO。
+pub const PCD_TRANSMIT: u8 = 0x04
+/// NoCmdChange（0111b）：只改 CommandReg 的其它位。
+pub const PCD_NO_CMD_CHANGE: u8 = 0x07
+/// Receive（1000b）：开接收。
+pub const PCD_RECEIVE: u8 = 0x08
+/// Transceive（1100b）：发 + 收（要靠 BitFramingReg.StartSend 启动）。
+pub const PCD_TRANSCEIVE: u8 = 0x0C
+/// MFAuthent（1110b）：MIFARE 标准认证。
+pub const PCD_MFAUTHENT: u8 = 0x0E
+/// SoftReset（1111b）：软复位（所有寄存器回复位值）。
+pub const PCD_SOFTRESET: u8 = 0x0F
+
+/// 命令码是否是 Table 149 里的一个（保留的 0101/0110/1001/1010/1011/1101 不算）。
+pub fn command_valid(cmd: u8) -> bool {
+  if cmd == PCD_IDLE or cmd == PCD_MEM or cmd == PCD_GENERATE_RANDOM_ID {
+    true
+  } else if cmd == PCD_CALCCRC or cmd == PCD_TRANSMIT or cmd == PCD_NO_CMD_CHANGE {
+    true
+  } else if cmd == PCD_RECEIVE or cmd == PCD_TRANSCEIVE or cmd == PCD_MFAUTHENT {
+    true
+  } else if cmd == PCD_SOFTRESET {
+    true
+  } else {
+    false
+  }
+}
+
+// ── 位域名（每一位都标页）────────────────────────────────────────────────────
+
+/// CommandReg 的 PowerDown 位（bit4，p.38 Table 24）：唤醒期间读 1、就绪读 0。
+pub const COMMAND_POWER_DOWN: u8 = 0x10
+/// CommandReg 的 RcvOff 位（bit5，p.38）。
+pub const COMMAND_RCV_OFF: u8 = 0x20
+/// CommandReg 的 Command[3:0] 掩码（p.38）。
+pub const COMMAND_MASK: u8 = 0x0F
+
+/// ComIrqReg 的 Set1 位（bit7，p.40 Table 30）：1 = 置位被标记的位，0 = 清除。
+pub const COM_IRQ_SET1: u8 = 0x80
+/// TxIRq（bit6）。
+pub const COM_IRQ_TX: u8 = 0x40
+/// RxIRq（bit5）。
+pub const COM_IRQ_RX: u8 = 0x20
+/// IdleIRq（bit4）。
+pub const COM_IRQ_IDLE: u8 = 0x10
+/// HiAlertIRq（bit3）。
+pub const COM_IRQ_HI_ALERT: u8 = 0x08
+/// LoAlertIRq（bit2）。
+pub const COM_IRQ_LO_ALERT: u8 = 0x04
+/// ErrIRq（bit1）。
+pub const COM_IRQ_ERR: u8 = 0x02
+/// TimerIRq（bit0）。
+pub const COM_IRQ_TIMER: u8 = 0x01
+
+/// 清 ComIrqReg 全部位的写值：Set1=0 且 7 个标志位都写 1（p.40）。
+pub const COM_IRQ_CLEAR: u8 = 0x7F
+/// Transceive 的完成判据：收到（RxIRq）或定时器到（TimerIRq）或出错（ErrIRq）。
+pub const COM_IRQ_DONE: u8 = 0x23
+
+/// DivIrqReg 的 Set2 位（bit7，p.40 Table 32）。
+pub const DIV_IRQ_SET2: u8 = 0x80
+/// MfinActIRq（bit4）。
+pub const DIV_IRQ_MFIN: u8 = 0x10
+/// CRCIRq（bit2）：CalcCRC 处理完 FIFO。
+pub const DIV_IRQ_CRC: u8 = 0x04
+/// 清 DivIrqReg 的写值（p.40）。
+pub const DIV_IRQ_CLEAR: u8 = 0x7F
+
+/// ErrorReg 的 WrErr（bit7，p.41 Table 34）。
+pub const ERROR_WR: u8 = 0x80
+/// TempErr（bit6）。
+pub const ERROR_TEMP: u8 = 0x40
+/// BufferOvfl（bit4）。
+pub const ERROR_BUFFER_OVFL: u8 = 0x10
+/// CollErr（bit3）：位冲突，只在 106 kBd 的位级防冲突里有效。
+pub const ERROR_COLL: u8 = 0x08
+/// CRCErr（bit2）。
+pub const ERROR_CRC: u8 = 0x04
+/// ParityErr（bit1）。
+pub const ERROR_PARITY: u8 = 0x02
+/// ProtocolErr（bit0）：MFAuthent 里"一帧字节数不对"也置它（p.41）。
+pub const ERROR_PROTOCOL: u8 = 0x01
+
+/// Status2Reg 的 MFCrypto1On（bit3，p.43 Table 38）：MFAuthent 成功后硬件置 1。
+pub const STATUS2_CRYPTO1: u8 = 0x08
+/// Status2Reg 的 ModemState[2:0] 掩码（p.43）。
+pub const STATUS2_MODEM_MASK: u8 = 0x07
+
+/// Status1Reg 的 CRCReady（bit5，p.42）。
+pub const STATUS1_CRC_READY: u8 = 0x20
+/// Status1Reg 的 CRCIRq 用的 CRCOk（bit6，p.42）。
+pub const STATUS1_CRC_OK: u8 = 0x40
+
+/// FIFOLevelReg 的 FlushBuffer 位（bit7，p.44 Table 42）。
+pub const FIFO_FLUSH: u8 = 0x80
+/// FIFOLevelReg 的 FIFOLevel[6:0] 掩码（p.44）。
+pub const FIFO_LEVEL_MASK: u8 = 0x7F
+/// FIFO 的字节数（§8.3 p.29："8 × 64 bit"）。
+pub const FIFO_BYTES: u8 = 64
+
+/// BitFramingReg 的 StartSend（bit7，p.46 Table 48）。
+pub const BIT_FRAMING_START_SEND: u8 = 0x80
+/// BitFramingReg 的 RxAlign[6:4] 掩码（p.46）。
+pub const BIT_FRAMING_RX_ALIGN: u8 = 0x70
+/// BitFramingReg 的 TxLastBits[2:0] 掩码（p.46）。
+pub const BIT_FRAMING_TX_LAST_BITS: u8 = 0x07
+
+/// CollReg 的 ValuesAfterColl（bit7，p.46）。
+pub const COLL_VALUES_AFTER_COLL: u8 = 0x80
+/// CollReg 的 CollPosNotValid（bit5，p.46）。
+pub const COLL_POS_NOT_VALID: u8 = 0x20
+/// CollReg 的 CollPos[4:0] 掩码（p.46）。
+pub const COLL_POS_MASK: u8 = 0x1F
+
+/// ModeReg 的 MSBFirst（bit7，p.48 Table 56）。
+pub const MODE_MSB_FIRST: u8 = 0x80
+/// ModeReg 的 TxWaitRF（bit5，p.48）。
+pub const MODE_TX_WAIT_RF: u8 = 0x20
+/// ModeReg 的 PolMFin（bit3，p.48）。
+pub const MODE_POL_MFIN: u8 = 0x08
+/// ModeReg 的 CRCPreset[1:0] 掩码（p.48）。
+pub const MODE_CRC_PRESET_MASK: u8 = 0x03
+
+/// TxModeReg 的 TxCRCEn（bit7，p.48 Table 58）。
+pub const TX_MODE_CRC_EN: u8 = 0x80
+/// RxModeReg 的 RxCRCEn（bit7，p.49 Table 60）。
+pub const RX_MODE_CRC_EN: u8 = 0x80
+
+/// TxControlReg 的 Tx2CW（bit3，p.50 Table 62）。
+pub const TX_CONTROL_TX2_CW: u8 = 0x08
+/// TxControlReg 的 Tx2RFEn（bit1，p.50）。
+pub const TX_CONTROL_TX2_RF: u8 = 0x02
+/// TxControlReg 的 Tx1RFEn（bit0，p.50）。
+pub const TX_CONTROL_TX1_RF: u8 = 0x01
+/// 打开两路天线驱动的值（Tx1RFEn | Tx2RFEn = 0x03）。
+pub const TX_CONTROL_ANTENNA_ON: u8 = 0x03
+
+/// TxASKReg 的 Force100ASK（bit6，p.51 Table 64）。
+pub const TX_ASK_FORCE_100: u8 = 0x40
+
+/// TModeReg 的 TAuto（bit7，p.60 Table 106）：发送结束时自动启动定时器。
+pub const T_MODE_AUTO: u8 = 0x80
+/// TModeReg 的 TGated[1:0]（bit6..5，p.60）。
+pub const T_MODE_GATED_MASK: u8 = 0x60
+/// TModeReg 的 TAutoRestart（bit4，p.60）。
+pub const T_MODE_AUTO_RESTART: u8 = 0x10
+/// TModeReg 的 TPrescaler_Hi[3:0]（bit3..0，p.60）。
+pub const T_MODE_PRESCALER_HI_MASK: u8 = 0x0F
+
+/// AutoTestReg 的 SelfTest[3:0]（bit3..0，p.66 Table 130）；1001b = 打开自检。
+pub const AUTO_TEST_SELFTEST: u8 = 0x09
+/// AutoTestReg 的 AmpRcv（bit6，p.66）。
+pub const AUTO_TEST_AMP_RCV: u8 = 0x40
+
+// ── CRC-A（§8.2.5 p.29 Table 17；预置值 6363h 是 ISO/IEC 14443 A 的 A 型预置）────
+
+/// CRC-A 的多项式（`x^16 + x^12 + x^5 + 1` = 0x1021）。
+pub const CRC_A_POLY: u16 = 0x1021
+/// CRC-A 的初值（ModeReg 的 CRCPreset=01b ⇒ 6363h，p.48 Table 56）。
+pub const CRC_A_INIT: u16 = 0x6363
+/// CRCPreset 的四个可选预置值（p.48 Table 56）。
+pub const CRC_PRESET_0000: u16 = 0x0000
+/// 6363h（ISO/IEC 14443 A 用的那个）。
+pub const CRC_PRESET_6363: u16 = 0x6363
+/// A671h。
+pub const CRC_PRESET_A671: u16 = 0xA671
+/// FFFFh。
+pub const CRC_PRESET_FFFF: u16 = 0xFFFF
+
+/// 往 CRC 里再喂一个字节（MSB first，poly 0x1021，不取反、不异或输出）。
+pub fn crc_a_byte(crc: u16, b: u8) -> u16 {
+  let c: u16 = crc xor ((b as u16) << 8)
+  let i: u8 = 0u8
+  while i < 8u8 {
+    if (c and 0x8000u16) != 0u16 {
+      c = (c << 1) xor CRC_A_POLY
+    } else {
+      c = c << 1
+    }
+    i = i +% 1u8
+  }
+  c
+}
+
+/// 对 `f` 的前 `n` 字节算 CRC-A（初值 0x6363）。
+pub fn crc_a(in f: Frame, n: u8) -> u16 {
+  let c: u16 = CRC_A_INIT
+  let i: u8 = 0u8
+  while i < n and i < FRAME_BYTES {
+    c = crc_a_byte(c, f[i])
+    i = i +% 1u8
+  }
+  c
+}
+
+/// CRC 的低字节（**线路上先发低字节**；MF0ICU1 Fig 14 p.16 的画法 `C0 C1`）。
+pub fn crc_lo(crc: u16) -> u8 {
+  crc as u8
+}
+
+/// CRC 的高字节（**后发**）。
+pub fn crc_hi(crc: u16) -> u8 {
+  (crc >> 8) as u8
+}
+
+/// 把 CRC 追加到 `f[n]`、`f[n+1]`（低字节在前），返回新的长度 `n+2`。
+pub fn append_crc(inout f: Frame, n: u8) -> u8 {
+  let c: u16 = crc_a(f, n)
+  f[n] = crc_lo(c)
+  f[n + 1u8] = crc_hi(c)
+  n + 2u8
+}
+
+/// 校验 `f` 里前 `n` 字节的 CRC 与 `f[n]`、`f[n+1]`（低字节在前）是否一致。
+pub fn crc_ok(in f: Frame, n: u8) -> bool {
+  let c: u16 = crc_a(f, n)
+  (f[n] == crc_lo(c)) and (f[n + 1u8] == crc_hi(c))
+}
+
+/// 预置值 → CRCPreset[1:0] 的编码；不在四个值里 ⇒ 0xFF。
+pub fn crc_preset_code(preset: u16) -> u8 {
+  if preset == CRC_PRESET_0000 {
+    0u8
+  } else if preset == CRC_PRESET_6363 {
+    1u8
+  } else if preset == CRC_PRESET_A671 {
+    2u8
+  } else if preset == CRC_PRESET_FFFF {
+    3u8
+  } else {
+    0xFFu8
+  }
+}
+
+// ── BCC（ISO/IEC 14443-3 的校验字节；XOR 定义见 MF0ICU1 p.10 §7.5.1）───────────
+
+/// 4 个字节的 BCC = 逐字节 XOR。CL1 的 4 字节 UID 用它；CL2 的 4 字节 UID 也用它。
+pub fn bcc4(a: u8, b: u8, c: u8, d: u8) -> u8 {
+  a xor b xor c xor d
+}
+
+/// 4 字节 UID 的 BCC。
+pub fn uid_bcc(in u: Uid) -> u8 {
+  bcc4(u[0], u[1], u[2], u[3])
+}
+
+/// 收到的 BCC 是否等于 `uid_bcc`。
+pub fn bcc_ok(in u: Uid, bcc: u8) -> bool {
+  uid_bcc(u) == bcc
+}
+
+// ── PICC（卡）侧命令码（MF1S50 Table 9 p.15）──────────────────────────────────
+
+/// REQA（26h，**7 位短帧**）。
+pub const PICC_REQA: u8 = 0x26
+/// WUPA（52h，**7 位短帧**）。
+pub const PICC_WUPA: u8 = 0x52
+/// ANTICOLLISION / SELECT 的 CL1 命令码（93h）。
+pub const PICC_CL1: u8 = 0x93
+/// ANTICOLLISION 的参数（NVB=20h）。
+pub const PICC_NVB_ANTICOLL: u8 = 0x20
+/// SELECT 的参数（NVB=70h）。
+pub const PICC_NVB_SELECT: u8 = 0x70
+/// CL2 的命令码（95h；本包只把它写成常量，不做 CL2 帧）。
+pub const PICC_CL2: u8 = 0x95
+/// HALT/HLTA（50h）。
+pub const PICC_HALT: u8 = 0x50
+/// HALT 的参数（00h）。
+pub const PICC_HALT_ARG: u8 = 0x00
+/// 认证：Key A（60h）。
+pub const PICC_AUTH_KEY_A: u8 = 0x60
+/// 认证：Key B（61h）。
+pub const PICC_AUTH_KEY_B: u8 = 0x61
+/// MIFARE Read（30h）。
+pub const PICC_READ: u8 = 0x30
+/// MIFARE Write 第一部分（A0h）。
+pub const PICC_WRITE: u8 = 0xA0
+/// MIFARE Decrement（C0h；本包不做帧）。
+pub const PICC_DECREMENT: u8 = 0xC0
+/// MIFARE Increment（C1h；本包不做帧）。
+pub const PICC_INCREMENT: u8 = 0xC1
+/// MIFARE Restore（C2h；本包不做帧）。
+pub const PICC_RESTORE: u8 = 0xC2
+/// MIFARE Transfer（B0h；本包不做帧）。
+pub const PICC_TRANSFER: u8 = 0xB0
+/// MIFARE 的 ACK（4 位，值 Ah；p.17 Table 10）。
+pub const PICC_ACK: u8 = 0x0A
+
+/// 认证命令码：Key B ⇒ 61h，否则 Key A ⇒ 60h。
+pub fn key_cmd(key_b: bool) -> u8 {
+  if key_b {
+    PICC_AUTH_KEY_B
+  } else {
+    PICC_AUTH_KEY_A
+  }
+}
+
+/// MIFARE Classic 1K 的块号上界（16 扇区 × 4 块 = 64 块，0..63；MF1S50 §8.1 p.5）。
+pub const BLOCK_MAX_1K: u8 = 63
+/// MIFARE Classic 1K 的 EEPROM 字节数（1 kB；§8.1 p.5）。
+pub const EEPROM_1K_BYTES: u16 = 1024
+/// 每个扇区的块数（§8.1 p.5）。
+pub const BLOCKS_PER_SECTOR: u8 = 4
+/// MIFARE Classic 1K 的扇区数（§8.1 p.5）。
+pub const SECTORS_1K: u8 = 16
+
+/// 块号是否是 MIFARE Classic 1K 的合法块（0..63）。**不夹取**。
+pub fn block_valid_1k(block: u8) -> bool {
+  block <= BLOCK_MAX_1K
+}
+
+/// 认证 FIFO 的字节数（MFAuthent 前必须写满 12 字节；§10.3.1.9 p.72）。
+pub const AUTH_FIFO_BYTES: u8 = 12
+
+// ── 帧构造函数（只写缓冲，不碰硬件）──────────────────────────────────────────
+
+/// REQA 帧：1 字节 `26h`，**7 位短帧**（TxLastBits=7）。
+pub fn frame_reqa(inout f: Frame) -> u8 {
+  f[0] = PICC_REQA
+  1u8
+}
+
+/// WUPA 帧：1 字节 `52h`，**7 位短帧**。
+pub fn frame_wupa(inout f: Frame) -> u8 {
+  f[0] = PICC_WUPA
+  1u8
+}
+
+/// ANTICOLLISION CL1 帧：`93h 20h`（2 字节，8 位帧；MF1S50 Table 9 p.15）。
+pub fn frame_anticoll(inout f: Frame) -> u8 {
+  f[0] = PICC_CL1
+  f[1] = PICC_NVB_ANTICOLL
+  2u8
+}
+
+/// SELECT CL1 帧：`93h 70h` + 4 字节 UID + BCC + CRC-A，共 9 字节。
+///
+/// 顺序按 MF0ICU1 Fig 11 p.14：`93h 70h 88h SN0 SN1 SN2 BCC1 C0 C1`；
+/// 4 字节 UID 的卡把 `88h SN0 SN1 SN2` 换成 `UID0..UID3`。
+pub fn frame_select(in u: Uid, inout f: Frame) -> u8 {
+  f[0] = PICC_CL1
+  f[1] = PICC_NVB_SELECT
+  f[2] = u[0]
+  f[3] = u[1]
+  f[4] = u[2]
+  f[5] = u[3]
+  f[6] = uid_bcc(u)
+  append_crc(inout f, 7u8)
+}
+
+/// HALT 帧：`50h 00h` + CRC-A，共 4 字节（MF0ICU1 §7.6.6 p.16 Table 11/Fig 15）。
+///
+/// **认证成功后必须加密发送**（MF1S50 §8.2.4 p.6）—— 本包不做 Crypto1，
+/// 所以认证后调用 HALT 是调用方的错误，驱动会具名拒绝。
+pub fn frame_halt(inout f: Frame) -> u8 {
+  f[0] = PICC_HALT
+  f[1] = PICC_HALT_ARG
+  append_crc(inout f, 2u8)
+}
+
+/// MIFARE Read 帧：`30h` + 块号 + CRC-A，共 4 字节（MF1S50 §12.2 p.23 Table 22）。
+pub fn frame_read(block: u8, inout f: Frame) -> u8 {
+  f[0] = PICC_READ
+  f[1] = block
+  append_crc(inout f, 2u8)
+}
+
+/// MIFARE Write 第一部分：`A0h` + 块号 + CRC-A，共 4 字节（§12.3 p.24 Table 24）。
+pub fn frame_write_part1(block: u8, inout f: Frame) -> u8 {
+  f[0] = PICC_WRITE
+  f[1] = block
+  append_crc(inout f, 2u8)
+}
+
+/// MIFARE Write 第二部分：16 字节数据 + CRC-A，共 18 字节（§12.3 p.24）。
+pub fn frame_write_part2(in data: Block, inout f: Frame) -> u8 {
+  let i: u8 = 0u8
+  while i < BLOCK_BYTES {
+    f[i] = data[i]
+    i = i +% 1u8
+  }
+  append_crc(inout f, BLOCK_BYTES)
+}
+
+/// MFAuthent 的 12 字节 FIFO 布局（§10.3.1.9 p.72）：
+/// `[认证命令 60h/61h, 块地址, 密钥 0..5, UID 0..3]`。
+///
+/// **这不是 RF 帧**：MIFARE Classic 的三遍认证由 MFRC522 的 MFAuthent 状态机完成，
+/// 主机只把这 12 字节写进 FIFO，然后写 `CommandReg = PCD_MFAUTHENT`。
+pub fn auth_fifo(block: u8, key_b: bool, in key: Key, in uid: Uid, inout f: Frame) -> u8 {
+  f[0] = key_cmd(key_b)
+  f[1] = block
+  let i: u8 = 0u8
+  while i < KEY_BYTES {
+    f[2u8 + i] = key[i]
+    i = i +% 1u8
+  }
+  let j: u8 = 0u8
+  while j < UID_BYTES {
+    f[8u8 + j] = uid[j]
+    j = j +% 1u8
+  }
+  AUTH_FIFO_BYTES
+}
+
+// ── 版本寄存器（§9.3.4.8 p.66）──────────────────────────────────────────────
+
+/// MFRC522 1.0 版的 VersionReg 值（p.66）。
+pub const VERSION_1_0: u8 = 0x91
+/// MFRC522 2.0 版的 VersionReg 值（p.66）。
+pub const VERSION_2_0: u8 = 0x92
+/// VersionReg 的高 4 位（'9' = MFRC522；p.66 Table 132）。
+pub const VERSION_CHIPTYPE: u8 = 0x90
+
+/// VersionReg 是否是 MFRC522（高 4 位 9，低 4 位 1 或 2）。
+pub fn version_valid(v: u8) -> bool {
+  (v and 0xF0u8) == VERSION_CHIPTYPE and ((v and 0x0Fu8) == 1u8 or (v and 0x0Fu8) == 2u8)
+}
+
+/// 是否是 2.0 版（0x92）。自检期望表与 1.0 不同（p.82）。
+pub fn version_is_v2(v: u8) -> bool {
+  (v and 0xFFu8) == VERSION_2_0
+}
+
+// ── SAK（Select AcKnowledge）────────────────────────────────────────────────
+
+/// SAK 的 cascade 位（bit2）：1 = 还要做下一级；0 = 已到最后一级（MF0ICU1 p.8；
+/// MF1S50 §8.2.3 p.6）。
+pub const SAK_CASCADE: u8 = 0x04
+/// MIFARE Classic 1K 的 SAK（08h；MF1S50 §9.4 p.17 Table 12）。
+pub const SAK_CLASSIC_1K: u8 = 0x08
+
+/// SAK 是否还要求下一级 cascade（7 字节 UID 卡会置它）。
+pub fn sak_cascade(sak: u8) -> bool {
+  (sak and SAK_CASCADE) != 0u8
+}
+
+/// SAK 是否是 MIFARE Classic 1K（bit3=1 且 bit2=0 的 08h）。
+pub fn sak_classic_1k(sak: u8) -> bool {
+  (sak and 0x0Fu8) == SAK_CLASSIC_1K
+}
+
+// ── PICC 状态机（MF0ICU1 §7.2 p.8–9；MF1S50 Fig 4 p.6）───────────────────────
+
+/// PICC 状态：IDLE（上电/REQA 之前）。
+pub const PICC_STATE_IDLE: u8 = 0
+/// PICC 状态：READY1（CL1 防冲突/选择）。
+pub const PICC_STATE_READY1: u8 = 1
+/// PICC 状态：READY2（CL2 防冲突/选择）。
+pub const PICC_STATE_READY2: u8 = 2
+/// PICC 状态：ACTIVE（已选中，可认证/读写）。
+pub const PICC_STATE_ACTIVE: u8 = 3
+/// PICC 状态：HALT（HLTA 之后，只能被 WUPA 唤醒）。
+pub const PICC_STATE_HALT: u8 = 4
+/// 非法状态/事件。
+pub const PICC_STATE_INVALID: u8 = 0xFF
+
+/// PICC 事件：REQA。
+pub const PICC_EV_REQA: u8 = 0
+/// PICC 事件：WUPA。
+pub const PICC_EV_WUPA: u8 = 1
+/// PICC 事件：ANTICOLLISION。
+pub const PICC_EV_ANTICOLL: u8 = 2
+/// PICC 事件：SELECT（`sak` 参数决定是否还有下一级）。
+pub const PICC_EV_SELECT: u8 = 3
+/// PICC 事件：认证成功。
+pub const PICC_EV_AUTH: u8 = 4
+/// PICC 事件：读块。
+pub const PICC_EV_READ: u8 = 5
+/// PICC 事件：写块。
+pub const PICC_EV_WRITE: u8 = 6
+/// PICC 事件：HALT。
+pub const PICC_EV_HALT: u8 = 7
+
+/// 状态机：给定当前状态、事件与（SELECT 时的）SAK，返回下一状态。
+///
+/// 规则（逐条有出处）：
+///   · IDLE + REQA/WUPA → READY1（MF0ICU1 §7.2.1 p.8）
+///   · HALT + WUPA → READY1；HALT + REQA → **非法**（HALT 只能用 WUPA 唤醒，p.9）
+///   · READY1 + ANTICOLL → READY1（防冲突不改变状态，§7.2.2 p.8）
+///   · READY1 + SELECT：SAK 的 cascade 位 = 1 ⇒ READY2，否则 ACTIVE（§7.2.2/§7.2.3 p.8）
+///   · READY2 + SELECT：cascade 位 = 1 ⇒ READY2（还要下一级），否则 ACTIVE
+///   · ACTIVE + AUTH/READ/WRITE → ACTIVE（认证与读写不改变状态）
+///   · ACTIVE + HALT → HALT（§7.2.4 p.9）
+///   · 其余组合 → `PICC_STATE_INVALID`（**不猜**）
+pub fn picc_next(now: u8, event: u8, sak: u8) -> u8 {
+  if now == PICC_STATE_IDLE {
+    if event == PICC_EV_REQA or event == PICC_EV_WUPA {
+      PICC_STATE_READY1
+    } else {
+      PICC_STATE_INVALID
+    }
+  } else if now == PICC_STATE_HALT {
+    if event == PICC_EV_WUPA {
+      PICC_STATE_READY1
+    } else {
+      PICC_STATE_INVALID
+    }
+  } else if now == PICC_STATE_READY1 {
+    if event == PICC_EV_ANTICOLL {
+      PICC_STATE_READY1
+    } else if event == PICC_EV_SELECT {
+      if sak_cascade(sak) {
+        PICC_STATE_READY2
+      } else {
+        PICC_STATE_ACTIVE
+      }
+    } else {
+      PICC_STATE_INVALID
+    }
+  } else if now == PICC_STATE_READY2 {
+    if event == PICC_EV_ANTICOLL {
+      PICC_STATE_READY2
+    } else if event == PICC_EV_SELECT {
+      if sak_cascade(sak) {
+        PICC_STATE_READY2
+      } else {
+        PICC_STATE_ACTIVE
+      }
+    } else {
+      PICC_STATE_INVALID
+    }
+  } else if now == PICC_STATE_ACTIVE {
+    if event == PICC_EV_AUTH or event == PICC_EV_READ or event == PICC_EV_WRITE {
+      PICC_STATE_ACTIVE
+    } else if event == PICC_EV_HALT {
+      PICC_STATE_HALT
+    } else {
+      PICC_STATE_INVALID
+    }
+  } else {
+    PICC_STATE_INVALID
+  }
+}
+
+// ── 寄存器字的拼装（不夹取；越界位由调用方/测试负责）──────────────────────────
+
+/// ModeReg 字：`TxWaitRF` + `CRCPreset[1:0]`，保留位写 0。
+pub fn mode_word(tx_wait_rf: bool, crc_preset: u8) -> u8 {
+  let v: u8 = crc_preset and MODE_CRC_PRESET_MASK
+  if tx_wait_rf {
+    v = v or MODE_TX_WAIT_RF
+  } else {
+  }
+  v
+}
+
+/// BitFramingReg 字：`TxLastBits[2:0]` + 可选 `StartSend`。
+pub fn bit_framing_word(tx_last_bits: u8, start_send: bool) -> u8 {
+  let v: u8 = tx_last_bits and BIT_FRAMING_TX_LAST_BITS
+  if start_send {
+    v = v or BIT_FRAMING_START_SEND
+  } else {
+  }
+  v
+}
+
+/// TModeReg 字：`TAuto` + `TAutoRestart` + `TPrescaler_Hi[3:0]`，`TGated=00b`。
+pub fn t_mode_word(t_auto: bool, t_auto_restart: bool, prescaler_hi: u8) -> u8 {
+  let v: u8 = prescaler_hi and T_MODE_PRESCALER_HI_MASK
+  if t_auto {
+    v = v or T_MODE_AUTO
+  } else {
+  }
+  if t_auto_restart {
+    v = v or T_MODE_AUTO_RESTART
+  } else {
+  }
+  v
+}
+
+/// 定时器总延时（µs）：`td = (2*TPrescaler+1)*(TReloadVal+1)/13.56MHz`（§8.5 p.32）。
+///
+/// 用 u64 中间值：8191 × 65536 × 1e6 ≈ 5.4e14 > 2^32。
+pub fn timer_delay_us(tprescaler: u16, reload: u16) -> u32 {
+  let ticks: u64 = ((2u64 * (tprescaler as u64)) + 1u64) * ((reload as u64) + 1u64)
+  ((ticks * 1_000_000u64) / 13_560_000u64) as u32
+}
+
+/// 清 ComIrqReg 的写值（等于 `COM_IRQ_CLEAR`，留成函数让调用点自解释）。
+pub fn com_irq_clear() -> u8 {
+  COM_IRQ_CLEAR
+}
+
+/// 清 DivIrqReg 的写值。
+pub fn div_irq_clear() -> u8 {
+  DIV_IRQ_CLEAR
+}
+
+/// FIFOLevelReg 的级别（低 7 位）。
+pub fn fifo_level(v: u8) -> u8 {
+  v and FIFO_LEVEL_MASK
+}
+
+/// BitFramingReg 的 TxLastBits（低 3 位）。
+pub fn tx_last_bits(v: u8) -> u8 {
+  v and BIT_FRAMING_TX_LAST_BITS
+}
+
+/// CollReg 里的冲突位是否有效（`CollPosNotValid=0`）。
+pub fn coll_pos_valid(coll: u8) -> bool {
+  (coll and COLL_POS_NOT_VALID) == 0u8
+}
+
+/// CollReg 里的冲突位置（0 = 第 32 位，1..31 = 第 1..31 位；p.47）。
+pub fn coll_pos(coll: u8) -> u8 {
+  coll and COLL_POS_MASK
+}
+
+// ── 自检的 64 字节期望表（§16.1.1 p.82，逐字节照抄）──────────────────────────
+
+/// MFRC522 **1.0 版**的 64 字节自检结果（p.82）。
+pub const SELFTEST_V1: u8[64] = [
+  0x00u8, 0xC6u8, 0x37u8, 0xD5u8, 0x32u8, 0xB7u8, 0x57u8, 0x5Cu8,
+  0xC2u8, 0xD8u8, 0x7Cu8, 0x4Du8, 0xD9u8, 0x70u8, 0xC7u8, 0x73u8,
+  0x10u8, 0xE6u8, 0xD2u8, 0xAAu8, 0x5Eu8, 0xA1u8, 0x3Eu8, 0x5Au8,
+  0x14u8, 0xAFu8, 0x30u8, 0x61u8, 0xC9u8, 0x70u8, 0xDBu8, 0x2Eu8,
+  0x64u8, 0x22u8, 0x72u8, 0xB5u8, 0xBDu8, 0x65u8, 0xF4u8, 0xECu8,
+  0x22u8, 0xBCu8, 0xD3u8, 0x72u8, 0x35u8, 0xCDu8, 0xAAu8, 0x41u8,
+  0x1Fu8, 0xA7u8, 0xF3u8, 0x53u8, 0x14u8, 0xDEu8, 0x7Eu8, 0x02u8,
+  0xD9u8, 0x0Fu8, 0xB5u8, 0x5Eu8, 0x25u8, 0x1Du8, 0x29u8, 0x79u8,
+]
+
+/// MFRC522 **2.0 版**的 64 字节自检结果（p.82）。
+pub const SELFTEST_V2: u8[64] = [
+  0x00u8, 0xEBu8, 0x66u8, 0xBAu8, 0x57u8, 0xBFu8, 0x23u8, 0x95u8,
+  0xD0u8, 0xE3u8, 0x0Du8, 0x3Du8, 0x27u8, 0x89u8, 0x5Cu8, 0xDEu8,
+  0x9Du8, 0x3Bu8, 0xA7u8, 0x00u8, 0x21u8, 0x5Bu8, 0x89u8, 0x82u8,
+  0x51u8, 0x3Au8, 0xEBu8, 0x02u8, 0x0Cu8, 0xA5u8, 0x00u8, 0x49u8,
+  0x7Cu8, 0x84u8, 0x4Du8, 0xB3u8, 0xCCu8, 0xD2u8, 0x1Bu8, 0x81u8,
+  0x5Du8, 0x48u8, 0x76u8, 0xD5u8, 0x71u8, 0x61u8, 0x21u8, 0xA9u8,
+  0x86u8, 0x96u8, 0x83u8, 0x38u8, 0xCFu8, 0x9Du8, 0x5Bu8, 0x6Du8,
+  0xDCu8, 0x15u8, 0xBAu8, 0x3Eu8, 0x7Du8, 0x95u8, 0x03u8, 0x2Fu8,
+]
+
+/// 自检期望表的第 `i` 字节；版本不认识或 `i >= 64` ⇒ `0xFF`（**不夹取**）。
+pub fn selftest_byte(version: u8, i: u8) -> u8 {
+  if i >= SELFTEST_BYTES {
+    0xFFu8
+  } else if version_is_v2(version) {
+    SELFTEST_V2[i]
+  } else if version == VERSION_1_0 {
+    SELFTEST_V1[i]
+  } else {
+    0xFFu8
+  }
+}
+
+// ── 语言级单元测试（`zl test`；纯计算，不需要任何硬件）──────────────────────
+
+test "SPI 地址字节：读 = 0x80|(reg<<1)、写 = reg<<1，bit0 恒 0；越界 0x3F 之外 ⇒ 0xFF" {
+  assert reg_valid(0x00u8) == true
+  assert reg_valid(0x3Fu8) == true
+  assert reg_valid(0x40u8) == false
+  assert reg_valid(0xFFu8) == false
+  // CommandReg 0x01：读 0x82、写 0x02
+  assert read_addr(0x01u8) == 0x82u8
+  assert write_addr(0x01u8) == 0x02u8
+  // VersionReg 0x37：读 0xEE、写 0x6E
+  assert read_addr(0x37u8) == 0xEEu8
+  assert write_addr(0x37u8) == 0x6Eu8
+  // FIFODataReg 0x09：读 0x92、写 0x12
+  assert read_addr(0x09u8) == 0x92u8
+  assert write_addr(0x09u8) == 0x12u8
+  // 读地址 bit7 恒 1、写地址 bit7 恒 0、两者 bit0 恒 0
+  assert (read_addr(0x00u8) and 0x80u8) == 0x80u8
+  assert (write_addr(0x3Fu8) and 0x80u8) == 0x00u8
+  assert (read_addr(0x2Au8) and 0x01u8) == 0x00u8
+  assert (write_addr(0x2Au8) and 0x01u8) == 0x00u8
+  // 越界
+  assert read_addr(0x40u8) == ADDR_INVALID
+  assert write_addr(0xFFu8) == ADDR_INVALID
+}
+
+test "寄存器表：地址/复位值与 Table 20、p.36–37 一致；xx 的寄存器 reset_defined=false" {
+  assert REG_COMMAND == 0x01u8
+  assert REG_COM_IRQ == 0x04u8
+  assert REG_ERROR == 0x06u8
+  assert REG_FIFO_DATA == 0x09u8
+  assert REG_FIFO_LEVEL == 0x0Au8
+  assert REG_BIT_FRAMING == 0x0Du8
+  assert REG_MODE == 0x11u8
+  assert REG_TX_CONTROL == 0x14u8
+  assert REG_TX_ASK == 0x15u8
+  assert REG_T_MODE == 0x2Au8
+  assert REG_T_PRESCALER == 0x2Bu8
+  assert REG_T_RELOAD_H == 0x2Cu8
+  assert REG_T_RELOAD_L == 0x2Du8
+  assert REG_AUTO_TEST == 0x36u8
+  assert REG_VERSION == 0x37u8
+  // 复位值：CommandReg 20h、ComIrq 14h、Status1 21h、Mode 3Fh、TxControl 80h、
+  //         AutoTest 40h、SerialSpeed EBh、CRCResult FFh
+  assert reset_value(REG_COMMAND) == 0x20u8
+  assert reset_value(REG_COM_IRQ) == 0x14u8
+  assert reset_value(REG_STATUS1) == 0x21u8
+  assert reset_value(REG_MODE) == 0x3Fu8
+  assert reset_value(REG_TX_CONTROL) == 0x80u8
+  assert reset_value(REG_AUTO_TEST) == 0x40u8
+  assert reset_value(REG_SERIAL_SPEED) == 0xEBu8
+  assert reset_value(REG_CRC_RESULT_MSB) == 0xFFu8
+  // xx 的寄存器：FIFODataReg、CollReg、TCounterValReg、VersionReg
+  assert reset_defined(REG_FIFO_DATA) == false
+  assert reset_defined(REG_COLL) == false
+  assert reset_defined(REG_T_COUNTER_H) == false
+  assert reset_defined(REG_VERSION) == false
+  assert reset_defined(REG_COMMAND) == true
+  assert reset_value(0x00u8) == 0x00u8
+  assert reset_value(0x3Cu8) == 0xFFu8
+  assert reset_value(0x3Eu8) == 0x03u8
+}
+
+test "命令集：Table 149 p.70 的十个命令码；保留的 0101/0110/1001 具名非法" {
+  assert PCD_IDLE == 0x00u8
+  assert PCD_MEM == 0x01u8
+  assert PCD_GENERATE_RANDOM_ID == 0x02u8
+  assert PCD_CALCCRC == 0x03u8
+  assert PCD_TRANSMIT == 0x04u8
+  assert PCD_NO_CMD_CHANGE == 0x07u8
+  assert PCD_RECEIVE == 0x08u8
+  assert PCD_TRANSCEIVE == 0x0Cu8
+  assert PCD_MFAUTHENT == 0x0Eu8
+  assert PCD_SOFTRESET == 0x0Fu8
+  assert command_valid(PCD_IDLE) == true
+  assert command_valid(PCD_SOFTRESET) == true
+  assert command_valid(0x05u8) == false
+  assert command_valid(0x06u8) == false
+  assert command_valid(0x09u8) == false
+  assert command_valid(0x0Du8) == false
+  assert command_valid(0x0Fu8) == true
+}
+
+test "CRC-A：多项式 0x1021、初值 0x6363；123456789 ⇒ 0xA16F（独立 C 实算）" {
+  assert CRC_A_POLY == 0x1021u16
+  assert CRC_A_INIT == 0x6363u16
+  // 空串 = 初值
+  let f: Frame = 0
+  assert crc_a(f, 0u8) == 0x6363u16
+  // "123456789"（9 字节）
+  let g: Frame = 0
+  g[0] = 0x31u8
+  g[1] = 0x32u8
+  g[2] = 0x33u8
+  g[3] = 0x34u8
+  g[4] = 0x35u8
+  g[5] = 0x36u8
+  g[6] = 0x37u8
+  g[7] = 0x38u8
+  g[8] = 0x39u8
+  assert crc_a(g, 9u8) == 0xA16Fu16
+  // 逐字节喂与整段喂一致
+  assert crc_a_byte(crc_a_byte(CRC_A_INIT, 0x31u8), 0x32u8) == crc_a(g, 2u8)
+  // 预置值编码（p.48 Table 56）
+  assert crc_preset_code(0x0000u16) == 0u8
+  assert crc_preset_code(0x6363u16) == 1u8
+  assert crc_preset_code(0xA671u16) == 2u8
+  assert crc_preset_code(0xFFFFu16) == 3u8
+  assert crc_preset_code(0x1234u16) == 0xFFu8
+}
+
+test "CRC 追加/校验：低字节在前（C0 C1），crc_ok 反向可判；逐字节固定向量" {
+  // SELECT 帧 93 70 DE AD BE EF 22 的 CRC = 0x3114 ⇒ 追加 0x14 0x31
+  let u: Uid = 0
+  u[0] = 0xDEu8
+  u[1] = 0xADu8
+  u[2] = 0xBEu8
+  u[3] = 0xEFu8
+  let f: Frame = 0
+  assert frame_select(u, f) == 9u8
+  assert f[0] == 0x93u8
+  assert f[1] == 0x70u8
+  assert f[2] == 0xDEu8
+  assert f[3] == 0xADu8
+  assert f[4] == 0xBEu8
+  assert f[5] == 0xEFu8
+  assert f[6] == 0x22u8 // BCC = DE^AD^BE^EF
+  assert f[7] == 0x14u8 // CRC 低字节
+  assert f[8] == 0x31u8 // CRC 高字节
+  assert crc_ok(f, 7u8) == true
+  // 改一个字节 ⇒ 不再通过
+  f[2] = 0xDFu8
+  assert crc_ok(f, 7u8) == false
+}
+
+test "BCC：UID0..UID3 逐字节 XOR；DE AD BE EF ⇒ 22，04 11 22 33 ⇒ 04" {
+  let a: Uid = 0
+  a[0] = 0xDEu8
+  a[1] = 0xADu8
+  a[2] = 0xBEu8
+  a[3] = 0xEFu8
+  assert uid_bcc(a) == 0x22u8
+  assert bcc4(0xDEu8, 0xADu8, 0xBEu8, 0xEFu8) == 0x22u8
+  assert bcc_ok(a, 0x22u8) == true
+  assert bcc_ok(a, 0x23u8) == false
+  let b: Uid = 0
+  b[0] = 0x04u8
+  b[1] = 0x11u8
+  b[2] = 0x22u8
+  b[3] = 0x33u8
+  assert uid_bcc(b) == 0x04u8
+  // 全 0 的 UID ⇒ BCC 0
+  let z: Uid = 0
+  assert uid_bcc(z) == 0x00u8
+}
+
+test "REQA/WUPA/ANTICOLL 帧：26h 与 52h 是 1 字节短帧，93h 20h 是 2 字节" {
+  let f: Frame = 0
+  assert frame_reqa(f) == 1u8
+  assert f[0] == 0x26u8
+  assert frame_wupa(f) == 1u8
+  assert f[0] == 0x52u8
+  assert frame_anticoll(f) == 2u8
+  assert f[0] == 0x93u8
+  assert f[1] == 0x20u8
+  // 短帧：TxLastBits=7；普通帧：TxLastBits=0
+  assert bit_framing_word(7u8, false) == 0x07u8
+  assert bit_framing_word(7u8, true) == 0x87u8
+  assert bit_framing_word(0u8, true) == 0x80u8
+}
+
+test "SELECT 帧：93h 70h + 4 字节 UID + BCC + CRC = 9 字节；CRC 逐字节固定" {
+  let u: Uid = 0
+  u[0] = 0x04u8
+  u[1] = 0x11u8
+  u[2] = 0x22u8
+  u[3] = 0x33u8
+  let f: Frame = 0
+  assert frame_select(u, f) == 9u8
+  assert f[0] == 0x93u8
+  assert f[1] == 0x70u8
+  assert f[2] == 0x04u8
+  assert f[3] == 0x11u8
+  assert f[4] == 0x22u8
+  assert f[5] == 0x33u8
+  assert f[6] == 0x04u8
+  assert f[7] == 0x0Du8
+  assert f[8] == 0xE7u8
+  assert crc_ok(f, 7u8) == true
+}
+
+test "HALT/READ/WRITE 帧：50h 00h + CRC；30h+块号+CRC；A0h+块号+CRC 与 16 字节+CRC" {
+  // HALT = 50 00 03 0C（CRC 0x0C03，低字节 03 在前）
+  let h: Frame = 0
+  assert frame_halt(h) == 4u8
+  assert h[0] == 0x50u8
+  assert h[1] == 0x00u8
+  assert h[2] == 0x03u8
+  assert h[3] == 0x0Cu8
+  // READ = 30 04 AD 47（块 4，CRC 0x47AD）
+  let r: Frame = 0
+  assert frame_read(0x04u8, r) == 4u8
+  assert r[0] == 0x30u8
+  assert r[1] == 0x04u8
+  assert r[2] == 0xADu8
+  assert r[3] == 0x47u8
+  // WRITE 第一部分 = A0 04 46 5F（CRC 0x5F46）
+  let w1: Frame = 0
+  assert frame_write_part1(0x04u8, w1) == 4u8
+  assert w1[0] == 0xA0u8
+  assert w1[1] == 0x04u8
+  assert w1[2] == 0x46u8
+  assert w1[3] == 0x5Fu8
+  // WRITE 第二部分 = 16 字节 00..FF 的序列？不：用 00 11 .. FF 那 16 个值，CRC 0x6401
+  let d: Block = 0
+  d[0] = 0x00u8
+  d[1] = 0x11u8
+  d[2] = 0x22u8
+  d[3] = 0x33u8
+  d[4] = 0x44u8
+  d[5] = 0x55u8
+  d[6] = 0x66u8
+  d[7] = 0x77u8
+  d[8] = 0x88u8
+  d[9] = 0x99u8
+  d[10] = 0xAAu8
+  d[11] = 0xBBu8
+  d[12] = 0xCCu8
+  d[13] = 0xDDu8
+  d[14] = 0xEEu8
+  d[15] = 0xFFu8
+  let w2: Frame = 0
+  assert frame_write_part2(d, w2) == 18u8
+  assert w2[0] == 0x00u8
+  assert w2[15] == 0xFFu8
+  assert w2[16] == 0x01u8
+  assert w2[17] == 0x64u8
+  assert crc_ok(w2, 16u8) == true
+}
+
+test "auth_fifo：12 字节 = 60h/61h + 块号 + 6 字节密钥 + 4 字节 UID（p.72）" {
+  let k: Key = 0
+  k[0] = 0xFFu8
+  k[1] = 0xFFu8
+  k[2] = 0xFFu8
+  k[3] = 0xFFu8
+  k[4] = 0xFFu8
+  k[5] = 0xFFu8
+  let u: Uid = 0
+  u[0] = 0xDEu8
+  u[1] = 0xADu8
+  u[2] = 0xBEu8
+  u[3] = 0xEFu8
+  let f: Frame = 0
+  assert auth_fifo(0x04u8, false, k, u, f) == 12u8
+  assert AUTH_FIFO_BYTES == 12u8
+  assert f[0] == 0x60u8
+  assert f[1] == 0x04u8
+  assert f[2] == 0xFFu8
+  assert f[7] == 0xFFu8
+  assert f[8] == 0xDEu8
+  assert f[9] == 0xADu8
+  assert f[10] == 0xBEu8
+  assert f[11] == 0xEFu8
+  // Key B ⇒ 61h
+  let g: Frame = 0
+  assert auth_fifo(0x08u8, true, k, u, g) == 12u8
+  assert g[0] == 0x61u8
+  assert key_cmd(false) == 0x60u8
+  assert key_cmd(true) == 0x61u8
+}
+
+test "块号：MIFARE Classic 1K 是 64 块（0..63），64/255 具名非法（不夹到 63）" {
+  assert BLOCK_MAX_1K == 63u8
+  assert SECTORS_1K == 16u8
+  assert BLOCKS_PER_SECTOR == 4u8
+  assert EEPROM_1K_BYTES == 1024u16
+  assert block_valid_1k(0u8) == true
+  assert block_valid_1k(63u8) == true
+  assert block_valid_1k(64u8) == false
+  assert block_valid_1k(255u8) == false
+}
+
+test "版本：91h = 1.0、92h = 2.0；90h/93h/00h 具名非法；高 4 位是 chiptype 9" {
+  assert VERSION_1_0 == 0x91u8
+  assert VERSION_2_0 == 0x92u8
+  assert version_valid(0x91u8) == true
+  assert version_valid(0x92u8) == true
+  assert version_valid(0x90u8) == false
+  assert version_valid(0x93u8) == false
+  assert version_valid(0x00u8) == false
+  assert version_is_v2(0x92u8) == true
+  assert version_is_v2(0x91u8) == false
+}
+
+test "PICC 状态机：IDLE→READY1→(SAK cascade)→READY2→ACTIVE→HALT；非法组合 0xFF" {
+  assert picc_next(PICC_STATE_IDLE, PICC_EV_REQA, 0u8) == PICC_STATE_READY1
+  assert picc_next(PICC_STATE_IDLE, PICC_EV_WUPA, 0u8) == PICC_STATE_READY1
+  assert picc_next(PICC_STATE_IDLE, PICC_EV_SELECT, 0u8) == PICC_STATE_INVALID
+  assert picc_next(PICC_STATE_READY1, PICC_EV_ANTICOLL, 0u8) == PICC_STATE_READY1
+  // SAK 04h（cascade=1）⇒ 还要 CL2
+  assert picc_next(PICC_STATE_READY1, PICC_EV_SELECT, 0x04u8) == PICC_STATE_READY2
+  // SAK 08h（Classic 1K，cascade=0）⇒ ACTIVE
+  assert picc_next(PICC_STATE_READY1, PICC_EV_SELECT, 0x08u8) == PICC_STATE_ACTIVE
+  assert picc_next(PICC_STATE_READY2, PICC_EV_SELECT, 0x00u8) == PICC_STATE_ACTIVE
+  assert picc_next(PICC_STATE_ACTIVE, PICC_EV_AUTH, 0u8) == PICC_STATE_ACTIVE
+  assert picc_next(PICC_STATE_ACTIVE, PICC_EV_READ, 0u8) == PICC_STATE_ACTIVE
+  assert picc_next(PICC_STATE_ACTIVE, PICC_EV_WRITE, 0u8) == PICC_STATE_ACTIVE
+  assert picc_next(PICC_STATE_ACTIVE, PICC_EV_HALT, 0u8) == PICC_STATE_HALT
+  // HALT 只能被 WUPA 唤醒（p.9）
+  assert picc_next(PICC_STATE_HALT, PICC_EV_REQA, 0u8) == PICC_STATE_INVALID
+  assert picc_next(PICC_STATE_HALT, PICC_EV_WUPA, 0u8) == PICC_STATE_READY1
+  // 未知状态/事件不猜
+  assert picc_next(0x7Fu8, PICC_EV_REQA, 0u8) == PICC_STATE_INVALID
+  assert picc_next(PICC_STATE_ACTIVE, 0x7Fu8, 0u8) == PICC_STATE_INVALID
+  // SAK 判据
+  assert sak_cascade(0x04u8) == true
+  assert sak_cascade(0x08u8) == false
+  assert sak_classic_1k(0x08u8) == true
+  assert sak_classic_1k(0x00u8) == false
+}
+
+test "定时器：13.56 MHz、td=(2*TP+1)*(reload+1)/13.56M；TP=169/reload=999 ⇒ 25 ms" {
+  // p.32 的例子：25 µs 需要 339 个时钟、TPrescaler=169
+  assert timer_delay_us(169u16, 0u16) == 25u32
+  // 1000 个 25 µs 时间片 = 25 ms
+  assert timer_delay_us(169u16, 999u16) == 25_000u32
+  // 最大档：TP=4095、reload=65535 ⇒ 39.59 s（p.32 的 Equation 6），整数部分 39_590_000 µs？
+  // 精确值 = (8191*65536)/13.56e6 s = 39.59 s；µs 取整 = 39_591_609（手册写 39.59 s）
+  let max_us: u32 = timer_delay_us(4095u16, 65535u16)
+  assert max_us > 39_500_000u32
+  assert max_us < 39_700_000u32
+  // 寄存器字
+  assert t_mode_word(true, false, 0u8) == 0x80u8
+  assert t_mode_word(false, false, 0x0Au8) == 0x0Au8
+  assert mode_word(true, 1u8) == 0x21u8
+  assert mode_word(false, 0u8) == 0x00u8
+  assert mode_word(true, 0xFFu8) == 0x23u8 // 只取低 2 位 ⇒ 11b
+}
+
+test "位域：IRQ/Error/Status2/FIFO/冲突位置逐位对页（p.39–47）" {
+  assert COM_IRQ_CLEAR == 0x7Fu8
+  assert (COM_IRQ_TX or COM_IRQ_RX or COM_IRQ_IDLE or COM_IRQ_TIMER) == 0x71u8
+  assert COM_IRQ_DONE == 0x23u8
+  assert ERROR_COLL == 0x08u8
+  assert ERROR_CRC == 0x04u8
+  assert ERROR_PARITY == 0x02u8
+  assert ERROR_PROTOCOL == 0x01u8
+  assert STATUS2_CRYPTO1 == 0x08u8
+  assert FIFO_FLUSH == 0x80u8
+  assert fifo_level(0xC5u8) == 0x45u8
+  assert tx_last_bits(0x87u8) == 0x07u8
+  // CollPos：0 = 第 32 位，1 = 第 1 位，8 = 第 8 位（p.47）
+  assert coll_pos_valid(0x08u8) == true
+  assert coll_pos(0x08u8) == 0x08u8
+  assert coll_pos_valid(0x28u8) == false
+  // TxControl 的天线位
+  assert TX_CONTROL_ANTENNA_ON == 0x03u8
+  assert TX_ASK_FORCE_100 == 0x40u8
+  // 定时器/AutoTest 的位
+  assert T_MODE_AUTO == 0x80u8
+  assert AUTO_TEST_SELFTEST == 0x09u8
+}
+
+test "自检期望表：1.0/2.0 首尾四个字节逐字节；长度 64；未知版本 ⇒ 0xFF" {
+  assert SELFTEST_BYTES == 64u8
+  assert selftest_byte(0x91u8, 0u8) == 0x00u8
+  assert selftest_byte(0x91u8, 1u8) == 0xC6u8
+  assert selftest_byte(0x91u8, 62u8) == 0x29u8
+  assert selftest_byte(0x91u8, 63u8) == 0x79u8
+  assert selftest_byte(0x92u8, 0u8) == 0x00u8
+  assert selftest_byte(0x92u8, 1u8) == 0xEBu8
+  assert selftest_byte(0x92u8, 62u8) == 0x03u8
+  assert selftest_byte(0x92u8, 63u8) == 0x2Fu8
+  assert selftest_byte(0x91u8, 64u8) == 0xFFu8
+  assert selftest_byte(0x00u8, 0u8) == 0xFFu8
+  // 两张表不一样（否则"按版本选表"就是假的）
+  assert selftest_byte(0x91u8, 1u8) != selftest_byte(0x92u8, 1u8)
+}
+
+test "常量对照：命令码之外的卡侧命令 95h/50h/30h/A0h/60h/61h 与 Table 9 p.15 一致" {
+  assert PICC_CL1 == 0x93u8
+  assert PICC_CL2 == 0x95u8
+  assert PICC_NVB_ANTICOLL == 0x20u8
+  assert PICC_NVB_SELECT == 0x70u8
+  assert PICC_REQA == 0x26u8
+  assert PICC_WUPA == 0x52u8
+  assert PICC_HALT == 0x50u8
+  assert PICC_HALT_ARG == 0x00u8
+  assert PICC_AUTH_KEY_A == 0x60u8
+  assert PICC_AUTH_KEY_B == 0x61u8
+  assert PICC_READ == 0x30u8
+  assert PICC_WRITE == 0xA0u8
+  assert PICC_ACK == 0x0Au8
+}

@@ -1,0 +1,11 @@
+[package]
+name        = "w25q64-jedec"
+version     = "0.1.0"
+kind        = "app"
+description = "winbond/w25q64 最小示例：读 JEDEC ID 并等到 BUSY 落（带片选脚）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"winbond/w25q64" = { path = "../../packages/driver/winbond/w25q64" }

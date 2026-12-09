@@ -1,0 +1,22 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "siliconlabs/ezr32hg320f32r60"
+target = "zhul/cortex-m0plus"
+cpu = "cortex-m0plus"
+has_thumb2 = false
+has_hw_divide = false
+has_fpu = false
+has_bitband = false
+
+[community]
+# 社区支持包：只填有出处的字段；缺的一律点名写缺，绝不猜（见 spec/community-packages.json）
+# missing = 本 chip.toml 里**缺出处**的键；unverified = 有值但上游来源不可靠的键
+missing = ["cpu_hz", "flash_len", "flash_origin", "max_sysclk_hz", "pin.*", "ram_len", "ram_origin"]
+importer = "tools/import-cmsis-svd.py"
+svd_url = "https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/SiliconLabs/Series0/EZR32HG/EZR32HG320F32R60.svd"
+svd_ref = "c65f8551e57c770344d229dcaa0bf838fa29aff4"
+svd_sha256 = "5bcd10f813aa6cbe2c66920a68498824750853a3c273dcdee95ed77d6b20308e"
+license = "SPDX: Zlib（SVD 文件内 <licenseText>）"
+unverified = []
+unparsed = []

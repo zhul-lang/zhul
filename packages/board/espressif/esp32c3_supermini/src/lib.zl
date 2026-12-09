@@ -1,0 +1,23 @@
+// espressif/esp32c3_supermini —— 板级包：把芯片引脚绑成**板级名字**（spec/packages.md §3）
+//
+// 事实来源（逐条见同目录 SOURCE）：
+//   • GPIO8 = 板载 LED（多数 SuperMini 版本是**低电平点亮**的普通 LED）
+//   • GPIO9 = BOOT 按键（按下接低；ESP32-C3 的 strapping 脚）
+//   • GPIO21/GPIO20 = U0TXD/U0RXD（USB-C 直连的是芯片内置 USB Serial/JTAG，不是 UART0）
+//
+// **缺来源的一条都不写**：
+// ① 不声明 WS2812 —— 不确定你的版本是普通 LED 还是 WS2812（两者驱动完全不同）；
+// ② 不把排针脚绑成 PWM —— "哪一脚接了什么"是板级事实，没有原理图/实测就不写
+//    （对比：DevKitM-1 是**官方板**，它的 IO2 在官方用户指南的排针表里 ⇒ 那边绑了 pwm1）。
+
+import "espressif/esp32c3" as chip
+
+// 板载 LED：多数 SuperMini 版本低电平点亮 ⇒ active_low = true。
+// 若你的板子是高电平点亮，把这里改成 `Gpio.Output`（并把实测结论写进 SOURCE）。
+pub periph led1: Gpio.Output(active_low = true) on chip.gpio8
+
+// BOOT 按键：按下把 GPIO9 拉低（上拉输入）
+pub periph btn1: Gpio.InputPullUp on chip.gpio9
+
+// UART0：U0TXD/U0RXD 引到排针（接 USB-TTL 就能用）
+pub periph uart1: Uart on chip.gpio21

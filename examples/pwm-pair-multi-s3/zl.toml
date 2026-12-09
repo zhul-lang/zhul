@@ -1,0 +1,13 @@
+# ESP32-S3 多对互补 PWM（MCPWM0 三对：同频共享 timer + 独立频率各用一个 timer）。
+[package]
+name        = "examples/pwm-pair-multi-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 多对互补 PWM：3 对 PwmPair（MCPWM 多对/多模块，最多 6 对）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "mcpwm", "pwm", "deadtime"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

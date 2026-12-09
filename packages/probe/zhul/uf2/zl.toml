@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/uf2"
+version     = "0.1.0"
+kind        = "probe"
+description = "RP2040 / RP2350 的 UF2 探针：把固件打成 app.uf2，拖进 BOOTSEL 大容量盘即烧，不需要任何 host 工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["uf2", "rp2040", "rp2350", "pico", "probe"]

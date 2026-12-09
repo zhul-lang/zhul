@@ -1,0 +1,13 @@
+# ESP32-S3 互补 PWM（MCPWM0 一对：主输出 + 互补输出 + 硬件死区）。
+[package]
+name        = "examples/pwm-pair-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 互补 PWM：PwmPair + MCPWM0 一对 + 硬件死区（500 ns，20 kHz）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "mcpwm", "pwm", "deadtime"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

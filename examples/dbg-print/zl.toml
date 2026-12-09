@@ -1,0 +1,12 @@
+[package]
+name        = "dbg-print"
+version     = "0.1.0"
+kind        = "app"
+description = "调试打印（R13）示例：dbg.println / dbg.print_hex / dbg.dropped ，逐字节可断言"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["dbg", "uart", "debug"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }

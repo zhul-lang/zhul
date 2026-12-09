@@ -1,0 +1,12 @@
+[package]
+name = "zl-avr-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "极简 AVR（ATmega328P）指令解释器：只为 zl-cgen-avr 实际发射的指令而写，把后端的\"形状断言\"升级成\"语义真跑\""
+
+[dependencies]
+
+[lints]
+workspace = true

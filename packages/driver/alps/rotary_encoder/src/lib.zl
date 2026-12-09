@@ -1,0 +1,429 @@
+// alps/rotary_encoder —— EC11 类增量式旋转编码器（A/B 两相正交，轮询式）
+//
+// 协议（器件事实，逐条来自同目录 vendor/ 的两份 ALPS 公开资料；页码与 SHA-256 见 SOURCE）：
+//   · 输出是 **两相 A 和 B**（EC11E18244AU 数据手册 p.1「Output signal: Two phase A
+//     and B」；EC11E 系列目录 p.1 同句）；两相的**波形图**在 p.2「Output Wave」。
+//   · 方向由**正交相位**决定：本包在 **A 相上升沿**采样 B 的电平 —— B 为低 ⇒ `delta +1`
+//     （记为顺时针 CW，A 领先 B）；B 为高 ⇒ `delta -1`（逆时针 CCW，B 领先 A）。
+//     ALPS 只给两相波形、不给「哪边是 CW」的文字 ⇒ **符号是本包的约定**，应用侧要反号
+//     取负即可（例如 `state.pos = 0i32 -% state.delta[DELTA]`）。
+//   · **去抖窗口有出处**：EC11E18244AU 数据手册 p.3「Sliding Noise」原文
+//     「At R=5kΩ Chattering: 3ms max. Bounce: 2ms max.」⇒ 本包默认窗口
+//     `DEBOUNCE_US = 3000`（取两个数里大的那个，覆盖 Bounce 2ms 与 Chattering 3ms）。
+//     窗口可通过 `st[ST_DEBOUNCE_US]` 配置（1..50000µs；0 = 默认）——
+//     型号/电路不同（上拉、RC 滤波）时抖动时间会变，这个旋钮是显式的，不是隐藏常量。
+//   · 型号相关的**脉冲/定位点**：EC11E15204A3 目录 p.1 标「Number of detent 30 /
+//     Number of pulse 15」⇒ 按字面是 2 个定位点对应 1 个脉冲周期。本包**按 A 上升沿
+//     计 1 个计数**（一个脉冲周期 = 1），不把「定位点」写死进驱动；两者在真器件上的
+//     相位对应**未验证**（见 README）。电气额定 10mA 5V DC、工作寿命 15000 周期也在
+//     p.1，本包不碰电源与机械寿命。
+//
+// 轮询式语义（每次都读两相并累加 delta）：
+//   · `update(a, b, inout st, inout delta)` 读一次 A/B、按状态机判断；
+//   · `poll(...)` 是同义入口（名字对齐"轮询"的说法），实现直接调 `update`；
+//   · **不静默丢事件**：每个 A 上升沿只有两种归宿 —— 被接受（delta ±1）或判为抖动
+//     （`st[ST_BOUNCED]` +1，返回 `BOUNCED`）；**两相在同一个轮询间隔里都变了**
+//     （正交状态机里的斜跳/非法迁移，方向不可判定）⇒ **明确忽略**并计入
+//     `st[ST_AMBIGUOUS]`（不猜 +1/−1，也不静默丢）。A 下降沿与只动 B 的变化**按协议
+//     不是步进事件**，明确忽略（不是丢掉了一个"计数"）。两次调用之间的一个**完整**
+//     相位步（A 升又降）在轮询下看不到 —— 这是轮询式接口的固有边界：调用周期必须
+//     短于最短步进间隔（README「边界」一节点名）。
+//   · **BAD_ARG 不动任何状态**：`st[ST_DEBOUNCE_US]` 非 0 且不在 `[1, 50000]` 时立刻
+//     返回，不读引脚、不改 `st`、不改 `delta`。
+//
+// 状态由调用方持有（`St = u32[7]` + `Delta = i32[1]`），**包静态 RAM = 0**。
+//
+// ⚠️ **真器件一律未验证**：本机没有 EC11 编码器、没有逻辑分析仪。宿主档用
+//   「假 GPIO 依次给两相电平 + 假微秒时钟推进」断言正反转、抖动窗口与边界；
+//   真机档只证明能编进固件（`llvm-nm -u` 空、包静态 RAM 0）。真板上的触点抖动
+//   分布、上拉/RC 后的边沿、机械定位与脉冲的相位关系都没有硅上数据。
+//
+// 语言层限制（如实登记）：`inout` 只支持**数组**（E3001）⇒ `delta` 用
+// `i32[1]` 包一层、下标 `DELTA`（语义仍是"每次调用累加"），`St` 同样是调用方持有的数组。
+
+// ── 状态码（具名；不是布尔）───────────────────────────────────────────────
+pub const OK: u8 = 0
+/// 这个 A 上升沿落在去抖窗口内 ⇒ 判为抖动：**不改变 delta**，但 `st[ST_BOUNCED]` +1。
+pub const BOUNCED: u8 = 1
+/// `st[ST_DEBOUNCE_US]` 非法（非 0 且不在 `[MIN_DEBOUNCE_US, MAX_DEBOUNCE_US]`）。
+pub const BAD_ARG: u8 = 2
+
+// ── 下标与常量 ────────────────────────────────────────────────────────────
+/// `Delta[DELTA]`：累计的步数（i32；顺时针 +，逆时针 −）。
+pub const DELTA: u8 = 0
+/// `St[ST_LAST_A]`：上一次看到的 A 电平（0/1）。
+pub const ST_LAST_A: u8 = 0
+/// `St[ST_LAST_B]`：上一次看到的 B 电平（0/1；诊断用，方向在 A 上升沿现读 B）。
+pub const ST_LAST_B: u8 = 1
+/// `St[ST_LAST_EDGE_US]`：上一次**被接受**的 A 上升沿时刻（µs，`us_now()` 同一时基）。
+pub const ST_LAST_EDGE_US: u8 = 2
+/// `St[ST_BOUNCED]`：被判为抖动的 A 上升沿个数（u32，回绕累加）。
+pub const ST_BOUNCED: u8 = 3
+/// `St[ST_PRIMED]`：0 = 还没调用过；1 = 已建立初始状态、还没接受过边沿；
+/// 2 = 至少接受过一个边沿（`ST_LAST_EDGE_US` 有效）。
+pub const ST_PRIMED: u8 = 4
+/// `St[ST_DEBOUNCE_US]`：去抖窗口（µs）。0 = 用 `DEBOUNCE_US`。
+pub const ST_DEBOUNCE_US: u8 = 5
+/// `St[ST_AMBIGUOUS]`：两相在同一个轮询间隔里都变了的次数（斜跳/非法迁移，明确忽略）。
+pub const ST_AMBIGUOUS: u8 = 6
+
+/// 驱动状态仓（调用方持有；7 × u32 = 28 字节，包静态 RAM 0）。
+pub type St = u32[7]
+/// 累计步数输出（i32；`DELTA` 下标）。
+pub type Delta = i32[1]
+
+// 仅本文件末尾 `test` 块 `bind` 用（不被应用继承）：A/B 两相都是输入脚
+// （EC11 的公共端接 GND，A/B 各经上拉电阻到 VCC；ALPS 数据手册 p.2 的典型电路）。
+// 测试里 `bind a = FakeGpio()` / `bind b = FakeGpio()` 换掉它们；真正的引脚由
+// **应用**绑（见 examples/rotary-encoder）。
+periph a: Gpio.Input
+periph b: Gpio.Input
+
+/// 默认去抖窗口 3 ms：ALPS EC11E18244AU 数据手册 p.3「Sliding Noise」——
+/// 「At R=5kΩ Chattering: 3ms max. Bounce: 2ms max.」取较大者。
+pub const DEBOUNCE_US: u32 = 3_000
+/// 可配置窗口的下限：1µs（0 是"用默认"，不能表达"完全不去抖"）。
+pub const MIN_DEBOUNCE_US: u32 = 1
+/// 可配置窗口的上限：50 ms（再大就会把正常旋转也判成抖动）。
+pub const MAX_DEBOUNCE_US: u32 = 50_000
+
+/// 配置的去抖窗口是否合法（0 = 默认；否则必须在具名区间内）。
+pub fn debounce_ok(t: u32) -> bool {
+  t == 0u32 or (t >= MIN_DEBOUNCE_US and t <= MAX_DEBOUNCE_US)
+}
+
+/// 实际使用的去抖窗口（`st[ST_DEBOUNCE_US]` 已经在 `update` 里先校验过）。
+pub fn debounce_us(st: St) -> u32 {
+  let t: u32 = st[ST_DEBOUNCE_US]
+  if t == 0u32 {
+    DEBOUNCE_US
+  } else {
+    t
+  }
+}
+
+/// 轮询一次：读 A/B，按 **A 上升沿时 B 的电平**判定方向，累加到 `delta[DELTA]`。
+///
+/// 返回 `OK`（没有步进事件，或接受了一个步进）/ `BOUNCED`（落在去抖窗口内的 A 上升沿，
+/// 已计入 `st[ST_BOUNCED]`）/ `BAD_ARG`（去抖窗口配置非法；不读引脚、不改状态）。
+///
+/// 首次调用只建立 `st[ST_LAST_A]`/`st[ST_LAST_B]`/`st[ST_PRIMED]` —— 之前有没有边沿
+/// 是观察不到的，所以第一次**不**凭空产生一个计数（这条在 README 里点名）。
+pub fn update(a: Gpio.Input, b: Gpio.Input, inout st: St, inout delta: Delta) -> u8 {
+  let status: u8 = OK
+  if not debounce_ok(st[ST_DEBOUNCE_US]) {
+    status = BAD_ARG
+  } else {
+    let a_now: bool = a.is_high()
+    let b_now: bool = b.is_high()
+    let last_a: bool = st[ST_LAST_A] != 0u32
+    let last_b: bool = st[ST_LAST_B] != 0u32
+    // 正交状态机里 A、B 同时变（00↔11 的斜跳）是**非法迁移**：方向不可判定 ⇒
+    // 明确忽略 + 计数（不猜、也不静默丢）。
+    let both_changed: bool = (a_now != last_a) and (b_now != last_b)
+    // **第一次调用只建立初始状态**：之前有没有边沿观察不到，不能凭空产生一个计数。
+    // （也因为这样，`ST_PRIMED` 有三个值：0 没调用过 / 1 已初始化 / 2 已接受过边沿。）
+    if st[ST_PRIMED] != 0u32 and both_changed {
+      st[ST_AMBIGUOUS] = st[ST_AMBIGUOUS] +% 1u32
+    } else if st[ST_PRIMED] != 0u32 and a_now and not last_a {
+      // A 相上升沿：方向由此刻 B 的电平决定（正交相位）。
+      if st[ST_PRIMED] == 2u32 and us_since(st[ST_LAST_EDGE_US]) < debounce_us(st) {
+        // 落在窗口内 ⇒ 抖动：不改进度，但**计数**（不静默丢）。
+        st[ST_BOUNCED] = st[ST_BOUNCED] +% 1u32
+        status = BOUNCED
+      } else {
+        if b_now {
+          delta[DELTA] = delta[DELTA] -% 1i32
+        } else {
+          delta[DELTA] = delta[DELTA] +% 1i32
+        }
+        st[ST_LAST_EDGE_US] = us_now()
+        st[ST_PRIMED] = 2u32
+      }
+    }
+    if st[ST_PRIMED] == 0u32 {
+      st[ST_PRIMED] = 1u32
+    }
+    // 记录两相电平（A 下降沿 / 只动 B 的变化在这里被**明确忽略**：按协议它们不是
+    // 步进事件；状态仍然更新，下一次 A 上升沿用最新电平判方向）。
+    let a_bit: u32 = 0u32
+    if a_now {
+      a_bit = 1u32
+    }
+    let b_bit: u32 = 0u32
+    if b_now {
+      b_bit = 1u32
+    }
+    st[ST_LAST_A] = a_bit
+    st[ST_LAST_B] = b_bit
+  }
+  status
+}
+
+/// `poll` 是同义入口：轮询式接口，每次调用读两相并累加 `delta`（实现就是 `update`）。
+pub fn poll(a: Gpio.Input, b: Gpio.Input, inout st: St, inout delta: Delta) -> u8 {
+  update(a, b, inout st, inout delta)
+}
+
+// ── 语言级单元测试（`zl test`；全部无硬件）─────────────────────────────────
+// 假 GPIO：`bind a = FakeGpio()` / `bind b = FakeGpio()` 之后，`a.high()`/`a.low()`
+// 写入的电平就是驱动 `is_high()` 读到的值（替身的语义是"观测写入"）；
+// 时间由假微秒时钟推进（`fake_clock_advance_us`），去抖窗口可确定性触发。
+//
+// 正交序列（本包约定）：顺时针 00→10→11→01→00（A 升时 B=低 ⇒ +1）；
+// 逆时针 00→01→11→10→00（A 升时 B=高 ⇒ −1）。
+
+test "顺时针 4 步 ⇒ delta = +4（A 上升沿时 B 低），每次 4 个相位变化都照常返回 OK" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+  // 第一次调用只建立初始状态（A/B 都是低）。
+  a.low()
+  b.low()
+  let rc_init: u8 = update(a, b, inout st, inout delta)
+  assert rc_init == OK
+  assert st[ST_PRIMED] == 1u32
+  assert delta[DELTA] == 0i32
+  let i: u8 = 0u8
+  while i < 4u8 {
+    // 每个 A 上升沿之间推进 10ms（≫ 3ms 默认窗口）⇒ 一定是"真步进"。
+    fake_clock_advance_us(10_000u32)
+    a.high()
+    let rc: u8 = update(a, b, inout st, inout delta)
+    assert rc == OK
+    b.high()
+    let rc2: u8 = update(a, b, inout st, inout delta)
+    assert rc2 == OK
+    a.low()
+    let rc3: u8 = update(a, b, inout st, inout delta)
+    assert rc3 == OK
+    b.low()
+    let rc4: u8 = update(a, b, inout st, inout delta)
+    assert rc4 == OK
+    i = i + 1u8
+  }
+  assert delta[DELTA] == 4i32
+  assert st[ST_BOUNCED] == 0u32
+  assert st[ST_PRIMED] == 2u32
+}
+
+test "逆时针 4 步 ⇒ delta = −4（A 上升沿时 B 高），走 poll 入口" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+  // 第一次调用只建立初始状态。
+  a.low()
+  b.low()
+  let rc_init: u8 = poll(a, b, inout st, inout delta)
+  assert rc_init == OK
+  let i: u8 = 0u8
+  while i < 4u8 {
+    b.high()
+    let rc0: u8 = poll(a, b, inout st, inout delta)
+    assert rc0 == OK
+    fake_clock_advance_us(10_000u32)
+    a.high()
+    let rc: u8 = poll(a, b, inout st, inout delta)
+    assert rc == OK
+    b.low()
+    let rc2: u8 = poll(a, b, inout st, inout delta)
+    assert rc2 == OK
+    a.low()
+    let rc3: u8 = poll(a, b, inout st, inout delta)
+    assert rc3 == OK
+    i = i + 1u8
+  }
+  assert delta[DELTA] == -4i32
+  assert st[ST_BOUNCED] == 0u32
+}
+
+test "抖动序列：3ms 内的 A 反复 ⇒ 计入 BOUNCED（2 次），delta 不乱跳；窗口外恢复" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+
+  // 第一次调用只建立初始状态（t = 0，A/B 都是低）。
+  let rc_init: u8 = update(a, b, inout st, inout delta)
+  assert rc_init == OK
+  assert delta[DELTA] == 0i32
+
+  // 第一个真边沿（t = 10000µs）：+1。
+  fake_clock_advance_us(10_000u32)
+  a.high()
+  let rc: u8 = update(a, b, inout st, inout delta)
+  assert rc == OK
+  assert delta[DELTA] == 1i32
+
+  // 窗口内两次"低→高"：都是 BOUNCED，delta 不动。
+  fake_clock_advance_us(500u32)
+  a.low()
+  let rc_low: u8 = update(a, b, inout st, inout delta)
+  assert rc_low == OK
+  fake_clock_advance_us(500u32)
+  a.high()
+  let rc_b1: u8 = update(a, b, inout st, inout delta)
+  assert rc_b1 == BOUNCED
+  assert delta[DELTA] == 1i32
+
+  a.low()
+  let rc_low2: u8 = update(a, b, inout st, inout delta)
+  assert rc_low2 == OK
+  fake_clock_advance_us(500u32)
+  a.high()
+  let rc_b2: u8 = update(a, b, inout st, inout delta)
+  assert rc_b2 == BOUNCED
+  assert delta[DELTA] == 1i32
+  assert st[ST_BOUNCED] == 2u32
+
+  // 窗口外（再推进 10ms）的 A 上升沿恢复为真步进：+1 ⇒ delta = 2，抖动计数不变。
+  a.low()
+  let rc_low3: u8 = update(a, b, inout st, inout delta)
+  assert rc_low3 == OK
+  fake_clock_advance_us(10_000u32)
+  a.high()
+  let rc_ok: u8 = update(a, b, inout st, inout delta)
+  assert rc_ok == OK
+  assert delta[DELTA] == 2i32
+  assert st[ST_BOUNCED] == 2u32
+}
+
+test "边界：只动 B / A 下降沿 / 两相同跳 ⇒ delta 不变、OK（同跳计入 AMBIGUOUS）；非法窗口 ⇒ BAD_ARG 不动状态" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+
+  // 只动 B：不是步进事件。
+  b.high()
+  let rc_b: u8 = update(a, b, inout st, inout delta)
+  assert rc_b == OK
+  assert delta[DELTA] == 0i32
+  b.low()
+  let rc_b2: u8 = update(a, b, inout st, inout delta)
+  assert rc_b2 == OK
+  assert delta[DELTA] == 0i32
+
+  // A 上升沿（+1），然后 A 下降沿：下降沿不计数。
+  fake_clock_advance_us(10_000u32)
+  a.high()
+  let rc_rise: u8 = update(a, b, inout st, inout delta)
+  assert rc_rise == OK
+  assert delta[DELTA] == 1i32
+  a.low()
+  let rc_fall: u8 = update(a, b, inout st, inout delta)
+  assert rc_fall == OK
+  assert delta[DELTA] == 1i32
+
+  // 两相在同一个轮询间隔里都变（00→11 的斜跳）：正交状态机里的非法迁移，
+  // 方向不可判定 ⇒ 明确忽略（delta 不变、OK）并计入 ST_AMBIGUOUS（不猜、不静默丢）。
+  a.high()
+  b.high()
+  let rc_diag: u8 = update(a, b, inout st, inout delta)
+  assert rc_diag == OK
+  assert delta[DELTA] == 1i32
+  assert st[ST_AMBIGUOUS] == 1u32
+  // 反向斜跳 11→00 同样计入（A 下降 + B 下降）。
+  a.low()
+  b.low()
+  let rc_diag2: u8 = update(a, b, inout st, inout delta)
+  assert rc_diag2 == OK
+  assert delta[DELTA] == 1i32
+  assert st[ST_AMBIGUOUS] == 2u32
+
+  // 非法窗口：不读引脚、不改状态（A 现在是低、st 里的 LAST_A 应保持 0）。
+  st[ST_DEBOUNCE_US] = 50_001u32
+  a.high() // 若驱动读了引脚，LAST_A 会变成 1
+  let rc_bad: u8 = update(a, b, inout st, inout delta)
+  assert rc_bad == BAD_ARG
+  assert st[ST_LAST_A] == 0u32
+  assert delta[DELTA] == 1i32
+  assert st[ST_BOUNCED] == 0u32
+}
+
+test "可配置窗口生效：5000µs 窗口把 4000µs 后的 A 上升判 BOUNCED（默认 3000 会接受）" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 5_000u32, 0u32]
+  let delta: Delta = [0i32]
+  let rc_init: u8 = update(a, b, inout st, inout delta)
+  assert rc_init == OK
+  fake_clock_advance_us(10_000u32)
+  a.high()
+  let rc: u8 = update(a, b, inout st, inout delta)
+  assert rc == OK
+  assert delta[DELTA] == 1i32
+
+  a.low()
+  let rc_low: u8 = update(a, b, inout st, inout delta)
+  assert rc_low == OK
+  fake_clock_advance_us(4_000u32)
+  a.high()
+  let rc_b: u8 = update(a, b, inout st, inout delta)
+  assert rc_b == BOUNCED // 4000 < 5000 ⇒ 窗口内
+  assert delta[DELTA] == 1i32
+  assert st[ST_BOUNCED] == 1u32
+}
+
+test "回绕安全：32 位 µs 计数跨过 2^32 时，去抖窗口仍按差值判（us_since）" {
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+  let rc_init: u8 = update(a, b, inout st, inout delta)
+  assert rc_init == OK
+  // 把假时钟推到 2^32 前面一点点，接受一个边沿 ⇒ LAST_EDGE_US = 0xFFFFFF00。
+  fake_clock_advance_us(0xFFFF_FF00u32)
+  a.high()
+  let rc: u8 = update(a, b, inout st, inout delta)
+  assert rc == OK
+  assert st[ST_LAST_EDGE_US] == 0xFFFF_FF00u32
+  // 再推进 0x200µs：假时钟回绕到 0x100；差值 = 0x200 = 512µs < 3000 ⇒ BOUNCED。
+  a.low()
+  let rc_low: u8 = update(a, b, inout st, inout delta)
+  assert rc_low == OK
+  fake_clock_advance_us(0x200u32)
+  a.high()
+  let rc_b: u8 = update(a, b, inout st, inout delta)
+  assert rc_b == BOUNCED
+  assert st[ST_BOUNCED] == 1u32
+  assert delta[DELTA] == 1i32
+}
+
+test "常量与判据：3ms 出处、窗口边界 1/50000、状态码、第一次调用只建立初始状态" {
+  assert OK == 0u8
+  assert BOUNCED == 1u8
+  assert BAD_ARG == 2u8
+  assert DEBOUNCE_US == 3_000u32
+  assert MIN_DEBOUNCE_US == 1u32
+  assert MAX_DEBOUNCE_US == 50_000u32
+  assert debounce_ok(0u32) == true
+  assert debounce_ok(1u32) == true
+  assert debounce_ok(3_000u32) == true
+  assert debounce_ok(50_000u32) == true
+  assert debounce_ok(50_001u32) == false
+  assert debounce_us([0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]) == 3_000u32
+  assert debounce_us([0u32, 0u32, 0u32, 0u32, 0u32, 7_000u32, 0u32]) == 7_000u32
+  assert ST_AMBIGUOUS == 6u8
+
+  // 第一次调用时 A 已经是高：只建立初始状态，不凭空产生计数。
+  bind a = FakeGpio()
+  bind b = FakeGpio()
+  fake_clock_reset()
+  a.high()
+  let st: St = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+  let delta: Delta = [0i32]
+  let rc: u8 = update(a, b, inout st, inout delta)
+  assert rc == OK
+  assert delta[DELTA] == 0i32
+  assert st[ST_LAST_A] == 1u32
+  assert st[ST_PRIMED] == 1u32
+}

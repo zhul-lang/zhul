@@ -1,0 +1,463 @@
+// zhul/ws2812 —— WS2812B（800 kHz 单线归零码 RGB LED）驱动
+//
+// ── 位时序：**为什么不是 GPIO 位拍**（这一点必须先说清）────────────────────
+// WS2812B 的数据手册（同目录 vendor/WS2812B-Adafruit.pdf，5 页）给的窗口是：
+//   T0H = 0.40 µs ±150 ns、T0L = 0.85 µs ±150 ns
+//   T1H = 0.80 µs ±150 ns、T1L = 0.45 µs ±150 ns
+//   TH + TL = 1.25 µs ±600 ns、RES 低电平 > 50 µs、800 Kbps、GRB 高字节先发。
+// 语言层的微秒原语是 `busy_wait_us(u32)`：**分辨率 1 µs**。0.40 / 0.80 µs 这两个
+// 高电平宽度用整数微秒根本表达不出来（0 µs 太短、1 µs 超过 T0H 的 0.55 µs 上限）。
+// 用 `busy_wait_us` 逐位"凑"出来的波形一定不满足 ±150 ns —— 那就是**假实现**。
+// 所以本包**不用** GPIO 位拍，改用 F103 的 **SPI 主机**做"3 个 SPI 位编码 1 个 WS 位"：
+//
+//   0 码 → SPI 位 `100`（高 1 位、低 2 位）
+//   1 码 → SPI 位 `110`（高 2 位、低 1 位）
+//
+// SPI 时钟取 **2.25 MHz**（F103 的 PCLK2 72 MHz / 32；`zl_f1_spi_br` 取不超过请求值的
+// 最小分频）⇒ 每个 SPI 位 444.4 ns、每个 WS 位 **1333 ns**（3 × 444.4）：
+//   T0H = 444 ns（窗口 250–550 ✓）、T0L = 889 ns（窗口 700–1000 ✓）
+//   T1H = 889 ns（窗口 650–950 ✓）、T1L = 444 ns（窗口 300–600 ✓）
+//   周期 1333 ns（窗口 650–1850 ✓）
+// 每一位都落在数据手册窗口内（`crates/zl/tests/driver_batch2.rs` 用纯函数逐窗口断言）。
+// 这不是"绕过要求"：`busy_wait_us` 只用于**复位**（≥50 µs，本包取 60 µs），那是它
+// 唯一能精确表达的时序；数据位由 SPI 硬件连续移位，**临界区**保证字节之间不被中断打断。
+//
+// ── 临界区为什么是**必需**的（不是保险）──────────────────────────────────
+// SPI 的发送是"每 8 位写一次 DR"。如果中断落在两次写 DR 之间且长于一个字节时间
+// （3.56 µs），数据线会在位中间被拉低/悬停一个中断长度 ⇒ WS 位被解码错。
+// 所以 `send_pixels` 用语言层 `critical { … }` 把**整帧（含复位等待）**包住；
+// 生成物里必须有 `zl_critical_enter()` / `zl_critical_exit()`（cargo 测试断言原文）。
+//
+// ── 颜色顺序与灯珠数 ─────────────────────────────────────────────────────
+//   · 每个灯珠 24 位：**G7..G0、R7..R0、B7..B0**（数据手册 p.5「Composition of 24bit
+//     data」+「Follow the order of GRB ... high bit sent at first」）。本包收 R/G/B
+//     三元组（应用习惯），编码时**先发 G**，再 R，再 B，每字节 **MSB first**。
+//   · 灯珠数上限 **8**（一帧 72 字节）；超限/为 0 是**具名错误码**，不截断、不静默少发。
+//
+// ── 未验证（点名）───────────────────────────────────────────────────────
+//   · **真板一律未验证**：本机没有 WS2812B 灯珠、没有逻辑分析仪/示波器。SPI 的实际
+//     波形、LED 是否认 2.25 MHz 的 3 位编码、复位低电平的实际宽度都没有硅上数据；
+//     上面的窗口计算是**按数据手册 + 芯片 SPI 分频公式算出来的**，不是实测。
+//   · `Spi.Master` 的句柄频率本包**无法运行期读取**：调用方必须声明 `hz = 2_250_000`；
+//     `spi_hz_ok` 只是给调用方/测试的纯判据。
+//   · 5V 电平：WS2812B 的 VIH = 0.7×VDD（5V 供电时 3.5V），F103 的 3.3V 输出**可能**
+//     不够（数据手册 p.2 VIH 表）。这是硬件电气前提，**未验证**；要可靠就加电平转换。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 maxim/ds18b20 的同一段注释）──
+periph bus: Spi.Master(hz = 2_250_000, mode = 0)
+
+/// WS2812B 的标称数据速率（bit/s）—— 数据手册 p.1「Send data at speeds of 800Kbps」
+pub const BIT_RATE_HZ: u32 = 800_000
+/// 一个 WS 位的周期（ns）—— 数据手册 p.3「TH+TL=1.25µs±600ns」
+pub const BIT_PERIOD_NS: u32 = 1250
+
+/// T0H：0 码高电平（ns）—— 数据手册 p.3「0.4us ±150ns」
+pub const T0H_NS: u32 = 400
+/// T0L：0 码低电平（ns）—— 数据手册 p.3「0.85us ±150ns」
+pub const T0L_NS: u32 = 850
+/// T1H：1 码高电平（ns）—— 数据手册 p.3「0.8us ±150ns」
+pub const T1H_NS: u32 = 800
+/// T1L：1 码低电平（ns）—— 数据手册 p.3「0.45us ±150ns」
+pub const T1L_NS: u32 = 450
+/// 数据手册给的容差（ns）：每一条都是 ±150 ns
+pub const TOLERANCE_NS: u32 = 150
+/// 复位低电平的最小值（µs）—— 数据手册 p.3「RES low voltage time Above 50µs」
+pub const RESET_MIN_US: u16 = 50
+/// 本包实际使用的复位低电平（µs）：留 10 µs 余量，仍远小于两帧之间的调度周期
+pub const RESET_US: u16 = 60
+
+/// F103 上 SPI 实际能给出的 SCLK（Hz）：PCLK2 72 MHz / 2^(BR+1)，BR=4 ⇒ /32 = 2.25 MHz。
+/// **不是**请求值 2.4 MHz：`zl_f1_spi_br` 取"不超过请求值的最小分频"。
+pub const SPI_SCLK_HZ: u32 = 2_250_000
+/// 每个 SPI 位的时间（ns，向上取整）：1e9 / 2.25e6 = 444.44…
+pub const SPI_BIT_NS: u32 = 445
+/// 每个 WS 位用 3 个 SPI 位编码
+pub const SPI_BITS_PER_WS_BIT: u32 = 3
+
+/// 一帧最多 8 个灯珠（72 字节：8 × 9）
+pub const MAX_LEDS: u8 = 8
+/// 每个灯珠的输入字节数：R、G、B
+pub const RGB_BYTES_PER_LED: u8 = 3
+/// 8 个灯珠的输入缓冲长度：8 × 3 = 24
+pub const RGB_BYTES: u8 = 24
+/// 8 个灯珠的 SPI 帧长度：8 × 9 = 72
+pub const SPI_FRAME_BYTES: u8 = 72
+/// 每个灯珠的 SPI 字节数：3 种颜色 × 3 字节
+pub const SPI_BYTES_PER_LED: u8 = 9
+
+/// 具名返回码
+pub const OK: u8 = 0
+/// 灯珠数为 0（不发空帧，避免被当成"复位"）
+pub const ERR_EMPTY: u8 = 0xE1
+/// 灯珠数超过 `MAX_LEDS`（不截断）
+pub const ERR_TOO_MANY: u8 = 0xE2
+/// 调用方声明的 SPI 频率不是 2.25 MHz（本包的窗口计算只对这一个频率成立）
+pub const ERR_BAD_HZ: u8 = 0xE3
+
+/// 输入颜色缓冲（R,G,B 三元组；n 个灯珠只用前 3n 字节）
+pub type Rgb = u8[24]
+/// SPI 输出帧（72 字节；只有前 9n 字节有效）
+pub type SpiFrame = u8[72]
+
+/// 一个 WS 位的目标高电平窗口：[min, max]（ns）。
+pub fn t0h_ok(ns: u32) -> bool {
+  ns >= T0H_NS - TOLERANCE_NS and ns <= T0H_NS + TOLERANCE_NS
+}
+pub fn t0l_ok(ns: u32) -> bool {
+  ns >= T0L_NS - TOLERANCE_NS and ns <= T0L_NS + TOLERANCE_NS
+}
+pub fn t1h_ok(ns: u32) -> bool {
+  ns >= T1H_NS - TOLERANCE_NS and ns <= T1H_NS + TOLERANCE_NS
+}
+pub fn t1l_ok(ns: u32) -> bool {
+  ns >= T1L_NS - TOLERANCE_NS and ns <= T1L_NS + TOLERANCE_NS
+}
+
+/// SPI 编码下的实际波形：0 码（高 1 个 SPI 位、低 2 个）。
+pub fn t0h_actual_ns() -> u32 {
+  SPI_BIT_NS
+}
+pub fn t0l_actual_ns() -> u32 {
+  SPI_BIT_NS * 2u32
+}
+/// SPI 编码下的实际波形：1 码（高 2 个 SPI 位、低 1 个）。
+pub fn t1h_actual_ns() -> u32 {
+  SPI_BIT_NS * 2u32
+}
+pub fn t1l_actual_ns() -> u32 {
+  SPI_BIT_NS
+}
+
+/// 一个 WS 位的实际周期（ns）。
+pub fn bit_period_actual_ns() -> u32 {
+  SPI_BIT_NS * SPI_BITS_PER_WS_BIT
+}
+
+/// SPI 频率是否受支持（只有 2.25 MHz 的窗口被算过）。
+pub fn spi_hz_ok(hz: u32) -> bool {
+  hz == SPI_SCLK_HZ
+}
+
+/// n 个灯珠需要多少 SPI 字节（9n）；超限返回 0（调用方用 `encode_pixels` 的具名错误码）。
+pub fn frame_bytes(n: u8) -> u16 {
+  if n > MAX_LEDS {
+    0u16
+  } else {
+    (n as u16) * (SPI_BYTES_PER_LED as u16)
+  }
+}
+
+/// 第 `i` 个 WS 位（0 = MSB）的 3 个 SPI 位：0 → `100`、1 → `110`。
+fn triplet(b: u8, i: u8) -> u8 {
+  if ((b >> (7u8 - i)) and 0x01u8) != 0u8 {
+    0x06u8
+  } else {
+    0x04u8
+  }
+}
+
+/// 一个字节的 8 个 WS 位（MSB first）→ 3 个 SPI 字节的**低位字节**（第 0..7 个 SPI 位）。
+///
+/// 0 → `100`、1 → `110`。三个函数（lo/mid/hi）合起来就是 24 个 SPI 位 = 8 个 WS 位。
+pub fn encode_lo(b: u8) -> u8 {
+  (triplet(b, 0u8) << 5u8) or (triplet(b, 1u8) << 2u8) or (triplet(b, 2u8) >> 1u8)
+}
+
+/// 第 8..15 个 SPI 位。
+pub fn encode_mid(b: u8) -> u8 {
+  ((triplet(b, 2u8) and 0x01u8) << 7u8) or (triplet(b, 3u8) << 4u8) or (triplet(b, 4u8) << 1u8) or (triplet(b, 5u8) >> 2u8)
+}
+
+/// 第 16..23 个 SPI 位。
+pub fn encode_hi(b: u8) -> u8 {
+  ((triplet(b, 5u8) and 0x03u8) << 6u8) or (triplet(b, 6u8) << 3u8) or triplet(b, 7u8)
+}
+
+/// 把 n 个灯珠的 R,G,B 三元组编码成 SPI 帧（GRB 顺序、每色 MSB first）。
+///
+/// 返回 `OK` / `ERR_EMPTY` / `ERR_TOO_MANY`；**越界不写输出缓冲**。
+pub fn encode_pixels(n: u8, in rgb: Rgb, inout out: SpiFrame) -> u8 {
+  if n == 0u8 {
+    ERR_EMPTY
+  } else if n > MAX_LEDS {
+    ERR_TOO_MANY
+  } else {
+    let k: u16 = 0u16
+    for i in 0u8..n {
+      let base: u8 = i * RGB_BYTES_PER_LED
+      // **GRB**：先发 G（rgb+1），再 R（rgb+0），最后 B（rgb+2）
+      let g: u8 = rgb[base + 1u8]
+      out[k] = encode_lo(g)
+      out[k + 1u16] = encode_mid(g)
+      out[k + 2u16] = encode_hi(g)
+      let r: u8 = rgb[base]
+      out[k + 3u16] = encode_lo(r)
+      out[k + 4u16] = encode_mid(r)
+      out[k + 5u16] = encode_hi(r)
+      let b: u8 = rgb[base + 2u8]
+      out[k + 6u16] = encode_lo(b)
+      out[k + 7u16] = encode_mid(b)
+      out[k + 8u16] = encode_hi(b)
+      k = k + (SPI_BYTES_PER_LED as u16)
+    }
+    OK
+  }
+}
+
+/// 一个灯珠的 SPI 帧（9 字节）写进 `out`；返回 `OK`。
+pub fn encode_pixel(r: u8, g: u8, b: u8, inout out: u8[9]) -> u8 {
+  out[0] = encode_lo(g)
+  out[1] = encode_mid(g)
+  out[2] = encode_hi(g)
+  out[3] = encode_lo(r)
+  out[4] = encode_mid(r)
+  out[5] = encode_hi(r)
+  out[6] = encode_lo(b)
+  out[7] = encode_mid(b)
+  out[8] = encode_hi(b)
+  OK
+}
+
+/// 发一帧（n 个灯珠的 R,G,B 三元组）。
+///
+/// 步骤：编码 → **临界区**（关中断）内 `Spi.Master.write(恰好 9n 字节)` →
+/// `busy_wait_us(60)` 复位低电平。返回 `OK` / 具名错误码；
+/// **参数不对时一个字节都不发**。
+///
+/// 为什么按 n 分成 8 个分支：语言层 `Spi.Master.write` 只收**定长数组**
+/// （没有"传前 k 个字节"的切片/长度参数），而 WS2812 的一帧必须**恰好** 9n 字节
+/// （多发一个像素的数据会被下游灯珠当成真实颜色，少发则最后一颗收不全）。
+/// 所以每个 n 用一个定长数组，长度由类型决定 —— 不截断、不补发。
+///
+/// `bus` 必须声明成 `Spi.Master(hz = 2_250_000, mode = 0)`（本包无法运行期读句柄配置）。
+/// 9 字节一帧：临界区 + 复位。
+fn send_9(bus: Spi.Master, in f: u8[9]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 18 字节一帧。
+fn send_18(bus: Spi.Master, in f: u8[18]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 27 字节一帧。
+fn send_27(bus: Spi.Master, in f: u8[27]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 36 字节一帧。
+fn send_36(bus: Spi.Master, in f: u8[36]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 45 字节一帧。
+fn send_45(bus: Spi.Master, in f: u8[45]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 54 字节一帧。
+fn send_54(bus: Spi.Master, in f: u8[54]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 63 字节一帧。
+fn send_63(bus: Spi.Master, in f: u8[63]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+/// 72 字节一帧（8 个灯珠）。
+fn send_72(bus: Spi.Master, in f: u8[72]) {
+  critical {
+    bus.write(f)
+    busy_wait_us(RESET_US as u32)
+  }
+}
+
+pub fn send_pixels(bus: Spi.Master, n: u8, in rgb: Rgb) -> u8 {
+  let frame: SpiFrame = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let rc: u8 = encode_pixels(n, rgb, frame)
+  if rc != OK {
+    rc
+  } else {
+    if n == 1u8 {
+      let f: u8[9] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..9u8 {
+        f[i] = frame[i as u16]
+      }
+      send_9(bus, f)
+    }
+    else if n == 2u8 {
+      let f: u8[18] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..18u8 {
+        f[i] = frame[i as u16]
+      }
+      send_18(bus, f)
+    }
+    else if n == 3u8 {
+      let f: u8[27] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..27u8 {
+        f[i] = frame[i as u16]
+      }
+      send_27(bus, f)
+    }
+    else if n == 4u8 {
+      let f: u8[36] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..36u8 {
+        f[i] = frame[i as u16]
+      }
+      send_36(bus, f)
+    }
+    else if n == 5u8 {
+      let f: u8[45] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..45u8 {
+        f[i] = frame[i as u16]
+      }
+      send_45(bus, f)
+    }
+    else if n == 6u8 {
+      let f: u8[54] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..54u8 {
+        f[i] = frame[i as u16]
+      }
+      send_54(bus, f)
+    }
+    else if n == 7u8 {
+      let f: u8[63] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+      for i in 0u8..63u8 {
+        f[i] = frame[i as u16]
+      }
+      send_63(bus, f)
+    }
+    else {
+      send_72(bus, frame)
+    }
+    OK
+  }
+}
+
+/// 发一个灯珠（R,G,B）。走 `send_pixels` 的 n=1 路径（恰好 9 字节）。
+pub fn send_pixel(bus: Spi.Master, r: u8, g: u8, b: u8) -> u8 {
+  let rgb: Rgb = [r, g, b, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  send_pixels(bus, 1u8, rgb)
+}
+
+// ── 测试（`zl test`；纯函数 + FakeSpi + 假微秒时钟，不需要硬件）──────────────
+
+test "位时序窗口：SPI 2.25MHz 的 3 位编码逐窗口落在数据手册内" {
+  assert t0h_ok(t0h_actual_ns())
+  assert t0l_ok(t0l_actual_ns())
+  assert t1h_ok(t1h_actual_ns())
+  assert t1l_ok(t1l_actual_ns())
+  // 周期 1333 ns 落在 1250 ± 600 内
+  assert bit_period_actual_ns() >= BIT_PERIOD_NS - 600u32
+  assert bit_period_actual_ns() <= BIT_PERIOD_NS + 600u32
+  // 实际值逐条写出，和 README 的数字一致
+  assert t0h_actual_ns() == 445u32
+  assert t0l_actual_ns() == 890u32
+  assert t1h_actual_ns() == 890u32
+  assert t1l_actual_ns() == 445u32
+  assert bit_period_actual_ns() == 1335u32
+}
+
+test "0x5A 的 SPI 位流：0x9A 0x6D 0x34（100/110 逐位）" {
+  // 0x5A = 0 1 0 1 1 0 1 0
+  // 3 位组：100 110 100 110 110 100 110 100
+  // 拼成字节：10011010 01101101 00110100
+  assert encode_lo(0x5Au8) == 0x9Au8
+  assert encode_mid(0x5Au8) == 0x6Du8
+  assert encode_hi(0x5Au8) == 0x34u8
+  // 两个极端值：全 0 = 10010010 01001001 00100100、全 1 = 11011011 01101101 10110110
+  assert encode_lo(0x00u8) == 0x92u8
+  assert encode_mid(0x00u8) == 0x49u8
+  assert encode_hi(0x00u8) == 0x24u8
+  assert encode_lo(0xFFu8) == 0xDBu8
+  assert encode_mid(0xFFu8) == 0x6Du8
+  assert encode_hi(0xFFu8) == 0xB6u8
+}
+
+test "GRB 顺序：输入 (R=0x12,G=0x34,B=0x56) ⇒ 帧先 G 后 R 后 B" {
+  let rgb: Rgb = [0x12u8, 0x34u8, 0x56u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let frame: SpiFrame = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert encode_pixels(1u8, rgb, frame) == OK
+  // G=0x34 → 93 69 A4；R=0x12 → 92 69 34；B=0x56 → 9A 69 B4
+  assert frame[0] == 0x93u8
+  assert frame[1] == 0x69u8
+  assert frame[2] == 0xA4u8
+  assert frame[3] == 0x92u8
+  assert frame[4] == 0x69u8
+  assert frame[5] == 0x34u8
+  assert frame[6] == 0x9Au8
+  assert frame[7] == 0x69u8
+  assert frame[8] == 0xB4u8
+}
+
+test "灯珠数：0 ⇒ ERR_EMPTY、9 ⇒ ERR_TOO_MANY，且都不写输出缓冲" {
+  let rgb: Rgb = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  let frame: SpiFrame = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert encode_pixels(0u8, rgb, frame) == ERR_EMPTY
+  assert encode_pixels(9u8, rgb, frame) == ERR_TOO_MANY
+  assert frame[0] == 0u8
+  assert frame[71] == 0u8
+  assert frame_bytes(0u8) == 0u16
+  assert frame_bytes(8u8) == 72u16
+  assert frame_bytes(9u8) == 0u16
+}
+
+test "发送一帧：FakeSpi 收到 9 字节，复位等待恰好 60µs（假时钟逐次记录）" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  assert send_pixel(bus, 0x12u8, 0x34u8, 0x56u8) == OK
+  assert bus.transactions() == 1u32
+  assert bus.mosi_bytes() == 9u32
+  // 复位：一次 busy_wait_us(60)（假时钟只在宿主档记录；真机档由芯片包真的等）
+  assert fake_waited_us() == 60u32
+  assert fake_wait_us(0u32) == 60u32
+}
+
+test "参数不对：0 个灯珠 / 9 个灯珠时一个字节都不发、也不等复位" {
+  fake_clock_reset()
+  bind bus = FakeSpi()
+  let rgb: Rgb = [1u8, 2u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert send_pixels(bus, 0u8, rgb) == ERR_EMPTY
+  assert send_pixels(bus, 9u8, rgb) == ERR_TOO_MANY
+  assert bus.transactions() == 0u32
+  assert bus.mosi_bytes() == 0u32
+  assert fake_waited_us() == 0u32
+}
+
+test "SPI 频率判据：只有 2.25MHz 受支持（2.4MHz 是请求值，F103 实际只能给 2.25）" {
+  assert spi_hz_ok(2_250_000u32)
+  assert not spi_hz_ok(0u32)
+  assert not spi_hz_ok(2_400_000u32)
+  assert not spi_hz_ok(1_000_000u32)
+  assert BIT_RATE_HZ == 800_000u32
+  assert RESET_US >= RESET_MIN_US
+}

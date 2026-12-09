@@ -1,0 +1,23 @@
+{
+  "//": "zhul语言服务器定义（给 LSP4IJ 的『用户自定义语言服务器』用）。",
+  "//用法": "IDE → Settings → Languages & Frameworks → Language Servers → Add → 按下列字段填写；或作为 JSON 导入。",
+  "name": "Zhul (zl lsp)",
+  "command": ["zl", "lsp"],
+  "//command备选": "也可填绝对路径，如 /path/to/zhul/target/release/zl",
+  "fileTypeMappings": [
+    { "fileType": "Zhul", "patterns": ["*.zl"] }
+  ],
+  "documentMatcher": {
+    "languageId": "zl"
+  },
+  "synchronize": "full",
+  "clientCapabilities": {
+    "textDocument": {
+      "completion": { "completionItem": { "documentationFormat": ["markdown", "plaintext"] } },
+      "hover": { "contentFormat": ["markdown", "plaintext"] },
+      "publishDiagnostics": { "relatedInformation": true },
+      "formatting": { "dynamicRegistration": false }
+    }
+  },
+  "//说明": "zl lsp 用 stdio 通信；同步方式为 full（服务器端按全文重算）。"
+}

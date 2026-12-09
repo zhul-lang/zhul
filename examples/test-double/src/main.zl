@@ -1,0 +1,105 @@
+// zhul/test-double —— 语言级测试替身（`bind`）示例
+//
+// 这里演示 T2 的核心主张：**单元测试不需要硬件，也不需要仿真器**。
+// `periph` 直接绑到芯片引脚（不需要板级包），测试用 `bind` 把外设换成替身。
+// 运行：`zl test examples/test-double/src/main.zl`
+
+import "st/stm32f103c8t6" as chip
+
+periph led: Gpio.Output on chip.pc13
+periph ldr: Adc         on chip.pa6
+periph console: Uart(baud = 115_200) on chip.pa9
+
+/// 读数联合（变体名来自这里）。
+type Reading = Lux(u16) | NoData
+
+state S = { lamp: bool = false, lux: u16 = 0, opens: u16 = 0, n: u16 = 0, buf: u8[8] = 0 }
+
+// ── 生产逻辑（零测试痕迹：它不知道替身的存在）────────────────────────────
+
+fn open_gate() {
+  led.high()
+  state.opens = state.opens +% 1u16
+}
+
+fn close_gate() {
+  led.low()
+}
+
+fn sample_light() {
+  state.lux = match ldr.read() {
+    Lux(v) => v
+    NoData => 999u16
+  }
+  state.lamp = state.lux < 50u16
+}
+
+// 周期任务：用来验证 `step(dt)` 真的按虚拟时间触发（计数器并进同一个 state，状态是单例）
+fn bump() {
+  state.n = state.n +% 1u16
+}
+
+every 10ms {
+  bump()
+}
+
+// 生产逻辑：把缓冲区发出去（`write` 会累加字节数与帧数）
+fn report() {
+  console.write(state.buf)
+}
+
+every 100ms {
+  sample_light()
+}
+
+// ── 单元测试（`zl test` 才会编进去）──────────────────────────────────────
+
+test "FakeGpio：开门一次就是一次写入 + 一次切换" {
+  bind led = FakeGpio()
+  open_gate()
+  assert led.writes() == 1u32
+  assert led.transitions() == 1u32
+  assert led.last() == true
+}
+
+test "FakeGpio：开→关是两次写入、两次切换、最后为低" {
+  bind led = FakeGpio()
+  open_gate()
+  close_gate()
+  assert led.writes() == 2u32
+  assert led.transitions() == 2u32
+  assert led.last() == false
+}
+
+test "FakeAnalog：按注入序列读数，暗就点灯" {
+  bind ldr = FakeAnalog(series = [120, 25])
+  sample_light()
+  assert state.lux == 120u16
+  assert state.lamp == false
+  sample_light()
+  assert state.lux == 25u16
+  assert state.lamp == true
+  assert ldr.reads() == 2u32
+}
+
+test "step(dt)：推进虚拟时间，周期任务按时跑" {
+  bind led = FakeGpio()
+  assert state.n == 0u16
+  // `every 10ms` → 25ms 内正好在第 10、20 毫秒各跑一次
+  step(25ms)
+  assert state.n == 2u16
+  assert now() == 25u32
+  // `step` 也驱动了真实的生产逻辑：100ms 的采样还没到，但灯确实被写了一次
+  open_gate()
+  assert led.writes() == 1u32
+}
+
+test "FakeUart：报一次就记下字节数与帧数" {
+  bind console = FakeUart()
+  assert console.bytes() == 0u32
+  report()
+  // 一次 `write(state.buf)` = 8 字节 + 1 帧；写错长度或没走替身都会在这里红
+  assert console.bytes() == 8u32
+  assert console.frames() == 1u32
+  assert console.lines() == 0u32
+}

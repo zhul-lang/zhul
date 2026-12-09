@@ -1,0 +1,23 @@
+# 板级包：Arduino UNO Rev3（ATmega328P）。事实来源见 vendor/SOURCE.md 与 SOURCE。
+#
+# 只写有来源的板级事实：
+#   [clock]  板载 **16 MHz 晶振**（Schematic Rev3 的 Y1 + ATmega328P 的 XTAL1/XTAL2）；
+#            AVR 的 `CLKPS` 复位默认是 /8（Datasheet 的 CLKPR 章），要 16 MHz 必须写 CLKPS=0。
+#   LED      **D13 = PB5**（Schematic 的 D13 网络 + ArduinoCore-avr `pins_arduino.h` 的
+#            `LED_BUILTIN = 13`，那份文件另有 SHA-256 登记）。
+#   串口     **USB 转串口在板载 ATmega16U2**（Schematic 的 U3 + 两个 USB 数据线），
+#            所以一根 USB 线就能烧写/看串口，**不需要外部 USB-TTL**。
+[package]
+name        = "arduino/uno"
+version     = "0.1.0"
+kind        = "board"
+description = "Arduino UNO Rev3（ATmega328P，16 MHz 晶振，板载 ATmega16U2 USB 转串口，D13=PB5）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"microchip/atmega328p" = { path = "../../../chip/microchip/atmega328p" }
+
+[clock]
+hse_hz    = 16000000
+sysclk_hz = 16000000

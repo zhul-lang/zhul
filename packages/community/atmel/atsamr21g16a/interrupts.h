@@ -1,0 +1,38 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改中断请改 SVD 后重新生成） */
+/* 来源：ATSAMR21G16A（26 条中断） */
+#ifndef ZL_CHIP_INTERRUPTS_H
+#define ZL_CHIP_INTERRUPTS_H
+
+/* 外设中断号（IRQ0 起；向量表下标 = 16 + 中断号） */
+#define ZL_IRQ_AC_INTREQ 24
+#define ZL_IRQ_ADC_INTREQ 23
+#define ZL_IRQ_DAC_INTREQ 25
+#define ZL_IRQ_DMAC_INTREQ 6
+#define ZL_IRQ_EIC_INTREQ 4
+#define ZL_IRQ_EVSYS_INTREQ 8
+#define ZL_IRQ_NVMCTRL_INTREQ 5
+#define ZL_IRQ_PM_INTREQ 0
+#define ZL_IRQ_RTC_INTREQ 3
+#define ZL_IRQ_SERCOM0_INTREQ 9
+#define ZL_IRQ_SERCOM1_INTREQ 10
+#define ZL_IRQ_SERCOM2_INTREQ 11
+#define ZL_IRQ_SERCOM3_INTREQ 12
+#define ZL_IRQ_SERCOM4_INTREQ 13
+#define ZL_IRQ_SERCOM5_INTREQ 14
+#define ZL_IRQ_SYSCTRL_INTREQ 1
+#define ZL_IRQ_TC3_INTREQ 18
+#define ZL_IRQ_TC4_INTREQ 19
+#define ZL_IRQ_TC5_INTREQ 20
+#define ZL_IRQ_TC6_INTREQ 21
+#define ZL_IRQ_TC7_INTREQ 22
+#define ZL_IRQ_TCC0_INTREQ 15
+#define ZL_IRQ_TCC1_INTREQ 16
+#define ZL_IRQ_TCC2_INTREQ 17
+#define ZL_IRQ_USB_INTREQ 7
+#define ZL_IRQ_WDT_INTREQ 2
+
+/* 最大中断号与向量表规模（16 个内核异常 + 外设中断） */
+#define ZL_IRQ_MAX 25
+#define ZL_VECTOR_COUNT 42
+
+#endif /* ZL_CHIP_INTERRUPTS_H */

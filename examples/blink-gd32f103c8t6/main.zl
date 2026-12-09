@@ -1,0 +1,38 @@
+// gigadevice/gd32f103c8t6 的最小真机档示例：一个 GPIO 输出 + 一路串口心跳。
+//
+// 为什么把串口也放进来（而不是只点灯）：这块板**手上没有**（本机既没有 GD32F103
+// 也没有 ST-Link），"灯亮没亮"没人能看；串口这一路能把两件事分开 ——
+//   ZL-BOOT-OK  ← `fn main` 的第一条语句：时钟/HXTAL/GPIO 复用/USART0 都配好了
+//   TICK        ← `every 1s` 的心跳：SysTick 1ms 节拍 + 调度器都在跑（`state.n` 每秒 +1）
+// 一行 `TICK` 都没有 ⇒ 先怀疑板级 `[clock]` 的 8MHz 晶振（芯片包在 HXTAL 不起振时
+// **点名停机**，文案是 `时钟：HXTAL 未起振（检查板级 [clock] 的 hse_hz 与板载晶振）`）。
+//
+// 跑法（Arm，本机 clang 自带 thumbv7m 后端）：
+//   ../../target/debug/zl build --target thumbv7m-none-eabi \
+//     -o target/zl-build/app.elf main.zl
+//
+// **PA5 不是"板载 LED"** —— 板载 LED 是板级包的事实，而这颗板没有原理图
+// （`packages/board/gigadevice/gd32f103c8t6_core/SOURCE` §5 一根 LED 脚都不写）。
+// 这里只是把 PA5 当普通输出脚用，验证「[pin.*] 能力 → 引脚描述符 → GPIO 驱动」这条链。
+// PA9 = USART0_TX（数据手册 Table 2-8 印刷 p.43 的 `USART0_TX`），PA10 = RX 由驱动一起配。
+import "gigadevice/gd32f103c8t6_core" as board
+import "gigadevice/gd32f103c8t6" as chip
+
+periph led: Gpio.Output on chip.pa5
+periph console: Uart(baud = 115_200) on chip.pa9
+
+state Beat = {
+  n: u32 = 0
+}
+
+fn main() {
+  // 第一行：CPU 在跑、时钟初始化没停机、GPIO 复用与 USART0 的 8N1 都成功
+  console.write("ZL-BOOT-OK\r\n")
+}
+
+every 1s {
+  state.n = state.n +% 1
+  led.set(state.n % 2u32 == 0u32) // 每秒翻转一次 PA5（有示波器/万用表时能看出 0.5Hz）
+  // 心跳：每秒一行（`Uart.write` 只收 `u8[]`/`str`；要打数字用 `Buf`，本示例不引它）
+  console.write("TICK\r\n")
+}

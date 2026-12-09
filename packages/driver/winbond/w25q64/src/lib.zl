@@ -1,0 +1,456 @@
+// winbond/w25q64 —— W25Q64JV（64 Mbit = 8 MB SPI NOR Flash）的**纯协议驱动**
+//
+// 分工（与 atmel/at24c02c 同一套）：
+//   · 本包只描述**器件协议**：JEDEC ID、指令码、页/扇区几何、状态寄存器的 BUSY/WEL、
+//     读/页写/扇区擦的事务形状、具名错误码。
+//   · 不认识任何芯片包/板级包：每条函数收一个 `Spi.Master` 句柄 + 一个 `Gpio.Output` 句柄
+//     （片选 CS）。**为什么 CS 要单独给**：语言层 `Spi.Master` 只有 `transfer`/`write`
+//     （`spec/stdlib.json`），没有片选概念；而 W25Q64 的每条指令都以 /CS 下降沿开始、
+//     上升沿结束（数据手册 §8「instructions are initiated with the falling edge of Chip Select」）
+//     ⇒ CS 由调用方的一条普通输出脚驱动（1 根脚换一条指令的边界，这是有意的显式设计）。
+//   · 真机档的 `Spi.Master` / `Gpio.Output` 由芯片包实现（`packages/chip/st/stm32f103c8t6`）。
+//
+// **一条实测到的语言层限制（本包因此不把 GPIO 句柄往下一层传）**：
+//   把 `Gpio.Output` 形参**转发**给另一个函数时，cgen 生成的是**声明的那个句柄常量**
+//   （`zl_fn_x(v_spi, ZL_PERIPH_cs, …)`）而不是形参本身（用 `Spi`/`I2c` 形参转发是对的）。
+//   证据：本包第一版里 `verify_jedec` 把 `cs` 传给 `read_jedec`，生成的 C 是
+//   `zl_fn_read_jedec(v_spi, ZL_PERIPH_cs, v_out)`，并且 `v_cs` 被报"未使用"。
+//   ⇒ 本包的写法是：**每个公开函数自己拉/放 CS**，内部只调用"不收 CS 的字节搬运函数"
+//   （`xfer_*` 一类），这样既没有重复的协议知识，也不会踩到上面那条限制。
+//   这条限制与 `crates/zl/tests/driver_batch1.rs` 的真机档断言一起留档（README 也写明了）。
+//
+// 器件事实（出处：同目录 vendor/W25Q64JV-RevJ.pdf = Winbond W25Q64JV Rev J, 2018-03-27）：
+//   · JEDEC ID（9Fh）：厂商 **EFh**（Winbond）+ 器件 **4017h**（W25Q64JV-IQ/JQ）
+//       §8.1「Manufacturer and Device Identification」表（p.21）：
+//       `MANUFACTURER ID: Winbond Serial Flash EFh`；`W25Q64JV-IQ/JQ ... 9Fh: 4017h`
+//       **注意**：同表里 W25Q64JV-IM/JM 的 9Fh 是 **7017h**（不是 4017h）⇒ 本包把
+//       "ID 不匹配" 判成具名 `ERR_BAD_ID` 并把实测三字节留在缓冲里，绝不"读到了就算成功"。
+//   · 指令集（Instruction Set Table 1，p.22）：06h 写使能、04h 写禁止、05h 读状态 1、
+//     35h 读状态 2、03h 读数据（24 位地址）、02h 页写、20h 扇区擦（4KB）、
+//     D8h 块擦（64KB）、C7h/60h 整片擦、9Fh 读 JEDEC ID、ABh/90h 读器件 ID
+//   · 状态寄存器 1（Figure 4a，p.13）：**S0 = BUSY**（擦写进行中）、S1 = WEL（写使能锁存）
+//       p.13「Erase/Write In Progress (BUSY) – Status Only ... BUSY is a read only bit (S0)」
+//       并且：擦写期间**除读状态寄存器以外的指令都被忽略**（p.13）⇒ 只能轮询 BUSY
+//   · 几何：8 MB = 32768 页 × 256 字节；2048 个扇区 × 4 KB（p.1「Description」）
+//   · 页写：一页最多 256 字节、**不跨页**（p.1「Up to 256 bytes can be programmed at a time」）
+//   · 写使能：每条页写/擦除之前必须先发 06h（WEL 会自动清零）：§8.2.3「Write Enable」
+//   · SPI 模式：**Mode 0（0,0）与 Mode 3（1,1）** 都支持，MSB first
+//       §8「SPI bus operation Mode 0 (0,0) and 3 (1,1) are supported」（p.7）
+//   · 时序上界（AC Electrical Characteristics，p.64）：页写 tPP ≤ **3 ms**、
+//     扇区擦 tSE ≤ **400 ms**、写状态寄存器 tW ≤ 15 ms、64KB 块擦 tBE2 ≤ 2000 ms、整片擦 tCE ≤ 100 s
+//       ⇒ 本包的有界等待用**轮询次数**给出上界（`limit`），调用方按自己的节拍换算成时间
+//
+// 为什么 `wait_ready` 用**轮询次数**而不是时间：语言层没有 `busy_wait_us`（会报 E8002），
+// 也没有可用的微秒节拍；把"等多久"写成一个魔数毫秒值只会是假的。所以本包给
+// `limit`（最多查多少次状态）并把**手册的上界**写在注释里。
+//
+// 具名返回码：SPI 在语言层**没有** Nack/Timeout 变体（`Spi.Master.transfer` 返回 `()`），
+// 所以本包能报告的失败面只有：`ERR_BAD_ID`（JEDEC ID 不匹配）、`ERR_BUSY_TIMEOUT`
+// （有界等待用尽）、`ERR_BAD_ARG`（地址不对齐/越界）。**不编造不存在的失败面。**
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 maxim/ds3231 的同一段注释）──
+periph bus: Spi.Master(mode = 0, hz = 1_000_000)
+periph cs: Gpio.Output
+
+/// 读 JEDEC ID 的指令码（9Fh）—— Instruction Set Table 1
+pub const CMD_JEDEC_ID: u8 = 0x9F
+/// 读状态寄存器 1（05h）
+pub const CMD_READ_STATUS1: u8 = 0x05
+/// 写使能（06h）
+pub const CMD_WRITE_ENABLE: u8 = 0x06
+/// 写禁止（04h）
+pub const CMD_WRITE_DISABLE: u8 = 0x04
+/// 读数据（03h，24 位地址）
+pub const CMD_READ_DATA: u8 = 0x03
+/// 页写（02h，24 位地址 + 最多 256 字节）
+pub const CMD_PAGE_PROGRAM: u8 = 0x02
+/// 扇区擦（20h，4 KB）
+pub const CMD_SECTOR_ERASE: u8 = 0x20
+/// 块擦（D8h，64 KB）
+pub const CMD_BLOCK_ERASE_64K: u8 = 0xD8
+/// 整片擦（C7h）
+pub const CMD_CHIP_ERASE: u8 = 0xC7
+
+/// 期望的 JEDEC ID：Winbond（EFh）+ W25Q64JV-IQ/JQ（4017h）
+pub const JEDEC_MFR: u8 = 0xEF
+pub const JEDEC_ID_HI: u8 = 0x40
+pub const JEDEC_ID_LO: u8 = 0x17
+
+/// 状态寄存器 1 的位（Figure 4a）：S0 = BUSY、S1 = WEL
+pub const SR1_BUSY: u8 = 0x01
+pub const SR1_WEL: u8 = 0x02
+
+/// 容量与几何（p.1）
+pub const PAGE_BYTES: u32 = 256
+pub const SECTOR_BYTES: u32 = 4096
+pub const BLOCK_BYTES: u32 = 65536
+pub const TOTAL_BYTES: u32 = 8_388_608
+/// 本包一次读/写的数据块大小（16 字节；调用方自己按块推进）
+pub const CHUNK: u8 = 16
+/// 有界等待的**建议**上界（轮询次数）：页写 tPP ≤ 3 ms、扇区擦 tSE ≤ 400 ms（p.64）。
+/// 轮询一次 = 1 次 2 字节 SPI 事务 + 1 次 CS 翻转（F103 上几十微秒量级）
+/// ⇒ 3 ms 约百次、400 ms 约万次。**这是建议值，不是手册数字**（手册只给时间上界）。
+pub const POLL_PAGE: u32 = 100
+pub const POLL_SECTOR: u32 = 20_000
+
+/// 具名返回码
+pub const OK: u8 = 0
+pub const ERR_BAD_ARG: u8 = 0xE5
+pub const ERR_BAD_ID: u8 = 0xE6
+pub const ERR_BUSY_TIMEOUT: u8 = 0xE7
+
+/// 一个字节
+pub type One = u8[1]
+/// 三字节（JEDEC ID）
+pub type Id = u8[3]
+/// 两个字节（指令 + 1 个回读字节）
+pub type Two = u8[2]
+/// 四个字节（指令 + 24 位地址）
+pub type Cmd4 = u8[4]
+/// 读数据用的 mosi：指令 + 地址 + 16 个哑字节 = 20
+pub type ReadCmd = u8[20]
+/// 读数据用的 miso 缓冲：20（前 4 个是命令期间的垃圾，后 16 个才是数据）
+pub type ReadBuf = u8[20]
+
+/// 页地址是否合法（16 字节块对齐、且在容量内）
+pub fn valid_page_addr(addr: u32) -> bool {
+  (addr % 16u32) == 0u32 and addr < TOTAL_BYTES
+}
+
+/// 扇区地址是否合法（4 KB 对齐、且在容量内）
+pub fn valid_sector_addr(addr: u32) -> bool {
+  (addr % SECTOR_BYTES) == 0u32 and addr < TOTAL_BYTES
+}
+
+/// 24 位地址的高/中/低字节
+///
+/// 先 `and 0xFF` 再 `as u8`：`as` 窄化是运行期 trap（`spec/type-system.md §3`），
+/// 不掩码时 `addr >> 16` 仍带高位、`addr as u8` 直接越界。
+pub fn addr_hi(addr: u32) -> u8 {
+  ((addr >> 16) and 0xFFu32) as u8
+}
+pub fn addr_mid(addr: u32) -> u8 {
+  ((addr >> 8) and 0xFFu32) as u8
+}
+pub fn addr_lo(addr: u32) -> u8 {
+  (addr and 0xFFu32) as u8
+}
+
+/// 状态寄存器 1 → 是否 BUSY（S0，Figure 4a）
+pub fn is_busy(sr1: u8) -> bool {
+  (sr1 and SR1_BUSY) != 0u8
+}
+
+/// 状态寄存器 1 → 写使能锁存是否置起（S1）
+pub fn write_enabled(sr1: u8) -> bool {
+  (sr1 and SR1_WEL) != 0u8
+}
+
+/// JEDEC ID 三字节是否就是 Winbond W25Q64JV-IQ/JQ（EF 40 17）
+pub fn jedec_ok(in id: Id) -> bool {
+  id[0] == JEDEC_MFR and id[1] == JEDEC_ID_HI and id[2] == JEDEC_ID_LO
+}
+
+/// 读状态寄存器 1：`<CS 低>` `05 00` `<CS 高>`（第一个回读字节是命令期间的垃圾）
+pub fn read_status1(spi: Spi.Master, cs: Gpio.Output, inout out: One) -> u8 {
+  let mosi: Two = [CMD_READ_STATUS1, 0x00u8]
+  let miso: Two = [0x00u8, 0x00u8]
+  cs.low()
+  spi.transfer(mosi, miso)
+  cs.high()
+  out[0] = miso[1]
+  OK
+}
+
+/// 读 JEDEC ID：`<CS 低>` `9F 00 00 00` `<CS 高>`
+///
+/// 事务长度 = 1 个指令字节 + **3 个回读字节**（MF7-MF0 / ID15-ID8 / ID7-ID0，
+/// Instruction Set Table 1 的 `JEDEC ID 9Fh (MF7-MF0) (ID15-ID8) (ID7-ID0)`）。
+/// 回读缓冲的第 0 个字节是命令期间的垃圾，真正的 ID 在 `[1..4]`。
+pub fn read_jedec(spi: Spi.Master, cs: Gpio.Output, inout out: Id) -> u8 {
+  let mosi: Cmd4 = [CMD_JEDEC_ID, 0x00u8, 0x00u8, 0x00u8]
+  let miso: Cmd4 = [0x00u8, 0x00u8, 0x00u8, 0x00u8]
+  cs.low()
+  spi.transfer(mosi, miso)
+  cs.high()
+  out[0] = miso[1]
+  out[1] = miso[2]
+  out[2] = miso[3]
+  OK
+}
+
+/// 校验 JEDEC ID：`OK` 或 `ERR_BAD_ID`（实测三字节留在 `out` 里，便于点名"读到的是什么"）。
+///
+/// 注意：这里的读**故意内联**，不转发 `cs` —— 见文件头那条语言层限制。
+pub fn verify_jedec(spi: Spi.Master, cs: Gpio.Output, inout out: Id) -> u8 {
+  let mosi: Cmd4 = [CMD_JEDEC_ID, 0x00u8, 0x00u8, 0x00u8]
+  let miso: Cmd4 = [0x00u8, 0x00u8, 0x00u8, 0x00u8]
+  cs.low()
+  spi.transfer(mosi, miso)
+  cs.high()
+  out[0] = miso[1]
+  out[1] = miso[2]
+  out[2] = miso[3]
+  if jedec_ok(out) { OK } else { ERR_BAD_ID }
+}
+
+/// 有界等待到 BUSY 落：最多查 `limit` 次状态寄存器 1。
+///
+/// 返回 `OK`（已就绪）、`ERR_BUSY_TIMEOUT`（`limit` 次查完还是忙）。
+/// 手册上界：页写 tPP ≤ 3 ms、扇区擦 tSE ≤ 400 ms（p.64）—— `limit` 由调用方按节拍换算。
+pub fn wait_ready(spi: Spi.Master, cs: Gpio.Output, inout out: One, limit: u32) -> u8 {
+  let i: u32 = 0
+  let rc: u8 = ERR_BUSY_TIMEOUT
+  while i < limit {
+    let mosi: Two = [CMD_READ_STATUS1, 0x00u8]
+    let miso: Two = [0x00u8, 0x00u8]
+    cs.low()
+    spi.transfer(mosi, miso)
+    cs.high()
+    out[0] = miso[1]
+    if is_busy(out[0]) {
+      i = i + 1u32
+    } else {
+      rc = OK
+      i = limit
+    }
+  }
+  rc
+}
+
+/// 写使能（06h）：页写/擦除之前必须发一次（WEL 会被硬件自动清零）
+pub fn write_enable(spi: Spi.Master, cs: Gpio.Output) -> u8 {
+  let mosi: One = [CMD_WRITE_ENABLE]
+  cs.low()
+  spi.write(mosi)
+  cs.high()
+  OK
+}
+
+/// 写禁止（04h）
+pub fn write_disable(spi: Spi.Master, cs: Gpio.Output) -> u8 {
+  let mosi: One = [CMD_WRITE_DISABLE]
+  cs.low()
+  spi.write(mosi)
+  cs.high()
+  OK
+}
+
+/// 读 16 字节：`<CS 低>` `03 A2 A1 A0 <16 个哑字节>` `<CS 高>`，取回读的第 4..20 字节。
+pub fn read16(spi: Spi.Master, cs: Gpio.Output, addr: u32, inout out: u8[16]) -> u8 {
+  if valid_page_addr(addr) {
+    let mosi: ReadCmd = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let miso: ReadBuf = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    mosi[0] = CMD_READ_DATA
+    mosi[1] = addr_hi(addr)
+    mosi[2] = addr_mid(addr)
+    mosi[3] = addr_lo(addr)
+    cs.low()
+    spi.transfer(mosi, miso)
+    cs.high()
+    let i: u8 = 0
+    while i < 16u8 {
+      out[i] = miso[(i + 4u8)]
+      i = i + 1u8
+    }
+    OK
+  } else {
+    ERR_BAD_ARG
+  }
+}
+
+/// 页写 16 字节：`<CS 低>06<CS 高>`（写使能）→ `<CS 低>02 A2 A1 A0 + 16 字节<CS 高>`
+///
+/// 返回之后器件进入内部编程（tPP ≤ 3 ms），下一次访问前用 `wait_ready` 等到 BUSY 落。
+pub fn page_program16(spi: Spi.Master, cs: Gpio.Output, addr: u32, in data: u8[16]) -> u8 {
+  if valid_page_addr(addr) {
+    let we: One = [CMD_WRITE_ENABLE]
+    cs.low()
+    spi.write(we)
+    cs.high()
+    let cmd: Cmd4 = [0u8, 0u8, 0u8, 0u8]
+    cmd[0] = CMD_PAGE_PROGRAM
+    cmd[1] = addr_hi(addr)
+    cmd[2] = addr_mid(addr)
+    cmd[3] = addr_lo(addr)
+    cs.low()
+    spi.write(cmd)
+    spi.write(data)
+    cs.high()
+    OK
+  } else {
+    ERR_BAD_ARG
+  }
+}
+
+/// 扇区擦（4 KB）：`<CS 低>06<CS 高>` → `<CS 低>20 A2 A1 A0<CS 高>`
+///
+/// 返回之后器件进入内部擦除（tSE ≤ 400 ms），用 `wait_ready(spi, cs, out, POLL_SECTOR)`。
+pub fn sector_erase(spi: Spi.Master, cs: Gpio.Output, addr: u32) -> u8 {
+  if valid_sector_addr(addr) {
+    let we: One = [CMD_WRITE_ENABLE]
+    cs.low()
+    spi.write(we)
+    cs.high()
+    let cmd: Cmd4 = [0u8, 0u8, 0u8, 0u8]
+    cmd[0] = CMD_SECTOR_ERASE
+    cmd[1] = addr_hi(addr)
+    cmd[2] = addr_mid(addr)
+    cmd[3] = addr_lo(addr)
+    cs.low()
+    spi.write(cmd)
+    cs.high()
+    OK
+  } else {
+    ERR_BAD_ARG
+  }
+}
+
+/// 块擦（64 KB）：`D8 A2 A1 A0`（tBE2 ≤ 2000 ms，p.64）
+pub fn block_erase64k(spi: Spi.Master, cs: Gpio.Output, addr: u32) -> u8 {
+  if (addr % BLOCK_BYTES) == 0u32 and addr < TOTAL_BYTES {
+    let we: One = [CMD_WRITE_ENABLE]
+    cs.low()
+    spi.write(we)
+    cs.high()
+    let cmd: Cmd4 = [0u8, 0u8, 0u8, 0u8]
+    cmd[0] = CMD_BLOCK_ERASE_64K
+    cmd[1] = addr_hi(addr)
+    cmd[2] = addr_mid(addr)
+    cmd[3] = addr_lo(addr)
+    cs.low()
+    spi.write(cmd)
+    cs.high()
+    OK
+  } else {
+    ERR_BAD_ARG
+  }
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 全部宿主档：`bind bus = FakeSpi(miso = [...])` + `bind cs = FakeGpio()`，
+// MOSI/MISO 与 CS 翻转都逐字节/逐次对账，不需要硬件。
+
+test "JEDEC ID：mosi 9F 00 00 00，回读 EF 40 17，CS 拉低再拉高" {
+  bind bus = FakeSpi(miso = [0x00u8, 0xEFu8, 0x40u8, 0x17u8])
+  bind cs = FakeGpio()
+  let id: u8[3] = [0u8, 0u8, 0u8]
+  assert verify_jedec(bus, cs, id) == OK
+  assert id[0] == 0xEFu8
+  assert id[1] == 0x40u8
+  assert id[2] == 0x17u8
+  assert jedec_ok(id) == true
+  assert bus.transactions() == 1u32
+  assert bus.mosi_bytes() == 4u32
+  assert bus.miso_bytes() == 4u32
+  assert cs.writes() == 2u32
+  assert cs.last() == true
+}
+
+test "JEDEC ID 不匹配（IM/JM 版是 EF 70 17）：具名 ERR_BAD_ID，实测值留在缓冲里" {
+  bind bus = FakeSpi(miso = [0x00u8, 0xEFu8, 0x70u8, 0x17u8])
+  bind cs = FakeGpio()
+  let id: u8[3] = [0u8, 0u8, 0u8]
+  assert verify_jedec(bus, cs, id) == ERR_BAD_ID
+  assert id[1] == 0x70u8
+  assert jedec_ok(id) == false
+  assert cs.writes() == 2u32
+}
+
+test "状态寄存器 1：05 00 → 取第二字节；BUSY/WEL 判据" {
+  bind bus = FakeSpi(miso = [0x00u8, 0x03u8])
+  bind cs = FakeGpio()
+  let sr: u8[1] = [0u8]
+  assert read_status1(bus, cs, sr) == OK
+  assert sr[0] == 0x03u8
+  assert is_busy(sr[0]) == true
+  assert write_enabled(sr[0]) == true
+  assert bus.transactions() == 1u32
+  assert bus.mosi_bytes() == 2u32
+}
+
+test "有界等待：第一次忙、第二次就绪 → OK（两次状态事务，CS 翻转 4 次）" {
+  bind bus = FakeSpi(miso = [0x00u8, 0x01u8, 0x00u8, 0x00u8])
+  bind cs = FakeGpio()
+  let sr: u8[1] = [0u8]
+  assert wait_ready(bus, cs, sr, 8u32) == OK
+  assert sr[0] == 0x00u8
+  assert bus.transactions() == 2u32
+  assert cs.writes() == 4u32
+}
+
+test "有界等待用尽：一直忙 → 具名 ERR_BUSY_TIMEOUT（不静默、不死等）" {
+  bind bus = FakeSpi(miso = [0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8])
+  bind cs = FakeGpio()
+  let sr: u8[1] = [0u8]
+  assert wait_ready(bus, cs, sr, 3u32) == ERR_BUSY_TIMEOUT
+  assert is_busy(sr[0]) == true
+  assert bus.transactions() == 3u32
+  assert cs.writes() == 6u32
+}
+
+test "读 16 字节：mosi 03 A2 A1 A0 + 16 哑字节，数据取回读的第 4..20 字节" {
+  bind bus = FakeSpi(miso = [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xA0u8, 0xA1u8, 0xA2u8, 0xA3u8, 0xA4u8, 0xA5u8, 0xA6u8, 0xA7u8, 0xA8u8, 0xA9u8, 0xAAu8, 0xABu8, 0xACu8, 0xADu8, 0xAEu8, 0xAFu8])
+  bind cs = FakeGpio()
+  let buf: u8[16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read16(bus, cs, 0x001000u32, buf) == OK
+  assert buf[0] == 0xA0u8
+  assert buf[15] == 0xAFu8
+  assert bus.transactions() == 1u32
+  assert bus.mosi_bytes() == 20u32
+  assert bus.short() == 0u32
+  assert cs.writes() == 2u32
+}
+
+test "页写 16 字节：先 06（写使能）再 02 + 地址 + 数据，CS 翻转 4 次" {
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  let data: u8[16] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8, 0x00u8]
+  assert page_program16(bus, cs, 0x002000u32, data) == OK
+  assert bus.transactions() == 3u32
+  assert bus.mosi_bytes() == 21u32
+  assert cs.writes() == 4u32
+}
+
+test "扇区擦：先 06 再 20 + 24 位地址（4 KB 对齐才允许）" {
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  assert sector_erase(bus, cs, 0x003000u32) == OK
+  assert bus.transactions() == 2u32
+  assert bus.mosi_bytes() == 5u32
+  assert cs.writes() == 4u32
+}
+
+test "地址不对齐：具名 ERR_BAD_ARG，一个事务都不发（不静默截断地址）" {
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  let data: u8[16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert page_program16(bus, cs, 0x002001u32, data) == ERR_BAD_ARG
+  assert read16(bus, cs, 0x000001u32, data) == ERR_BAD_ARG
+  assert sector_erase(bus, cs, 0x003001u32) == ERR_BAD_ARG
+  assert block_erase64k(bus, cs, 0x003000u32) == ERR_BAD_ARG
+  assert bus.transactions() == 0u32
+  assert cs.writes() == 0u32
+}
+
+test "24 位地址拆字节 + 几何常量（8 MB / 页 256 / 扇区 4 KB）" {
+  assert addr_hi(0xABCDEFu32) == 0xABu8
+  assert addr_mid(0xABCDEFu32) == 0xCDu8
+  assert addr_lo(0xABCDEFu32) == 0xEFu8
+  assert PAGE_BYTES == 256u32
+  assert SECTOR_BYTES == 4096u32
+  assert BLOCK_BYTES == 65536u32
+  assert TOTAL_BYTES == 8388608u32
+  assert TOTAL_BYTES / PAGE_BYTES == 32768u32
+  assert TOTAL_BYTES / SECTOR_BYTES == 2048u32
+}
+
+test "写禁止与写使能的指令字节（04h / 06h）" {
+  bind bus = FakeSpi()
+  bind cs = FakeGpio()
+  assert write_enable(bus, cs) == OK
+  assert write_disable(bus, cs) == OK
+  assert bus.transactions() == 2u32
+  assert bus.mosi_bytes() == 2u32
+  assert cs.writes() == 4u32
+}

@@ -1,0 +1,26 @@
+# CH32V003（RV32EC）上的 I²C + SPI 最小示例（16KB Flash / 2KB SRAM 下的最小事务）。
+#
+# 引脚全部来自芯片包的 **AFIO 重映射表**（RM V1.6 §7.3.2.1，p.60–61）：
+#   I2C1 默认档 `00`：SCL=PC2、SDA=PC1   —— 语言层只写 SCL，SDA 由芯片包按表推导
+#   SPI1：SCK=PC5、MOSI=PC6、MISO=PC7（两档重映射只动 NSS，片选走普通 GPIO）
+#   板载 LED：PD0（板级包 `wch/ch32v003f4p6_evt` 的 `led1`，厂商 GPIO_Toggle 示例点的就是它）
+#
+# **本示例只用 I²C + SPI**：直接对外设句柄写字节（I²C 探测 + 读寄存器、SPI 读 JEDEC ID），
+# 不经驱动层 —— 演示的就是"一个脚 = 一条总线"的最小事务。
+# （旧注释说"再 import 驱动包就会超出容量门禁 E9120"，**已过期**：运行时静态 RAM 现在按芯片
+# RAM 与引脚数缩放，带驱动包的工程 `zl build` 直接通过，见 `crates/zl/tests/hal_ch32v003.rs`。）
+# ADC/PWM/µs 的驱动在芯片包里都有，并有 164 条宿主断言覆盖。
+[package]
+name        = "bme280-v003"
+version     = "0.1.0"
+kind        = "app"
+description = "CH32V003 上的 I²C（探测+读寄存器）+ SPI（JEDEC ID）最小示例"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+target      = "zhul/rv32ec"
+
+[dependencies]
+"wch/ch32v003f4p6_evt" = { path = "../../packages/board/wch/ch32v003f4p6_evt" }
+

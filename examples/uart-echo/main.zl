@@ -1,0 +1,161 @@
+// Arduino UNO（ATmega328P）**串口自检固件**：逐字节回显 + 1 s 节拍 + PING/PONG。
+//
+// 这不是"点灯"示例，而是 `tools/uart-selftest.py` 的**对端**：
+//   · `--echo`   ：宿主发 N 轮（序列号 + CRC16）⇒ 本固件逐字节原样回显；
+//   · `--stream` ：宿主只听 ⇒ 本固件每秒一行 `TICK:<n>,V:<n%100>`；
+//   · PING       ：收到 `PING` 回 `PONG`（人肉/脚本的健康检查）。
+//
+// 三条硬约束（与 examples/blink-uno 的"最小"不同，这里是要**扛住**连续字节）：
+//   1. **收发都非阻塞**：接收走 `USART_RX` 中断 + 128 B 环；发送走 `USART_UDRE`
+//      中断 + 128 B 环。`every` 任务里没有任何"等 UDRE0"的自旋。
+//   2. **不丢字节**：RX 环 128 B = 115200 下 11 ms 的流量；`every 1ms` 每拍最多
+//      取 16 字节（16 kB/s > 11.52 kB/s 线速）。环满时后端计数（`rx_drop`/`tx_drop`，
+//      饱和到 255），**不静默**。
+//   3. **不靠人眼看**：TICK 行的 n 严格 +1、V = n%100，宿主可以判"节拍是不是稳"。
+//
+// 为什么不用 `u16`/`u32` 计数器 + `% 100`：AVR 自研后端没有除法/取余（也不做软件除法
+// 运行时）。这里用 5 个十进制数字位 `t4..t0` 自增进位，`V` 直接就是 `t1 t0` 两位 ——
+// 既不取余，也不做十进制转字符串的除法。
+//
+// 为什么每拍调 16 次 `pump()`：后端没有 `while`/数组，一次 `read()` 只取 1 字节。
+// 16 次调用覆盖 16 kB/s（115200 8N1 的线速是 11520 B/s），留了 39% 余量；函数体只
+// 生成一份（`CALL fn_pump`），不会把 flash 撑大。
+//
+// 跑法（仓库根）：
+//   target/debug/zl build --target zhul/avr examples/uart-echo/main.zl
+//   cd examples/uart-echo
+//   ../target/debug/zl probe flash ../../target/zl-build/avr-debug-uart-echo-main/app.hex \
+//     --probe zhul/avr-stk500 --port /dev/cu.usbserial-1110
+//   ../target/debug/zl probe verify ../../target/zl-build/avr-debug-uart-echo-main/app.hex \
+//     --probe zhul/avr-stk500 --port /dev/cu.usbserial-1110
+//   python3 ../../tools/uart-selftest.py --port /dev/cu.usbserial-1110 --echo
+//   python3 ../../tools/uart-selftest.py --port /dev/cu.usbserial-1110 --stream
+//
+// 串口：PD1 = TXD、PD0 = RXD（ATmega328P 数据手册 p.3 引脚表；板载 ATmega16U2
+// 转 USB，所以一根 USB 线就够）。115200 8N1。
+import "arduino/uno" as board
+import "microchip/atmega328p" as chip
+
+// USART0 的 TX（PD1）；RX（PD0）由同一个 USART0 一起配，后端在 `read()` 出现时
+// 打开 RXCIE0。
+periph console: Uart(baud = 115_200) on chip.pd1
+
+state UartEcho = {
+  // `TICK:<n>` 的十进制数字（t4 是万位，t0 是个位）；`V` = t1 t0 = n % 100。
+  t0: u8 = 0
+  t1: u8 = 0
+  t2: u8 = 0
+  t3: u8 = 0
+  t4: u8 = 0
+  // "距离上次收到字节过了多少 ms"（饱和到 200）：有回显流量时**暂停 TICK**，
+  // 否则 `TICK:` 行会插进回显字节流里，宿主的逐字节比对就没法做了。
+  quiet: u8 = 200
+  // `PING` 的状态机（0 = 空闲，1 = 收到 P，2 = PI，3 = PIN）。
+  pm: u8 = 0
+}
+
+// 取一个字节（如果有）⇒ 原样回显 ⇒ 喂 PING 状态机。**不阻塞**：RX 环空就立刻返回。
+fn pump() {
+  match console.read() {
+    byte => {
+      // 回显：`[byte]` 是运行期 u8 数组字面量（后端把它压进 TX 环，非阻塞）。
+      console.write([byte])
+      // 有流量 ⇒ 重置静默计数（TICK 暂停）。
+      state.quiet = 0
+      if state.pm == 0 {
+        if byte == 80 {
+          // 'P'
+          state.pm = 1
+        }
+      } else {
+        if state.pm == 1 {
+          if byte == 73 {
+            // 'I'
+            state.pm = 2
+          } else {
+            state.pm = 0
+          }
+        } else {
+          if state.pm == 2 {
+            if byte == 78 {
+              // 'N'
+              state.pm = 3
+            } else {
+              state.pm = 0
+            }
+          } else {
+            if byte == 71 {
+              // 'G' ⇒ PING 完整
+              console.write("PONG\r\n")
+              state.pm = 0
+            } else {
+              state.pm = 0
+            }
+          }
+        }
+      }
+    }
+    Empty => {}
+  }
+}
+
+// 每 1 ms：排空 RX 环（16 次 × 1 字节）＋ 推进静默计数。
+every 1ms {
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  pump()
+  if state.quiet == 200 {
+  } else {
+    state.quiet = state.quiet +% 1
+  }
+}
+
+// 每 1 s：静默满 200 ms 才发一行 `TICK:<n>,V:<n%100>`。
+// n 只在**真的发出去**时 +1 ⇒ 宿主看到的相邻两行一定差 1（不会因为暂停而跳号）。
+every 1s {
+  if state.quiet == 200 {
+    state.t0 = state.t0 +% 1
+    if state.t0 == 10 {
+      state.t0 = 0
+      state.t1 = state.t1 +% 1
+      if state.t1 == 10 {
+        state.t1 = 0
+        state.t2 = state.t2 +% 1
+        if state.t2 == 10 {
+          state.t2 = 0
+          state.t3 = state.t3 +% 1
+          if state.t3 == 10 {
+            state.t3 = 0
+            state.t4 = state.t4 +% 1
+            if state.t4 == 10 {
+              state.t4 = 0
+            }
+          }
+        }
+      }
+    }
+    console.write("TICK:")
+    console.write([0x30 + state.t4])
+    console.write([0x30 + state.t3])
+    console.write([0x30 + state.t2])
+    console.write([0x30 + state.t1])
+    console.write([0x30 + state.t0])
+    console.write(",V:")
+    console.write([0x30 + state.t1])
+    console.write([0x30 + state.t0])
+    console.write("\r\n")
+  }
+}

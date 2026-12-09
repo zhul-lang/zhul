@@ -1,0 +1,24 @@
+# 自研本机探针后端（规范：spec/probes.md §6.2）
+#
+# 与三个 external-tool 包的区别只有一行：backend = "probe-rs"。
+# 命令面、输出字段、错误码、退出码**完全一样** —— 用户与 agent 不需要知道后端是谁。
+#
+# 这个后端由 `zl` 自己实现（`crates/zl-probe/src/native.rs`，用 probe-rs 库直接走 USB），
+# 因此**不写 command / script**：写了就是两套命令面，必然漂移（规范里明确禁止）。
+
+[probe]
+name       = "zhul/probe-rs"
+backend    = "probe-rs"
+artifact   = "elf"
+interface  = "swd"
+families   = ["stlink", "jlink", "cmsisdap", "blackmagic", "wchlink"]
+
+# `wchlink`：WCH-Link(RV)（VID:PID 1a86:8010，产品串 WCH-Link）。它只讲 RISC-V 的 JTAG DTM，
+# 后端按族把线协议钉成 JTAG（spec/probes.md §6.4）—— 包这行 `interface = "swd"` 对它不生效。
+
+# 支持的能力（spec/probes.md §2）。**没有 `debug`**：起 GDB server 仍由厂商工具做，
+# 缺了就是点名 `E9308`，不静默换成别的动作。
+capabilities = ["flash", "verify", "reset", "halt", "run", "step",
+                "regs", "read", "write", "erase", "bp"]
+
+notes = "自研后端（probe-rs 库，MIT/Apache-2.0），随 zl 自带，不需要 st-flash / OpenOCD / JLinkExe；Linux 上需要 udev 规则才能访问 USB 调试器；WCH-Link 走 RV 的 JTAG DTM（SWIO = PD1）"

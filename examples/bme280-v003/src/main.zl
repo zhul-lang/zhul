@@ -1,0 +1,58 @@
+// CH32V003（RISC-V / RV32EC）上的 **I²C + SPI 最小示例**（真机档）。
+//
+// 跑法：
+//   zl build --release --target zhul/rv32ec \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/bme280-v003/src/main.zl
+//
+// 为什么叫 bme280-v003 却**不 import 驱动包**：这个示例要演示的是"一个脚 = 一条总线"的
+// 最小事务 —— 直接对着外设句柄写字节（I²C 探测 + 读寄存器、SPI 读 JEDEC ID），不经驱动层。
+// （这里曾经写着"再 import 驱动包就超出容量门禁 E9120" —— 那句**已过期**：运行时静态缓冲
+// 改成按芯片 RAM 与引脚数缩放、栈上界只算可达函数之后，带驱动包的同一个工程 `zl build`
+// 直接通过，实测 `RAM 静态 1187 + 栈上界 202 = 1389/2048 B`，见 `crates/zl/tests/hal_ch32v003.rs`。）
+// **驱动包零改动 × 这颗芯片**的证据在 `crates/zl/tests/hal_ch32v003.rs`：`zl build`
+// 先把所有编译单元编成目标文件，再用**同一个 rust-lld + 同一份 linker.ld** 手工链接，
+// 断言 `llvm-nm -u` 空、12 个钩子在、没有 `__mulsi3`；真实占用见该测试打印的数字。
+//
+// 引脚（全部按芯片包的 **AFIO 重映射表**，来源 RM V1.6 §7.3.2.1 与厂商 Arduino 核心的
+// `PinMap_ADC`；板级包把它们绑成板级名字）：
+//   · I²C1 默认档（`I2C1_RM=0, I2C1_RM1=0`）：SCL=PC2、SDA=PC1 —— 语言层只写 SCL，
+//     SDA 由芯片包按表推导（三种档位之间没有 SCL±1 那种算术关系）。
+//   · SPI1：SCK=PC5、MOSI=PC6、MISO=PC7（两档重映射只动 NSS，片选是普通 GPIO `cs1`=PC3）。
+//   · 板载 LED = PD0（厂商 GPIO_Toggle 示例点的脚）。
+//   · **不要用 PA1/PA2**：24MHz 晶振的 XI/XO（本包时钟树把 `PA12RM` 置 1）。
+import "wch/ch32v003f4p6_evt" as board
+
+periph bus: I2c.Master(speed = Standard) on board.i2c1
+periph sflash: Spi.Master(mode = 0, hz = 1_000_000) on board.spi1
+periph cs: Gpio.Output on board.cs1
+periph led: Gpio.Output on board.led1
+
+state S = {
+  reg: u8[1] = [0xD0u8]           // BME280 的 ID 寄存器地址
+  id: u8[1] = [0u8]               // 读回值（0x60 = BME280）
+  jid: u8[3] = [0x9Fu8, 0u8, 0u8] // W25Q64：0x9F = 读 JEDEC ID
+  present: bool = false
+  t0: u32 = 0
+  dt: u32 = 0
+}
+
+every 1s {
+  // ① I²C：先探测地址（0x76 = SDO 接地的 BME280），再"写寄存器地址 → 重复起始 → 读 1 字节"
+  state.present = bus.probe(0x76u8)
+  state.reg[0] = 0xD0u8
+  state.id[0] = 0u8
+  bus.write_read(0x76u8, state.reg, inout state.id)
+
+  // ② SPI：片选是普通 GPIO；0x9F 之后连发 3 字节时钟换回 JEDEC ID（W25Q64 = EF 40 17）
+  state.jid[0] = 0x9Fu8
+  state.jid[1] = 0u8
+  state.jid[2] = 0u8
+  cs.set(false)
+  sflash.write(state.jid)
+  cs.set(true)
+
+  // ③ 微秒时基：STK 计数 + 1kHz 节拍（与 `busy_wait_us` 同一条时间轴）
+  state.t0 = us_now()
+  led.toggle()
+  state.dt = us_since(state.t0)
+}

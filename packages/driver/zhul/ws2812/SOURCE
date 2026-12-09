@@ -1,0 +1,83 @@
+包：zhul/ws2812（WS2812B —— 800 kHz 单线归零码 RGB LED）
+
+一、来源（器件事实逐条核对）
+    标题：WS2812B — Intelligent control LED integrated light source
+    厂商：Worldsemi（数据手册未印版本号；文件日期 9-Apr-2013 见 p.5 标题栏）
+    URL（入库所用的公开镜像）：https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf
+    取回日期：2026-10-18
+    SHA-256：670517e400d01f76e91187e173c9bb105e5470741604f81243364c5f13d37448
+    体积：355361 字节 / 5 页
+    入库原件：vendor/WS2812B-Adafruit.pdf（**原件**，未改一个字节）
+    许可证：厂商公开数据手册；本仓库只引用数值事实并标页码，不复制正文/图表。
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、协议事实 → 文档位置
+    · 传输速率 800 Kbps —— p.1「Features and Benefits」「Send data at speeds of 800Kbps」
+    · 数据格式（p.3「RGB IC characteristic parameter」）：
+        Data transfer time (TH+TL = 1.25µs ± 600ns)
+        T0H 0 code, high voltage time 0.4us ±150ns
+        T1H 1 code, high voltage time 0.8us ±150ns
+        T0L 0 code, low voltage time 0.85us ±150ns
+        T1L 1 code, low voltage time 0.45us ±150ns
+        RES low voltage time Above 50µs
+    · 24 位颜色顺序（p.5）：
+        G7..G0 R7..R0 B7..B0
+        "Note: Follow the order of GRB to sent data and the high bit sent at first."
+    · 电气（p.2「Electrical Characteristics」）：VIH = 0.7×VDD、VIL = 0.3×VDD
+      ⇒ 5V 供电时 VIH = 3.5V，而 F103 的 GPIO 输出 3.3V —— **可能不够**，
+      这是**未验证**的硬件电气前提（见 README「未验证」）。
+
+三、为什么不用 `busy_wait_us` 做 GPIO 位拍（**关键决策，必须点名**）
+    语言层的微秒原语 `busy_wait_us(u32)` 分辨率是 **1 µs**。T0H = 0.4 µs、T1H = 0.8 µs
+    这两个高电平宽度用整数微秒表达不出来：
+      · 0 µs → 高电平只有 GPIO 写入的几十 ns，低于 T0H 下限 0.25 µs；
+      · 1 µs → 高于 T0H 上限 0.55 µs，也高于 T1H 上限 0.95 µs 一点点（1.0 > 0.95）。
+    所以"用 busy_wait_us 逐位凑 800 kHz"**一定**落在数据手册窗口之外；那样做就是
+    假实现（而且会静默点不亮/点错色）。本包改用 **SPI 主机的 3 位编码**：
+      0 码 → SPI 位 `100`（高 1 个 SPI 位、低 2 个）
+      1 码 → SPI 位 `110`（高 2 个、低 1 个）
+    SPI 请求 2.4 MHz；F103 的 `zl_f1_spi_br(72MHz, hz)` 取"不超过请求值的最小分频"
+    ⇒ BR=4、实际 SCLK = 72MHz/32 = **2.25 MHz**（每个 SPI 位 444.4 ns）：
+      T0H = 444 ns（窗口 250–550 ✓）、T0L = 889 ns（窗口 700–1000 ✓）
+      T1H = 889 ns（窗口 650–950 ✓）、T1L = 444 ns（窗口 300–600 ✓）
+      周期 1333 ns（窗口 650–1850 ✓）
+    **每一位都落在数据手册窗口内**；测试逐窗口断言（`crates/zl/tests/driver_batch2.rs`）。
+    `busy_wait_us` 在本包里只用于**复位低电平**（60 µs ≥ 50 µs）——那是 1 µs 分辨率
+    能精确表达的部分。SPI 连续移位不需要 DMA：一帧最多 72 字节 = 576 个 SPI 位，
+    阻塞写即可；**临界区**保证字节之间不被中断打断。
+
+四、一帧的确切长度与灯珠数
+    · 语言层 `Spi.Master.write` 只收**定长数组**（没有长度/切片参数）。WS2812 的一帧
+      必须**恰好** 9n 字节：多发一个像素会被下游灯珠当成真实颜色，少发则最后一颗
+      收不全。所以 `send_pixels` 按 n = 1..8 分成 8 个定长数组分支（9/18/…/72），
+      不截断、不补发。
+    · n = 0 ⇒ `ERR_EMPTY`、n > 8 ⇒ `ERR_TOO_MANY`；**一个字节都不发、也不等复位**。
+    · 实现里的 `send_9` … `send_72` 都是 `critical { bus.write(f); busy_wait_us(60) }`；
+      临界区包住**整帧（含复位等待）**。
+
+五、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/zhul/ws2812/src/lib.zl` —— **7 个 `test` 块**：
+      ① 4 个时序窗口 + 周期（2.25MHz 编码的实际 ns 逐条对窗口）；
+      ② **0x5A → 0x9A 0x6D 0x34**（每 3 位逐位：100 110 100 110 110 100 110 100）；
+         以及 0x00 / 0xFF 两个端点的 3 字节；
+      ③ GRB 顺序（R=0x12、G=0x34、B=0x56 ⇒ 93 69 A4 92 69 34 9A 69 B4）；
+      ④ n=0 / n=9 的具名错误码且输出缓冲不被写；
+      ⑤ `bind bus = FakeSpi()` 发一帧：`transactions()==1`、`mosi_bytes()==9`、
+         `fake_wait_us(0)==60`（**复位等待的逐次记录**）；
+      ⑥ 参数错误时 `transactions()==0`、`mosi_bytes()==0`、`fake_waited_us()==0`；
+      ⑦ SPI 频率判据（只有 2.25MHz；2.4MHz 只是请求值）。
+    · `cargo test -p zl --test driver_batch2 -- ws2812` —— 同一条断言进 CI，并：
+      · 断言 `zl test` 输出里有 `[S mosi 0x93 0x69 0xA4 0x92 0x69 0x34 0x9A 0x69 0xB4]`；
+      · 构建 `examples/ws2812-rgb` 真机档 ELF（未定义符号 0 + 驱动符号在产物里）；
+      · 断言生成的 C 里 `zl_critical_enter()` 与 `zl_critical_exit()` 包住
+        `zl_spi_write(...)`（**临界区证据**）。
+
+六、未验证（**点名，不模糊**）
+    · **真板一律未验证**：本机没有 WS2812B 灯珠、没有逻辑分析仪/示波器。SPI 的实际
+      波形、灯珠是否认 2.25 MHz 的 3 位编码、复位低电平的实际宽度都没有硅上数据；
+      上面的 ns 是**按数据手册 + F103 SPI 分频公式算出来的**，不是实测。
+    · **5V 电平**：WS2812B 的 VIH = 0.7×VDD = 3.5V（5V 供电），F103 的 3.3V 输出
+      **可能**不够；要可靠需电平转换。未验证。
+    · `Spi.Master` 句柄的频率本包无法运行期读取：调用方必须声明
+      `Spi.Master(hz = 2_250_000, mode = 0)`；`spi_hz_ok` 只是纯判据。
+    · 帧间刷新率 / 灯珠级联 >1 颗的实际行为未验证（本包的帧长上限 8 颗）。

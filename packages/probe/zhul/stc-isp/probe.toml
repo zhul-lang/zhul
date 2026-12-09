@@ -1,0 +1,31 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.9）
+#
+# 后端 = "serial-bootloader"（字节都从同一条串口线出去），协议 = "stc-isp"：
+# `46 B9` 起始 + 方向（主机 `6A` / 芯片 `68`）+ `len` + data + 16 位大端和校验 + `16`。
+# 帧逐字节照 STC8H 手册 §8.2 p.797-798（流程图）与 §8.3 p.799-805（参考代码），
+# 摘录入库在 vendor/stc8h-isp-8.md，全本的 URL/字节数/SHA-256 见 SOURCE。
+#
+# 实现：crates/zl-stc-isp/src/lib.rs（每个常量都标了页码）。
+# **每型号的硬件事实不在这里**：握手/下载波特率、写块大小、ISP 时钟、串口引脚、进法，
+# 写在芯片包的 `[boot.stc-isp]`（STC8H8K64U 的来源是手册 §8.3 p.799-805 与 §18.1 p.1267）——
+# 拿不到就点名报错（E9320 + missing=boot.stc-isp），**不套用别的型号**。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它（会提示一句）。
+
+[probe]
+name       = "zhul/stc-isp"
+backend    = "serial-bootloader"
+protocol   = "stc-isp"
+artifact   = "bin"          # 按字节写：吃 `zl build` 产出的 app.bin
+interface  = "uart"
+
+# 支持的能力（spec/probes.md §2）：
+#   flash = 7F 握手 → 01 设最高波特率 → 05 准备 → 03 擦除 → 22 第一块 / 02 后续块
+#   erase = 7F 握手 → 01 → 05 → 03（03 是**整片**用户 Flash，手册 §8.2 p.797）
+# **没有 verify / read**：这套协议没有"读 Flash"的命令 ⇒ 问就是点名 E9308/E9320，
+# **不静默**把"写命令返回 02 54"说成读回对账。
+# **没有 halt/run/step/regs/bp/debug/write**：ISP 下载协议没有调试通道。
+capabilities = ["flash", "erase"]
+
+notes = "STC ISP 串口下载（STC8H 系列）。**每型号事实全在芯片包的 `[boot.stc-isp]`**，本包一条也不写死：①串口 1 缺省 **P3.0(RxD)/P3.1(TxD)，8E1**（手册 §18.1 p.1267、§8.3 p.799 的 `SCON=0xd0` + `TB8=P`）；②握手 **2400** → 下载 **115200**（§8.3 p.799 的 `MINBAUD/MAXBAUD`）；③一条写命令最多 **128** 字节代码（§8.3 p.804）；④进法 = **先开始 Download（主机发 7F），再给目标上电/硬件复位**（§8.1 p.795、§8.3 p.799）。帧：`46 B9` + `6A/68` + `len` + data + 16 位大端和校验 + `16`；命令 `01`（设波特率）/`05`（准备）/`03`（擦除）/`22`（第一块）/`02`（后续块）；`5A A5` 是 `05/03/22/02` 的参数标志，**不是**包络。**没有读回命令** ⇒ verify/read 未做；**没有真板** ⇒ 所有真机项未验证（`verifiedOnHardware=false`）。"

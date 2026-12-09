@@ -1,0 +1,36 @@
+// ESP32-C3 的 **LEDC/PWM** 最小示例（真机档）。
+//
+// 跑法：
+//   zl build --release --target zhul/rv32imc \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/pwm-c3/main.zl
+//
+// 板级包 `espressif/esp32c3_devkitm_1` 把 `pwm1` 绑在 IO2（一块空闲的排针脚）；
+// 芯片包的 `zl_pwm_init_pin`/`zl_pwm_write_pin` 落到 **LEDC**（来源逐条写在
+// `packages/chip/espressif/esp32c3/registers.c` 的 LEDC 一节）。
+//
+// **注意**：这颗板子的板载 RGB LED（GPIO8）是 WS2812 单总线器件，普通 PWM 不会让它
+// 亮出可控颜色 —— 所以这个示例用的是排针上的 IO2（接一个 LED + 限流电阻即可看到呼吸）。
+import "espressif/esp32c3_devkitm_1" as board
+
+periph pwm: Pwm(hz = 1_000) on board.pwm1
+
+state Ramp = {
+  // 占空比 0..100 来回走：每 20ms 一步
+  duty: u32 = 0
+  up: bool = true
+}
+
+every 20ms {
+  if state.up {
+    state.duty = state.duty +% 5
+    if state.duty >= 100u32 {
+      state.up = false
+    }
+  } else {
+    state.duty = state.duty -% 5
+    if state.duty == 0u32 {
+      state.up = true
+    }
+  }
+  pwm.set(state.duty as u8)
+}

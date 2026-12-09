@@ -1,0 +1,14 @@
+[package]
+name        = "nfc-mfrc522"
+version     = "0.1.0"
+kind        = "app"
+description = "NXP MFRC522（RC522 蓝板）+ MIFARE Classic 1K 示例：初始化、REQA/ANTICOLL/SELECT、认证、读块，FakeSpi 逐字节回放断言"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["nfc", "mfrc522", "rc522", "mifare", "spi"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"zhul/mfrc522" = { path = "../../packages/driver/zhul/mfrc522" }
+"nxp/mfrc522" = { path = "../../packages/protocol/nxp/mfrc522" }

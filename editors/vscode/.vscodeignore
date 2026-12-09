@@ -1,0 +1,13 @@
+# 只打包运行所需：清单 + 语法 + 语言配置 + 图标 + 打包后的扩展
+.vscode/**
+.tmp/**
+.bun-cache/**
+node_modules/**
+src/**
+out/**
+dist/*.map
+tsconfig.json
+bun.lock
+.gitignore
+**/*.ts
+**/tsconfig.json

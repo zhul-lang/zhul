@@ -1,0 +1,29 @@
+# examples/dht11-at-wifi —— 真板：DHT11 读数经 ESP-01S 的 AT 指令送到 Mac
+#
+# 依赖三件（**只有这三件**）：
+#   · `zhul/bluepill`    板级包：8MHz 晶振 / 72MHz、`usart1` = PA9（USART1_TX）、
+#                           `led2` = PB12（本示例把它以 Gpio.OpenDrain 复用成 DHT11 的 DATA）
+#   · `aosong/dht`          DHT11/22 单总线驱动（起始信号 + 40 位脉宽 + 校验和）
+#   · `espressif/esp8266ex` ESP8266EX 的 AT 指令驱动（probe/reset/wait_ready/CWMODE/
+#                           CWJAP/CIPMUX/CIPSTART/CIPSEND）
+#
+# **不列 `st/stm32f103c8t6`**：它由板级包传递依赖进来，而 `zl build` 一次构建只允许
+# 一个 chip 包（`E9132`）—— 板级包给了就够，再列一遍会被拒。
+#
+# **凭据（SSID/密码）与 Mac 的内网地址不进仓库**：它们由
+# `tools/inject-net.py` 从环境变量烧进 `src/netcfg.zl`（该文件入库的是一份
+# **全零 stub**，见 README）。构建不需要它们，只有真板跑起来才需要。
+[package]
+name        = "dht11-at-wifi"
+version     = "0.1.0"
+kind        = "app"
+description = "真板示例：STM32F103C8T6 读 DHT11（PB12），经 ESP-01S 的 AT 指令用 TCP 把 T=/H= 送到 Mac"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["dht11", "esp8266", "at", "tcp", "temperature"]
+
+[dependencies]
+"zhul/bluepill" = { path = "../../packages/board/zhul/bluepill" }
+"aosong/dht" = { path = "../../packages/driver/aosong/dht" }
+"espressif/esp8266ex" = { path = "../../packages/driver/espressif/esp8266ex" }

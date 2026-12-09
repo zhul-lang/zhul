@@ -1,0 +1,47 @@
+// ESP32-C6 真机：**IEEE 802.15.4 发一帧广播** —— Zigbee / Thread 的无线电底座。
+//
+// 这条示例要证明的是**最底下那一层**：
+//   ① 芯片包 `espressif/esp32c6` 的 `vendor/idf/` 把两份归档链进固件
+//      （`libieee802154.a` = 802.15.4 驱动本体；`libbtbb.a` = BT 基带，
+//      因为 `esp_ieee802154_enable()` 里要调 `bt_bb_set_zb_tx_on_delay`）；
+//   ② 语言层的 `Ieee802154.tx_broadcast` 真的发出来（模板 → 芯片包 `ieee802154.c` 的
+//      `zl_ieee802154_tx_broadcast`），组出来的是一帧**合法的 802.15.4 数据帧**：
+//      PAN ID 压缩、短地址、目标 `0xFFFF` 广播、FCS 由硬件算；
+//   ③ 芯片回报 **TX 完成中断**，串口打印 `TX done` 与那 10 字节 MHR。
+//
+// ## 验证到哪一步（**如实**）
+//
+// `TX done` 证明：帧被射频完整发完了。它**不**证明"有人收到" —— 本机只有一块 C6，
+// 802.15.4 也不支持同芯片自发自收（收发共用一条射频链，没有 loopback 模式）。
+// 要证明互收，需要第二块 C6（或一个 802.15.4 sniffer）—— 那是下一轮的事。
+//
+// ## 为什么每帧都打日志，而不是打一次就停
+//
+// 一次 `tx_done` 可能是巧合（比如中断在别处被触发）。每秒发一帧、每帧都打一行，
+// 连续多行 `TX done` + 递增的序号才是"这条链在稳定工作"的证据。
+import "espressif/esp32c6" as chip
+
+// 802.15.4 射频是单实例硬件 ⇒ `periph` **不写 `on`**（不是一根脚）。
+periph radio: Ieee802154
+
+state S = {
+  // 最近一帧的具名状态码：0 = 已发出并等到 TX 完成中断。
+  rc: u32 = 0,
+  // 射频当前信道（11..26；第一次发之前是 0 —— 射频还没开）。
+  ch: u32 = 0,
+  // 已经发出去的帧数。
+  n: u32 = 0
+}
+
+fn main() {
+  // ① 先读一次信道：射频还没开 ⇒ 0。发过第一帧之后再读就是 15（芯片包 `ieee802154.c`
+  //    里设的，与 vendor sdkconfig 的 `CONFIG_OPENTHREAD_NETWORK_CHANNEL` 一致）。
+  state.ch = radio.channel()
+  // ② 每秒发一帧广播，载荷是 12 字节的 ASCII（MAC 载荷，FCS 由硬件加）。
+  loop {
+    state.rc = radio.tx_broadcast("ZL-C6-802154")
+    state.n = state.n +% 1u32
+    state.ch = radio.channel()
+    busy_wait_us(1_000_000u32)
+  }
+}

@@ -1,0 +1,134 @@
+// examples/str-demo —— `str` / `Buf` 两个**语言内建类型**的用法与逐字节验收。
+//
+// 这个示例只证明语言层的事，不需要模块、不需要 AP：
+//   · `str` 是**不可变 UTF-8 字节序列 + 显式长度**（没有 NUL 终止符）；
+//   · 字面量/常量的 `++` 在**编译期**折成**一个静态数组**（生成 C 里只有一份 `.rodata`，
+//     没有运行期拼接、没有 `memcpy`）；
+//   · `str` 能**零拷贝**传给收 `in u8[]` / `in u8[N]` 的位置 —— 驱动包一行不改；
+//   · 运行期要拼数字（`AT+CIPSEND=<n>`）用 `Buf`：固定缓冲、写入**有界**，
+//     装不下返回 `false`（一个字节都不写），绝不静默截断。
+//
+// 运行：
+//   zl test examples/str-demo/src/main.zl                          # 宿主断言（逐字节）
+//   zl build --target thumbv7m-none-eabi examples/str-demo/src/main.zl   # 真机档 ELF
+//
+// **未验证**：真机（真实 ESP-01S + 真实 AP）未验证 —— 这里没有硬件；示例只验
+// 「语言/生成本身」，AT 协议的正确性由 `espressif/esp8266ex` 包与它的示例负责。
+
+import "st/stm32f103c8t6" as chip
+import "espressif/esp8266ex" as esp
+
+periph console: Uart(baud = 115_200) on chip.pa9
+
+// ── 编译期拼接：SSID / 密码是常量 ⇒ `++` 在编译期折成一个静态数组 ──────────
+const SSID: str = "琦喻"
+const PASS: str = "wifi-pass"
+const JOIN_HEAD: str = "AT+CWJAP=\""
+const JOIN_MID: str = "\",\""
+const JOIN_TAIL: str = "\"\r\n"
+const JOIN_CMD: str = JOIN_HEAD ++ SSID ++ JOIN_MID ++ PASS ++ JOIN_TAIL
+
+// UTF-8 逐字节：`琦` = E7 90 A6，`喻` = E5 96 BB ⇒ 6 字节（不是 2 个字符）
+const CJK: str = "琦喻"
+
+state S = {
+  line: esp.LineBuf = 0
+  buf: Buf = 0
+  t0: u32 = 0
+  sent: u32 = 0
+}
+
+// ── 真机任务：把编译期常量直接交给驱动的 `in …: esp.Buf` 形参（零拷贝）──────
+fn join_ap() {
+  match esp.at_custom(console, JOIN_CMD, JOIN_CMD.len() as u16, inout state.line, state.t0, 5_000u32, 4_096u16) {
+    Done(n) => { state.sent = n as u32 }
+    Failed => {}
+    Busy => {}
+    Timeout => {}
+    TooLong => {}
+  }
+}
+
+// `at_send` 的数据形参也是 `esp.Buf`（u8[64]）：`str` 直接传，**驱动零改动**。
+// 真实签名还要长度/行缓冲/期限（见驱动包的 `at_send`），这些是协议要求，不是 `str` 的负担。
+fn send_payload() {
+  match esp.at_send(console, "AT\r\n", 4u16, inout state.line, state.t0, 1_000u32, 64u16) {
+    Done(n) => { state.sent = n as u32 }
+    Failed => {}
+    Busy => {}
+    Timeout => {}
+    TooLong => {}
+  }
+}
+
+// ── 运行期拼带数字的命令：`Buf`（固定缓冲，写入有界）────────────────────────
+fn build_cipsend(n: u32) -> bool {
+  state.buf.clear()
+  let ok1: bool = state.buf.write_str("AT+CIPSEND=")
+  let ok2: bool = state.buf.write_u32(n)
+  let ok3: bool = state.buf.write_str("\r\n")
+  ok1 and ok2 and ok3
+}
+
+fn send_payload_via_buf() {
+  if build_cipsend(173u32) {
+    console.write(state.buf.bytes())
+  }
+}
+
+every 1_000ms {
+  send_payload()
+}
+
+// ── 宿主断言（`zl test` 在宿主档逐字节核对）──────────────────────────────
+
+test "编译期拼接：JOIN_CMD 是一个静态数组，长度 31（含 UTF-8 的 6 字节）" {
+  assert JOIN_CMD.len() == 31u32
+}
+
+test "UTF-8「琦喻」逐字节：E7 90 A6 E5 96 BB" {
+  assert CJK.len() == 6u32
+  assert CJK.has_prefix("琦") == true
+}
+
+test "str 零拷贝传给 Uart.write（只读视图，驱动/标准库零改动）" {
+  bind console = FakeUart()
+  console.write("AT\r\n")
+  assert console.bytes() == 4u32
+}
+
+test "Buf 运行期拼 AT+CIPSEND=173 并逐字节断言（含 CRLF）" {
+  assert build_cipsend(173u32) == true
+  assert state.buf.len() == 16u16
+  assert state.buf[0] == 65u8 // A
+  assert state.buf[11] == 49u8 // 1
+  assert state.buf[12] == 55u8 // 7
+  assert state.buf[13] == 51u8 // 3
+  assert state.buf[14] == 13u8 // \r
+  assert state.buf[15] == 10u8 // \n
+}
+
+test "Buf 有界：装不下返回 false，一个字节都不写、不静默截断" {
+  state.buf.clear()
+  for i in 0u16..126u16 {
+    assert state.buf.write_u8(65u8) == true
+  }
+  assert state.buf.write_str("XYZ") == false
+  assert state.buf.len() == 126u16
+  assert state.buf.write_str("XY") == true
+  assert state.buf.len() == 128u16
+  assert state.buf.write_u8(66u8) == false
+  assert state.buf.len() == 128u16
+}
+
+test "Buf 的只读视图能直接喂 Uart.write；eq/has_prefix 按字节比较" {
+  state.buf.clear()
+  assert state.buf.write_str("AT+GMR\r\n")
+  bind console = FakeUart()
+  console.write(state.buf.bytes())
+  assert console.bytes() == 8u32
+  assert state.buf.as_str().len() == 8u32
+  assert state.buf.as_str().has_prefix("AT+") == true
+  assert state.buf.as_str().eq("AT+GMR\r\n") == true
+  assert state.buf.as_str().eq("AT+GMR") == false
+}

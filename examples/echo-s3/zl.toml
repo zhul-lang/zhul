@@ -1,0 +1,13 @@
+# ESP32-S3 串口回环：UART0 RX 收一个字节 → TX 原样写回（走自研后端 `zl-cgen-xtensa`）。
+[package]
+name        = "examples/echo-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 UART0 字节回环（RX 单字节轮询读 + TX 运行期字节写）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "uart", "echo", "codegen"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

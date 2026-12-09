@@ -1,0 +1,14 @@
+// 多文件：应用用**相对路径**导入子目录里的驱动模块，驱动模块再用 `../` 导入同包工具模块。
+//
+// 跑法： zl build --run examples/multi-file/src/main.zl
+import "./driver/scale.zl" as scale   // 扩展名可省：写 "./driver/scale" 也行
+
+state S = {
+  n: u16 = scale.START      // 跨模块常量做初值
+  steps: u16 = 0
+}
+
+every 100ms {
+  state.n = scale.bump(state.n)
+  state.steps = state.steps +% 1
+}

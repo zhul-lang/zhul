@@ -1,0 +1,41 @@
+// **ESP32-S3（Xtensa LX7）的 I²C 主机样本**：往地址 0x50（常见 24Cxx EEPROM）写「寄存器 0x00 = 0x5A」，
+// 再从 UART0 打一行 `I2C-W:OK`（写成功）或什么都不打（NACK/超时/仲裁失败 ⇒ 停机，不静默当成功）。
+//
+// 用到的能力与出处（`crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `I2cFacts`/`I2cTiming` 里逐条带页号）：
+//
+//   1. **I2C0**（`0x6001_3000`，TRM **p.408–409**）；I2C0 的时钟门是 **`SYSTEM_I2C_EXT0_CLK_EN`
+//      = PERIP_CLK_EN0(0x0018) bit7，复位值 0 ⇒ 必须显式开**（TRM p.831/p.833；复位位要软件清，p.826 注 3）。
+//   2. **引脚走 GPIO 矩阵**（这点和 SPI 不同！）：TRM **p.486 Table 6.11-1** 的 `I2CEXT0_SCL/SDA`
+//      信号索引 **89/90**，且「Direct via IO MUX = **no**」⇒ 输出 `GPIO_FUNCx_OUT_SEL_CFG`
+//      （`OUT_SEL=89/90`、`OEN_SEL=0` 用外设 oe，p.477/p.508）、输入 `GPIO_FUNC89/90_IN_SEL_CFG`
+//      （`SIG_IN_SEL=1`，p.475/p.507）；两线开漏（`CTR.FORCE_OUT` ＋ `GPIO_PINn.PAD_DRIVER=1`）。
+//      固定 **SCL=GPIO18 / SDA=GPIO17**（Datasheet p.17/p.27）。
+//   3. **时序**：`f_SCL = f_I2C_SCLK/(LOW+HIGH+WAIT_HIGH+3)`，九条公式与约束在 TRM **p.991–992 §27.4.7**；
+//      本后端实配 Standard **98.04 kHz** / Fast **370.37 kHz**（都 ≤ 请求值，不往上夹）。
+//   4. **事务**：命令表 `RSTART → WRITE(1+n, ack_check) → STOP`（操作码与 `byte_num`/`ack_*` 出自
+//      TRM **p.993–994 §27.4.9**；事务步骤 **p.997–998 §27.5.1**），TX FIFO 先 `addr<<1` 再数据。
+//   5. **失败处理**：NACK/超时/仲裁失败 ⇒ 错误码写 `a2`（CALL0 返回值寄存器）后 **`ILL` 停机**
+//      （语句位置没有返回值位置；不静默当成功）。
+//
+// **⚠ 命令字 14 位的位号是跨仓引用**：S3 TRM 的 Figure 27.4-2 是矢量图、无文本层 ⇒ 位号取自同 IP 的
+// ESP-IDF 头（本仓 C3 包 `registers.c` 已引用，且抽页确认 C3/S3 的 I²C 寄存器逐位一致）；**不是 S3 TRM 抽页**。
+//
+// **未验证 ✗**：本机没有 S3 板、没有 I²C 从机；也假设二级引导已配好 XTAL/PLL（本后端不配时钟树）。
+// **未做 ✗**：`read`/`write_read`/`probe`（RX FIFO 读回未接）、4 变体联合的运行期 tag、10 位地址、时钟拉伸；
+// 外部上拉电阻不能省（内部 WPU 只兜底）。
+import "espressif/esp32s3" as chip
+
+// I2C0 的引脚固定是 SCL=GPIO18 / SDA=GPIO17（芯片包 `[pin.gpio18]`/`[pin.gpio17]`，caps 含 I2c.Master）；
+// 这里绑在 SCL 脚上，SDA 由后端按同一句柄配对。
+periph bus: I2c.Master(speed = Standard) on chip.gpio18
+
+// TX = GPIO43（IO_MUX Function 0 = U0TXD，TRM p.494）。
+periph console: Uart(baud = 115_200) on chip.u0txd
+
+fn main() {
+  console.write("I2C-W:")
+  // 往从机地址 0x50 写 2 个字节：寄存器地址 0x00、值 0x5A。
+  // 地址必须是编译期常量（后端不截断高位）；数据缓冲只收字符串/数组字面量/定长 state u8[N]。
+  bus.write(0x50u8, [0x00u8, 0x5Au8])
+  console.write("OK\r\n")
+}

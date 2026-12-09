@@ -1,0 +1,17 @@
+# S19 ②的示例：**真的用 `/` 与 `%`**（不是靠 `not` 绕开）。
+#
+# 目标 `wch/ch32v003f4p6_evt` 声明 `target = "zhul/rv32ec"` —— RV32EC **没有 M 扩展**
+# （没有硬件除法）。`zl build --target zhul/rv32ec` 会把运行时自带的软除法
+# （`crates/zl-rt/runtime/zl_rt_softdiv.c`：`__udivsi3`/`__umodsi3`）编进真机档，
+# 于是 `-nostdlib` 下不再有 `undefined symbol: __umodsi3`。
+[package]
+name        = "examples/divmod"
+version     = "0.1.0"
+kind        = "app"
+description = "CH32V003（RV32EC，无硬件除法）上的整数除法/取余：运行时自带软除法"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"wch/ch32v003f4p6_evt" = { path = "../../packages/board/wch/ch32v003f4p6_evt" }

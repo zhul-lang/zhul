@@ -1,0 +1,10 @@
+// Arduino UNO Rev3 板级包（ATmega328P）
+//
+// 事实来源见 ../SOURCE 与 ../vendor/SOURCE.md：
+//   · 16 MHz 晶振（Schematic Y1）⇒ [clock] 已写在 ../zl.toml
+//   · D0–D7=PD0–PD7、D8–D13=PB0–PB5、A0–A5=PC0–PC5（Schematic + pins_arduino.h）
+//   · LED_BUILTIN = D13 = PB5
+//   · USB 转串口在板载 ATmega16U2（一根 USB 线即可烧写/看串口）
+//
+// TODO(出处)：等 microchip/atmega328p 芯片包的 [pin.*] 落地后，把上面的板级名字绑成
+//             `pub periph led: Gpio.Output on chip.pb5` 之类的别名；现在不写空绑定（没出处不写）。

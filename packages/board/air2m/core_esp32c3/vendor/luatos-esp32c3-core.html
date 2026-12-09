@@ -1,0 +1,1307 @@
+<!doctype html>
+<html class="no-js" lang="zh_CN">
+  <head><meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <meta name="color-scheme" content="light dark"><meta name="generator" content="Docutils 0.17.1: http://docutils.sourceforge.net/" />
+    <link rel="icon" href="https://www.luatos.com/favicon.ico" type="image/x-icon">
+<link rel="index" title="索引" href="../../genindex.html" /><link rel="search" title="搜索" href="../../search.html" /><link rel="next" title="硬件资料" href="hardware.html" /><link rel="prev" title="📡 ESP32-C3" href="index.html" />
+
+    <meta name="generator" content="sphinx-4.4.0, furo 2022.03.04"/>
+        <title>ESP32C3-CORE开发板 - LuatOS 文档</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css" />
+    <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?digest=935aa2abcc5c1da4283d1dc201fb1f0add16d23a" />
+    <link rel="stylesheet" type="text/css" href="../../_static/copybutton.css" />
+    <link rel="stylesheet" type="text/css" href="../../_static/design-style.4045f2051d55cab465a707391d5b2007.min.css" />
+    <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?digest=25ceb02ed1c46dc30f2321ff83e92799f69dfdb9" />
+    <link rel="stylesheet" type="text/css" href="../../_static/css/theme-overrides.css" />
+    <link rel="stylesheet" type="text/css" href="../../_static/css/run-code.css" />
+    <link rel="stylesheet" type="text/css" href="../../_static/css/magnific-popup.css" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #ffffff;
+  --color-code-foreground: black;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #272822;
+  --color-code-foreground: #f8f8f2;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #272822;
+  --color-code-foreground: #f8f8f2;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-half" viewBox="0 0 24 24">
+    <title>Auto light/dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-shadow">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M13 12h5" />
+      <path d="M13 15h4" />
+      <path d="M13 18h1" />
+      <path d="M13 9h4" />
+      <path d="M13 6h1" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc">
+<label class="overlay sidebar-overlay" for="__navigation">
+  <div class="visually-hidden">Hide navigation sidebar</div>
+</label>
+<label class="overlay toc-overlay" for="__toc">
+  <div class="visually-hidden">Hide table of contents sidebar</div>
+</label>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <div class="visually-hidden">Toggle site navigation sidebar</div>
+        <i class="icon"><svg><use href="#svg-menu"></use></svg></i>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../../index.html"><div class="brand">LuatOS  文档</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle">
+          <div class="visually-hidden">Toggle Light / Dark / Auto color theme</div>
+          <svg class="theme-icon-when-auto"><use href="#svg-sun-half"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <div class="visually-hidden">Toggle table of contents sidebar</div>
+        <i class="icon"><svg><use href="#svg-toc"></use></svg></i>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky">
+        <!-- 英文站提示 start -->
+        <div id="en-site-css" style="display: none;"><a id="en-site-link" style="font-size: 22px;font-weight: bold;background: red;color: white;" href="https://wiki.luatos.org/">(NEW) Go to English site</a></div>
+        <div id="zh-site-css" style="display: none;"><a id="zh-site-link" style="font-size: 22px;font-weight: bold;background: red;color: white;" href="https://wiki.luatos.org/">前往中文站点</a></div>
+        <div id="discord-css" style="display: none;"><a href="https://discord.gg/FFRsvk4D85"><img src="https://img.shields.io/discord/890114586647355402?color=7289da&label=Discord&logo=discord&logoColor=white" alt="Discord"></a></div>
+        <script>
+          document.getElementById('en-site-link').href = location.href.replace("wiki-zh.luatos.org","wiki.luatos.org");
+          document.getElementById('zh-site-link').href = location.href.replace("wiki.luatos.org","wiki-zh.luatos.org");
+          //在主站，而且是非中文用户
+          if (navigator.language.indexOf("CN") < 0 && location.href.indexOf("https://wiki.luatos.org") !== 0 ) {
+            document.getElementById('en-site-css').style.cssText = "";
+          }
+          //在英文站
+          if (location.href.indexOf("https://wiki.luatos.org") == 0 ) {
+            if(navigator.language.indexOf("CN") < 0)//英文用户
+              document.getElementById('discord-css').style.cssText = "";
+            else//中文用户
+              document.getElementById('zh-site-css').style.cssText = "";
+          }
+        </script>
+        <!-- 英文站提示 end --><a class="sidebar-brand" href="../../index.html">
+  
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo only-light" src="../../_static/logo.svg" alt="Light Logo"/>
+    <img class="sidebar-logo only-dark" src="../../_static/logo-light.svg" alt="Dark Logo"/>
+  </div>
+  
+  
+</a><form class="sidebar-search-container" method="get" action="../../search.html" role="search">
+  <input class="sidebar-search" placeholder=搜索 name="q" aria-label="搜索">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">💁 LuatOS 介绍</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://wiki-zh.luatos.org">🏠️ 首页</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../pages/emulator.html">🕹️ 在线体验LuatOS</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../pages/tools.html">🛠 LuatOS工具大全</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../pages/supports.html">💬 技术支持</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">🌠 快速上手</span></p>
+<ul class="current">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../luaGuide/index.html">🌙 Lua教程</a><input class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../luaGuide/introduction.html">基础语法</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../luaGuide/luatask.html">LuaTask框架</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current has-children"><a class="reference internal" href="../index.html">🧮 芯片和开发板</a><input checked="" class="toctree-checkbox" id="toctree-checkbox-2" name="toctree-checkbox-2" role="switch" type="checkbox"/><label for="toctree-checkbox-2"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="../chips.html">📊 芯片对照选型表</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air780ep/index.html">📶 Air780EP(EC718P系列通用)</a><input class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/mcu.html">Air780EP模组(EC718P系列通用)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/iomux.html">LuatOS固件下的IO复用配置</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/changelog.html">Ec718p系列固件发行注记</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/air780epv.html">Air780EPV的额外说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780ep/air780epvh.html">Air780EPVH的额外说明</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air780e/index.html">📶 Air780E(EC618系列通用)</a><input class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/mcu.html">Air780E模组(EC618系列通用)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/multiownload.html">量产刷机的说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/network.html">网络特性</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/iomux.html">LuatOS固件下的IO复用配置</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/air780eg.html">Air780EG的额外说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/air700e.html">Air700E的额外说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/tts.html">TTS功能的说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/firmware.html">固件说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/fota.html">FOTA升级及升级包的生成</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air780E.html">Air780E_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780e/changelog.html">EC618系列固件发行注记</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air780eps/index.html">📶 Air780EP(EC718P系列通用)</a><input class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air780eps/mcu.html">Air780ES模组</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air780eps/changelog.html">Air780EPS模组固件发行注记</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../pc/index.html">📡 PC模拟器</a><input class="toctree-checkbox" id="toctree-checkbox-6" name="toctree-checkbox-6" role="switch" type="checkbox"/><label for="toctree-checkbox-6"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../pc/usage.html">使用方法</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../pc/repo.html">模拟器的代码库</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../pc/cmd_luadb.html">生成和管理luadb文件</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../gnss/index.html">🚢 卫星导航GNSS</a><input class="toctree-checkbox" id="toctree-checkbox-7" name="toctree-checkbox-7" role="switch" type="checkbox"/><label for="toctree-checkbox-7"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../gnss/air510u.html">Air510U</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../gnss/air530z.html">Air530Z</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../gnss/agps.html">辅助定位AGPS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../gnss/with4g.html">与通信模块一起使用(例如4G模块)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../gnss/others.html">其他定位方式简介</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../luatools/index.html">核心软件LuaTools</a><input class="toctree-checkbox" id="toctree-checkbox-8" name="toctree-checkbox-8" role="switch" type="checkbox"/><label for="toctree-checkbox-8"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../luatools/features.html">功能介绍</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../luatools/changelog.html">LuaTools版本历史</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air001/index.html">🛴 Air001</a><input class="toctree-checkbox" id="toctree-checkbox-9" name="toctree-checkbox-9" role="switch" type="checkbox"/><label for="toctree-checkbox-9"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air001/mcu.html">Air001芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air001/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air001/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air001/Air001-MDK.html">Air001基于Keil MDK的用户手册</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air001/Air001-Arduino.html">Air001基于Arduino的用户手册</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air001.html">Air001_PCB</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air32f103/index.html">🚲 Air32F103</a><input class="toctree-checkbox" id="toctree-checkbox-10" name="toctree-checkbox-10" role="switch" type="checkbox"/><label for="toctree-checkbox-10"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/mcu.html">AIR32F103芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/Air32f103.html">Air32F103使用手册</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/switchFromSxx.html">从SXX32F103移植</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/enhancement.html">强化功能使用说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air32f103/daplink.html">DAPLink使用手册</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air32F103.html">Air32F103_PCB</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/BluePill.html">BluePill_PCB</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air601/index.html">📡 Air601</a><input class="toctree-checkbox" id="toctree-checkbox-11" name="toctree-checkbox-11" role="switch" type="checkbox"/><label for="toctree-checkbox-11"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air601/mcu.html">Air601</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/board.html">Air601-12F开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/hardware.html">Air601硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/changelog.html">固件发行注记</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/macaddr.html">关于mac地址的说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/fota_iot.html">使用合宙IOT平台进行升级</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air601/spi_slave.html">SPI从机功能</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air101/index.html">🚗 Air101</a><input class="toctree-checkbox" id="toctree-checkbox-12" name="toctree-checkbox-12" role="switch" type="checkbox"/><label for="toctree-checkbox-12"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air101/mcu.html">Air101芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air101/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air101/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air101/Air101-Hard-design.html">Air101硬件设计教程</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air101/Air101.html">Air101入门手册</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air101.html">Air101_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air101/power_dissipation.html">Air101功耗曲线</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air103/index.html">🚗 Air103</a><input class="toctree-checkbox" id="toctree-checkbox-13" name="toctree-checkbox-13" role="switch" type="checkbox"/><label for="toctree-checkbox-13"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air103/mcu.html">Air103芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air103/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air103/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air103/lcdseg.html">段码屏/段式屏的功能说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air103/touchkey.html">触摸传感器/触摸按键</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air103.html">Air103_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air103/power_dissipation.html">Air103功耗曲线</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air105/index.html">🚗 Air105</a><input class="toctree-checkbox" id="toctree-checkbox-14" name="toctree-checkbox-14" role="switch" type="checkbox"/><label for="toctree-checkbox-14"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air105/mcu.html">Air105芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air105/board.html">Air105开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air105/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/Air105.html">Air105_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air105/power_dissipation.html">Air105功耗曲线</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air105/encrypt.html">Air105脚本加密</a></li>
+</ul>
+</li>
+<li class="toctree-l2 current has-children"><a class="reference internal" href="index.html">📡 ESP32-C3</a><input checked="" class="toctree-checkbox" id="toctree-checkbox-15" name="toctree-checkbox-15" role="switch" type="checkbox"/><label for="toctree-checkbox-15"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul class="current">
+<li class="toctree-l3 current current-page"><a class="current reference internal" href="#">ESP32C3-CORE开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/esp32c3.html">ESP32-C3_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="power_dissipation.html">ESP32C3功耗曲线</a></li>
+<li class="toctree-l3"><a class="reference internal" href="change_flash.html">更换flash教程</a></li>
+<li class="toctree-l3"><a class="reference internal" href="changelog.html">发行注记</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../esp32s3/index.html">📡 ESP32-S3</a><input class="toctree-checkbox" id="toctree-checkbox-16" name="toctree-checkbox-16" role="switch" type="checkbox"/><label for="toctree-checkbox-16"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../esp32s3/board.html">ESP32S3-CORE开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../esp32s3/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/esp32s3.html">ESP32-S3_PCB</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../esp32s3/mifi.html">随身wifi的资料合集</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../rp2040/index.html">📡 RP2040</a><input class="toctree-checkbox" id="toctree-checkbox-17" name="toctree-checkbox-17" role="switch" type="checkbox"/><label for="toctree-checkbox-17"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/rp2040.html">RP2040_PCB</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../swm181/index.html">🚲 SWM181CBT6</a><input class="toctree-checkbox" id="toctree-checkbox-18" name="toctree-checkbox-18" role="switch" type="checkbox"/><label for="toctree-checkbox-18"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../swm181/mcu.html">SWM181CBT6芯片</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../swm181/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../swm181/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../swm181/swm181.html">SWM181使用手册</a></li>
+<li class="toctree-l3"><a class="reference external" href="https://wiki-zh.luatos.org/_static/bom/SWM181.html">SWM181_PCB</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air302/index.html">📶 Air302</a><input class="toctree-checkbox" id="toctree-checkbox-19" name="toctree-checkbox-19" role="switch" type="checkbox"/><label for="toctree-checkbox-19"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air302/mcu.html">Air302模组</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air302/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air302/hardware.html">硬件资料</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../air640w/index.html">📡 Air640w</a><input class="toctree-checkbox" id="toctree-checkbox-20" name="toctree-checkbox-20" role="switch" type="checkbox"/><label for="toctree-checkbox-20"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../air640w/mcu.html">Air640w</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air640w/board.html">开发板</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../air640w/hardware.html">硬件资料</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../W806.html">🚗 W806</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../coremark/README.html">性能测试(基于coremark)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../supported.html">设备支持情况/Supported Devices</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../question.html">常见问题列表</a></li>
+<li class="toctree-l2"><a class="reference external" href="https://air724ug.cn">Air724UG</a></li>
+<li class="toctree-l2"><a class="reference external" href="https://air820ug.cn">Air820UG</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../peripherals/index.html">🧷 外设扩展资料</a><input class="toctree-checkbox" id="toctree-checkbox-21" name="toctree-checkbox-21" role="switch" type="checkbox"/><label for="toctree-checkbox-21"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/lcd_air10x/index.html">Air10x系列屏幕扩展板</a><input class="toctree-checkbox" id="toctree-checkbox-22" name="toctree-checkbox-22" role="switch" type="checkbox"/><label for="toctree-checkbox-22"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_air10x/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_air10x/demos.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/eink_1.54/index.html">EINK1.54墨水屏</a><input class="toctree-checkbox" id="toctree-checkbox-23" name="toctree-checkbox-23" role="switch" type="checkbox"/><label for="toctree-checkbox-23"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/eink_1.54/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/eink_1.54/software.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/lcd_1in8_128x160/index.html">1.8寸TFT LCD 分辨率128x160</a><input class="toctree-checkbox" id="toctree-checkbox-24" name="toctree-checkbox-24" role="switch" type="checkbox"/><label for="toctree-checkbox-24"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_1in8_128x160/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_1in8_128x160/demos.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/lcd_2in4_320x240/index.html">2.4寸TFT_LCD彩屏 分辨率240x320</a><input class="toctree-checkbox" id="toctree-checkbox-25" name="toctree-checkbox-25" role="switch" type="checkbox"/><label for="toctree-checkbox-25"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_2in4_320x240/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_2in4_320x240/demos.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/lcd_1in54_240x240/index.html">1.54寸TFT_LCD 分辨率240x240</a><input class="toctree-checkbox" id="toctree-checkbox-26" name="toctree-checkbox-26" role="switch" type="checkbox"/><label for="toctree-checkbox-26"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_1in54_240x240/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/lcd_1in54_240x240/demos.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/camera_gc032a/index.html">Air105配套GC032A摄像头</a><input class="toctree-checkbox" id="toctree-checkbox-27" name="toctree-checkbox-27" role="switch" type="checkbox"/><label for="toctree-checkbox-27"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/camera_gc032a/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/camera_gc032a/demos.html">使用示例</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../peripherals/chip_gtfont/index.html">高通字体芯片</a><input class="toctree-checkbox" id="toctree-checkbox-28" name="toctree-checkbox-28" role="switch" type="checkbox"/><label for="toctree-checkbox-28"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/chip_gtfont/hardware.html">硬件资料</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../peripherals/chip_gtfont/demos.html">使用示例</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../boardGuide/index.html">📚 开发教程</a><input class="toctree-checkbox" id="toctree-checkbox-29" name="toctree-checkbox-29" role="switch" type="checkbox"/><label for="toctree-checkbox-29"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../boardGuide/roadmap.html">推荐学习线路</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../boardGuide/vscode.html">开发环境搭建</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../boardGuide/flash.html">烧录教程</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../boardGuide/common/index.html">API教程</a><input class="toctree-checkbox" id="toctree-checkbox-30" name="toctree-checkbox-30" role="switch" type="checkbox"/><label for="toctree-checkbox-30"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/log.html">log</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/sys.html">sys</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/adc/index.html">adc</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/crypto.html">CRYPTO</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/fdb.html">fdb</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/disp.html">DISP</a></li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/i2c/index.html">i2c</a><input class="toctree-checkbox" id="toctree-checkbox-31" name="toctree-checkbox-31" role="switch" type="checkbox"/><label for="toctree-checkbox-31"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/i2c/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/i2c/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/i2c/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/spi/index.html">spi</a><input class="toctree-checkbox" id="toctree-checkbox-32" name="toctree-checkbox-32" role="switch" type="checkbox"/><label for="toctree-checkbox-32"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/spi/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/spi/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/spi/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/uart/index.html">uart</a><input class="toctree-checkbox" id="toctree-checkbox-33" name="toctree-checkbox-33" role="switch" type="checkbox"/><label for="toctree-checkbox-33"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/uart/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/uart/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/uart/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/lcd.html">LCD驱动屏幕</a></li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/mcu/index.html">mcu</a><input class="toctree-checkbox" id="toctree-checkbox-34" name="toctree-checkbox-34" role="switch" type="checkbox"/><label for="toctree-checkbox-34"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/mcu/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/mcu/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/mcu/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/pm.html">PM</a></li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/pwm/index.html">pwm</a><input class="toctree-checkbox" id="toctree-checkbox-35" name="toctree-checkbox-35" role="switch" type="checkbox"/><label for="toctree-checkbox-35"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/pwm/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/pwm/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/pwm/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/rtc.html">RTC</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/sfd.html">sfd</a></li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../boardGuide/common/sfud/index.html">sfud</a><input class="toctree-checkbox" id="toctree-checkbox-36" name="toctree-checkbox-36" role="switch" type="checkbox"/><label for="toctree-checkbox-36"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/sfud/air101.html">air101</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/sfud/air103.html">air103</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../boardGuide/common/sfud/air105.html">air105</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="../../boardGuide/common/timer.html">timer</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference external" href="https://gitee.com/openLuat/LuatOS/releases">固件下载</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">📖 参考手册</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../api/index.html">🍴 LuatOS-SOC接口文档</a><input class="toctree-checkbox" id="toctree-checkbox-37" name="toctree-checkbox-37" role="switch" type="checkbox"/><label for="toctree-checkbox-37"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api/supported.html">适配状态</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/adc.html">adc - 模数转换</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/antbot.html">antbot - 蚂蚁链</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/audio.html">audio - 多媒体-音频</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/bit64.html">bit64 - 32位系统上对64位数据的基本算术运算和逻辑运算</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/camera.html">camera - 摄像头</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/cc.html">cc - VoLTE通话功能</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/codec.html">codec - 多媒体-编解码</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/coremark.html">coremark - 跑分</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/crypto.html">crypto - 加解密和hash函数</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/dac.html">dac - 数模转换</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/disp.html">disp - disp库(已废弃)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/eink.html">eink - 墨水屏操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ercoap.html">ercoap - 新的Coap协议解析库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/errDump.html">errDump - 错误上报</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fastlz.html">fastlz - FastLZ压缩</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fatfs.html">fatfs - 读写fatfs格式</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fdb.html">fdb - kv数据库,掉电不丢数据</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fonts.html">fonts - 字体库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fota.html">fota - 底层固件升级</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fs.html">fs - 文件系统额外操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/fskv.html">fskv - kv数据库,掉电不丢数据</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ftp.html">ftp - ftp 客户端</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/gmssl.html">gmssl - 国密算法(SM2/SM3/SM4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/gpio.html">gpio - GPIO操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/gtfont.html">gtfont - 高通字库芯片</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/hmeta.html">hmeta - 硬件元数据</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ht1621.html">ht1621 - 液晶屏驱动(HT1621/HT1621B)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/http.html">http - http 客户端</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/httpsrv.html">httpsrv - http服务端</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/i2c.html">i2c - I2C操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/i2s.html">i2s - 数字音频</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/iconv.html">iconv - iconv操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/io.html">io - io操作(扩展)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ioqueue.html">ioqueue - io序列操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/iotauth.html">iotauth - IoT鉴权库, 用于生成各种云平台的参数</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ir.html">ir - 红外遥控</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/json.html">json - json生成和解析库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/keyboard.html">keyboard - 键盘矩阵</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/lcd.html">lcd - lcd驱动模块</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/lcdseg.html">lcdseg - 段式lcd</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libcoap.html">libcoap - coap数据处理</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libgnss.html">libgnss - NMEA数据处理</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/little_flash.html">little_flash - LITTLE FLASH 软件包</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/log.html">log - 日志库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/lora.html">lora - lora驱动模块</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/lora2.html">lora2 - lora2驱动模块(支持多挂)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/lvgl.html">lvgl - LVGL图像库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/max30102.html">max30102 - 心率模块(MAX30102)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/mcu.html">mcu - 封装mcu一些特殊操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/miniz.html">miniz - 简易zlib压缩</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/mlx90640.html">mlx90640 - 红外测温(MLX90640)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/mobile.html">mobile - 蜂窝网络</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/mqtt.html">mqtt - mqtt客户端</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/natp.html">natp - 网络地址端口转换(开发中)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/nes.html">nes - nes模拟器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/nimble.html">nimble - 蓝牙BLE库(nimble版)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/onewire.html">onewire - 单总线协议驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/os.html">os - os操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/otp.html">otp - OTP操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/pack.html">pack - 打包和解包格式串</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/pin.html">pin - 管脚命名映射</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/pm.html">pm - 电源管理</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/protobuf.html">protobuf - ProtoBuffs编解码</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/pwm.html">pwm - PWM模块</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/repl.html">repl - “读取-求值-输出” 循环</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/rsa.html">rsa - RSA加密解密</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/rtc.html">rtc - 实时时钟</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/rtos.html">rtos - RTOS底层操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sdio.html">sdio - sdio</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sensor.html">sensor - 传感器操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sfd.html">sfd - SPI FLASH操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sfud.html">sfud - SPI FLASH sfud软件包</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sms.html">sms - 短信</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/socket.html">socket - 网络接口</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/softkb.html">softkb - 软件键盘矩阵</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/spi.html">spi - spi操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/spislave.html">spislave - SPI从机</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sqlite3.html">sqlite3 - sqlite3数据库操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/statem.html">statem - SM状态机</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/string.html">string - 字符串操作函数</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sys.html">sys - sys库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/sysplus.html">sysplus - sys库的强力补充</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/timer.html">timer - 操作底层定时器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/touchkey.html">touchkey - 触摸按键</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/u8g2.html">u8g2 - u8g2图形处理库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/uart.html">uart - 串口操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ulwip.html">ulwip - 用户空间的lwip集成(开发中)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/usbapp.html">usbapp - USB功能操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/w5500.html">w5500 - w5500以太网驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/wdt.html">wdt - watchdog操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/websocket.html">websocket - websocket客户端</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/wlan.html">wlan - wifi操作</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/wlanraw.html">wlanraw - WLAN数据RAW传输</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ws2812.html">ws2812 - 幻彩灯带RGB控制器(WS2812系列)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/xxtea.html">xxtea - xxtea加密解密</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/ymodem.html">ymodem - ymodem协议</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/zbuff.html">zbuff - c内存数据操作库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/zlib.html">zlib - zlib压缩/解压缩(已废弃)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../api/sys_pub.html">📮 sys系统消息</a></li>
+<li class="toctree-l1"><a class="reference external" href="https://wiki-zh.luatos.org/_static/lua53doc/index.html">🌕 原生API手册</a></li>
+<li class="toctree-l1"><a class="reference external" href="https://wiki-zh.luatos.org/_static/csdk_doc/index.html">👓 CSDK开发手册</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../api/libs/index.html">🥢 扩展库接口文档</a><input class="toctree-checkbox" id="toctree-checkbox-38" name="toctree-checkbox-38" role="switch" type="checkbox"/><label for="toctree-checkbox-38"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ads1115.html">ads1115 - ads1115 模数转换器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ads1115plus.html">ads1115plus - ADS1115驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/adxl34x.html">adxl34x - adxl34x 3轴加速度计 目前支持 adxl345 adxl346</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/aht10.html">aht10 - aht10 温湿度传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/air153C_wtd.html">air153C_wtd - 添加软件看门狗功能，防止死机</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/airlbs.html">airlbs - airlbs 定位服务(收费服务，需自行联系销售申请)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ak8963.html">ak8963 - ak8963 地磁传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/aliyun.html">aliyun - AliYun阿里云物联网平台</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/am2320.html">am2320 - am2320 温湿度传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ap3216c.html">ap3216c - ap3216c 光照传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/bh1750.html">bh1750 - bh1750 数字型光强度传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/bmx.html">bmx - bmx 气压传感器 目前支持bmp180 bmp280 bme280 bme680 会自动判断器件</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/cht8305c.html">cht8305c - cht8305c 温湿度传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ds3231.html">ds3231 - ds3231 实时时钟传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ec11.html">ec11 - ec11 旋转编码器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/gt911.html">gt911 - gt911 驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/gy53l1.html">gy53l1 - gy53l1激光测距传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/httpdns.html">httpdns - 使用Http进行域名解析</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/httpplus.html">httpplus - http库的补充</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ina226.html">ina226 - ina226 驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/iotcloud.html">iotcloud - iotcloud 云平台库 (已支持: 腾讯云 阿里云 onenet 华为云 涂鸦云 百度云 Tlink云 其他也会支持,有用到的提issue会加速支持)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/l3g4200d.html">l3g4200d - l3g4200d 三轴数字陀螺仪传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/lbsLoc.html">lbsLoc - lbsLoc 发送基站定位请求</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/lbsLoc2.html">lbsLoc2 - 基站定位v2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/libfota.html">libfota - libfota fota升级</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/libfota2.html">libfota2 - fota升级v2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/libnet.html">libnet - libnet 在socket库基础上的同步阻塞api，socket库本身是异步非阻塞api</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/lis2dh12.html">lis2dh12 - lis2dh12 三轴传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/lm75.html">lm75 - lm75 温度传感器 支持lm75a lm75b</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/max31856.html">max31856 - max31856 热电偶温度检测</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/mcp2515.html">mcp2515 - mcp2515 CAN协议控制器驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/mlx90614.html">mlx90614 - mlx90614 红外温度</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/mpu6xxx.html">mpu6xxx - mpu6xxx 六轴/九轴传感器 支持 mpu6500,mpu6050,mpu9250,icm2068g,icm20608d</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/necir.html">necir - necir NEC协议红外接收</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/netLed.html">netLed - netLed 网络状态指示灯</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/pca9685.html">pca9685 - pca9685 16路PWM驱动舵机</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/pcf8563t.html">pcf8563t - pcf8563t时钟模块</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/pcf8574.html">pcf8574 - pcf8574 IO扩展</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/qmc5883l.html">qmc5883l - qmc5883l 地磁传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/rc522.html">rc522 - rc522 非接触式读写卡驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/rtkv.html">rtkv - 远程KV数据库</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/sc7a20.html">sc7a20 - sc7a20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/shift595.html">shift595 - shift595 74HC595芯片</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/si24r1.html">si24r1 - si24r1 驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/spl06.html">spl06 - spl06_01 气压传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/tcs3472.html">tcs3472 - tcs3472 颜色传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/tm1637.html">tm1637 - tm1637 数码管</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/tm1640.html">tm1640 - tm1640 数码管和LED驱动芯片</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/tm1650.html">tm1650 - tm1650 数码管和按键扫描芯片</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/tsl2561.html">tsl2561 - tsl2561 光强传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/udpsrv.html">udpsrv - UDP服务器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/vl6180.html">vl6180 - VL6180激光测距传感器</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/xmodem.html">xmodem - xmodem 驱动</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/ze08g_ch2o.html">ze08g_ch2o - ZE08G-CH2O 电化学甲醛模组</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api/libs/zh07.html">zh07 - ZH07 激光粉尘传感器</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../develop/libs.html">社区扩展库</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">🖥️ 内核开发</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../develop/compile.html">👨‍💻 编译源码</a><input class="toctree-checkbox" id="toctree-checkbox-39" name="toctree-checkbox-39" role="switch" type="checkbox"/><label for="toctree-checkbox-39"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Cloud_compilation.html">☁️ 云编译</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air780E.html">📶 Air780E编译指南</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air780EP.html">📶 Air780EP编译指南</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air101.html">🚗 Air101 / Air103</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air105.html">🚗 Air105</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/ESP32C3.html">📡 ESP32系列编译文档</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Win32.html">🖥️ Win32</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Linux.html">🖥️ Linux</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air640w.html">📡 Air640w</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/compile/Air302.html">📶 Air302</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../develop/docs.html">📁 开发文档</a><input class="toctree-checkbox" id="toctree-checkbox-40" name="toctree-checkbox-40" role="switch" type="checkbox"/><label for="toctree-checkbox-40"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../develop/docs_use.html">开发实践</a><input class="toctree-checkbox" id="toctree-checkbox-41" name="toctree-checkbox-41" role="switch" type="checkbox"/><label for="toctree-checkbox-41"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/add_myapi_5min.html">添加自定义函数(急速版)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/add_myapi_lib.html">添加自定义库和函数(完整版)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/add_lua_module.html">Lua库文件编写指南(纯lua编写)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/c_wait.html">C接口实现Task等待功能</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/soc_download.html">命令行刷机指南</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../develop/docs_design.html">开发资料</a><input class="toctree-checkbox" id="toctree-checkbox-42" name="toctree-checkbox-42" role="switch" type="checkbox"/><label for="toctree-checkbox-42"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/filesystems.html">LuatOS-SoC的文件系统</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/hex_string.html">详解lua的string与hex数据(十六进制)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/contribute/luadb.html">LuaDB 文件格式</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../develop/contribute/soc_format.html">LuatOS-SoC通用固件格式soc</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../develop/contribute/index.html">❤️ 贡献代码</a><input class="toctree-checkbox" id="toctree-checkbox-43" name="toctree-checkbox-43" role="switch" type="checkbox"/><label for="toctree-checkbox-43"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/contribute/style.html">编码规范</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../develop/contribute/add_module.html">添加新库</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../develop/contribute/dev_doc/index.html">设计文档</a><input class="toctree-checkbox" id="toctree-checkbox-44" name="toctree-checkbox-44" role="switch" type="checkbox"/><label for="toctree-checkbox-44"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../develop/contribute/dev_doc/core/index.html">核心层</a><input class="toctree-checkbox" id="toctree-checkbox-45" name="toctree-checkbox-45" role="switch" type="checkbox"/><label for="toctree-checkbox-45"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_core.html">Luat核心</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_debugger.html">Luat调试器</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_fs.html">文件系统</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_memory.html">内存池</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_msgbus.html">消息总线</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_platform.html">Luat 平台层</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_pm.html">电源及低功耗管理</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_timer.html">Luat定时器</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_zbuff.html">C风格的缓冲区</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/sys_wait_pub.html">C接口实现Task等待功能</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/core/luat_zstruct.html">C风格的结构体</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/index.html">外设API</a><input class="toctree-checkbox" id="toctree-checkbox-46" name="toctree-checkbox-46" role="switch" type="checkbox"/><label for="toctree-checkbox-46"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/luat_gpio.html">GPIO</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/luat_ir.html">IR</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/luat_spi.html">SPI</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/luat_usart.html">UART</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../../develop/contribute/dev_doc/peripherals/luat_wlan.html">WLAN</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">💼 实战参考</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../appDevelopment/index.html">⌨️ 应用开发</a><input class="toctree-checkbox" id="toctree-checkbox-47" name="toctree-checkbox-47" role="switch" type="checkbox"/><label for="toctree-checkbox-47"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../appDevelopment/peripheral/index.html">外设</a><input class="toctree-checkbox" id="toctree-checkbox-48" name="toctree-checkbox-48" role="switch" type="checkbox"/><label for="toctree-checkbox-48"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/peripheral/ws2812/ws2812.html">LuatOS-Soc驱动WS2812教程</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../appDevelopment/lvgl/index.html">lvgl</a><input class="toctree-checkbox" id="toctree-checkbox-49" name="toctree-checkbox-49" role="switch" type="checkbox"/><label for="toctree-checkbox-49"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html">LVGL for LuatOS 手册</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html#id1">简介</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html#id4">LVGL基础</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html#id9">LVGL组件</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html#id398">LVGL进阶</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/lvgl/LVGL_for_LuatOS/LVGL_for_LuatOS.html#id411">注意事项</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../appDevelopment/video_play/index.html">视频播放</a><input class="toctree-checkbox" id="toctree-checkbox-50" name="toctree-checkbox-50" role="switch" type="checkbox"/><label for="toctree-checkbox-50"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../appDevelopment/video_play/105/video_play.html"><strong>Air105视频播放</strong></a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">🗄️ 其他资料</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../iotpower/index.html">⏳ IoT Power功耗测试神器</a><input class="toctree-checkbox" id="toctree-checkbox-51" name="toctree-checkbox-51" role="switch" type="checkbox"/><label for="toctree-checkbox-51"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../iotpower/power/index.html">🔋 IoT Power - V1</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../iotpower/cc/index.html">⚡ IoT Power - CC</a><input class="toctree-checkbox" id="toctree-checkbox-52" name="toctree-checkbox-52" role="switch" type="checkbox"/><label for="toctree-checkbox-52"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../iotpower/cc/tech.html">技术指标</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../iotpower/cc/parts.html">连接与组装</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../iotpower/cc/usage.html">操作说明</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../iotpower/cc/question.html">常见问题</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../../iotpower/devices.html">🔍 版本对比</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../iotpower/pc.html">🖥 PC客户端</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../archives.html">🗃️ 资料存档</a><input class="toctree-checkbox" id="toctree-checkbox-53" name="toctree-checkbox-53" role="switch" type="checkbox"/><label for="toctree-checkbox-53"><div class="visually-hidden">Toggle child pages in navigation</div><i class="icon"><svg><use href="#svg-arrow-right"></use></svg></i></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../luaGuide/luatFramework.html">Luat框架</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../luaGuide/luatFramework_exts.html">Luat框架(进阶-底层机制)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../luaGuide/luaReference.html">Lua 5.3 参考手册</a></li>
+</ul>
+</li>
+</ul>
+
+</div>
+</div>
+
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container"><div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle">
+              <div class="visually-hidden">Toggle Light / Dark / Auto color theme</div>
+              <svg class="theme-icon-when-auto"><use href="#svg-sun-half"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <div class="visually-hidden">Toggle table of contents sidebar</div>
+            <i class="icon"><svg><use href="#svg-toc"></use></svg></i>
+          </label>
+        </div>
+        <article role="main">
+          <section id="esp32c3-core">
+<h1>ESP32C3-CORE开发板<a class="headerlink" href="#esp32c3-core" title="永久链接至标题">#</a></h1>
+<div class="admonition warning">
+<p class="admonition-title">警告</p>
+<p>近期淘宝上出现了许多盗版LuatOS的开发板，由于质量无法保证，且无法获得卖家的技术支持，建议大家谨慎购买。<br/>
+如需验证是否为合宙官方出品，请参考下方的分辨方法。</p>
+<details class="sd-sphinx-override sd-dropdown sd-card sd-mb-3">
+<summary class="sd-summary-title sd-card-header">
+正版盗版区分方法<div class="sd-summary-down docutils">
+<svg aria-hidden="true" class="sd-octicon sd-octicon-chevron-down" height="1.5em" version="1.1" viewbox="0 0 24 24" width="1.5em"><path d="M5.22 8.72a.75.75 0 000 1.06l6.25 6.25a.75.75 0 001.06 0l6.25-6.25a.75.75 0 00-1.06-1.06L12 14.44 6.28 8.72a.75.75 0 00-1.06 0z" fill-rule="evenodd"></path></svg></div>
+<div class="sd-summary-up docutils">
+<svg aria-hidden="true" class="sd-octicon sd-octicon-chevron-up" height="1.5em" version="1.1" viewbox="0 0 24 24" width="1.5em"><path d="M18.78 15.28a.75.75 0 000-1.06l-6.25-6.25a.75.75 0 00-1.06 0l-6.25 6.25a.75.75 0 101.06 1.06L12 9.56l5.72 5.72a.75.75 0 001.06 0z" fill-rule="evenodd"></path></svg></div>
+</summary><div class="sd-summary-content sd-card-body docutils">
+<ol class="arabic simple">
+<li><p class="sd-card-text">正版使用的Flash芯片为<code class="docutils literal notranslate"><span class="pre">紫光</span></code>或<code class="docutils literal notranslate"><span class="pre">普冉</span></code>，盗版使用的为劣质二手芯片。</p></li>
+<li><p class="sd-card-text">正版的丝印清晰明显，盗版的丝印很细且模糊不清。</p></li>
+<li><p class="sd-card-text">正版PCB上有板厂的正规生产批次，盗版没有。</p></li>
+<li><p class="sd-card-text">正版背面是完整的网址，盗版背面网址不完整。</p></li>
+<li><p class="sd-card-text">正版背面的Pin脚丝印使用了白底黑字，盗版使用了白字丝印。</p></li>
+<li><p class="sd-card-text">正版的沉金精致，盗版的沉金粗糙。</p></li>
+</ol>
+<p class="sd-card-text">参考如下的实物图：</p>
+<p class="sd-card-text"><img alt="" src="../../_images/QQ20240412183500(1).png"/>
+<img alt="" src="../../_images/QQ20240412183507(1).png"/></p>
+</div>
+</details></div>
+<section id="id1">
+<h2>特别注意<a class="headerlink" href="#id1" title="永久链接至标题">#</a></h2>
+<p>经典款（带TTL串口转USB的版本）一定要安装CH343的驱动才能正常下载固件，默认的CDC驱动只能打印日志，但是速率太慢会导致下载失败。<a class="reference external" href="http://www.wch.cn/downloads/CH343SER_EXE.html">驱动传送门</a></p>
+<p>新款（USB直连）可以直接烧录，Win8及以上系统无需安装驱动。可以正常使用Luatools烧录，但是无法使用LuatIDE。除烧录时需要选择带<code class="docutils literal notranslate"><span class="pre">USB</span></code>字样的固件，<em>GPIO18/19会被占用为USB脚</em>, 应避免使用, 其他功能没有任何区别。</p>
+<p>板载出厂demo可通过串口工具查看，会虚拟一个串口，可以通过网页控制板载的LED灯。</p>
+<div class="admonition warning">
+<p class="admonition-title">警告</p>
+<p>新款若需要使用GPIO18/19, 可外接USB-TTL到UART0进行刷机和查看日志,不使用板载TypeC进行刷机和日志查看.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">备注</p>
+<p>如果你使用的是<code class="docutils literal notranslate"><span class="pre">Arduino</span></code>，请选择开发板型号为<code class="docutils literal notranslate"><span class="pre">AirM2M</span> <span class="pre">CORE</span> <span class="pre">ESP32C3</span></code>。</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">备注</p>
+<p>注意，由于<strong>win7</strong>系统不自带<code class="docutils literal notranslate"><span class="pre">winusb</span></code>驱动，且该系统早在2020年微软就已停止支持，所以如需使用<code class="docutils literal notranslate"><span class="pre">简约版开发板</span></code>，请升级至<strong>win8以上系统</strong>，或前往<a class="reference external" href="https://docs.espressif.com/projects/esp-idf/zh_CN/latest/esp32c3/api-guides/jtag-debugging/configure-builtin-jtag.html">乐鑫原厂手册</a>安装驱动</p>
+</div>
+</section>
+<section id="id2">
+<h2>刷机烧录教程<a class="headerlink" href="#id2" title="永久链接至标题">#</a></h2>
+<p><a class="reference external" href="https://wiki-zh.luatos.org/boardGuide/flash.html">串口烧录教程</a>，<strong>日志波特率为921600</strong></p>
+</section>
+<section id="id3">
+<h2>一、产品描述<a class="headerlink" href="#id3" title="永久链接至标题">#</a></h2>
+<p>CORE ESP32核心板是基于乐鑫ESP32-C3进行设计的一款核心板，尺寸仅有21mm*51mm，板边采用邮票孔设计，方便开发者在不同场景下的使用。核心板支持UART、GPIO、SPI、I2C、ADC、PWM等接口，可根据实际需要选择。</p>
+</section>
+<section id="id4">
+<h2>二、硬件资源<a class="headerlink" href="#id4" title="永久链接至标题">#</a></h2>
+<ul class="simple">
+<li><p>尺寸长宽 21mm*51mm</p></li>
+<li><p>1路SPI FLASH，板载4MB，支持最高 16MB</p></li>
+<li><p>2路UART接口，UART0~UART1,其中下载口为UART0</p></li>
+<li><p>5 路 12 比特 ADC，最高采样率 100KSPS</p></li>
+<li><p>1路低速SPI接口，支持主模式</p></li>
+<li><p>1路IIC控制器</p></li>
+<li><p>4路PWM接口,可使用任意GPIO</p></li>
+<li><p>GPIO外部管脚15路，可复用</p></li>
+<li><p>2路贴片LED指示灯</p></li>
+<li><p>1路复位按键+1路BOOT按键</p></li>
+<li><p>1路USB转TTL下载调试口</p></li>
+<li><p>2.4G PCB板载天线</p></li>
+</ul>
+</section>
+<section id="id5">
+<h2>三、管脚定义<a class="headerlink" href="#id5" title="永久链接至标题">#</a></h2>
+<p><img alt="footprint" src="../../_images/20221023.png"/></p>
+<p><strong>详细管脚描述</strong></p>
+<div class="table-wrapper"><table class="colwidths-auto docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p><strong>编号</strong></p></th>
+<th class="head"><p><strong>名称</strong></p></th>
+<th class="head"><p><strong>复位后默认功能</strong></p></th>
+<th class="head"><p><strong>复用功能</strong></p></th>
+<th class="head"><p><strong>电源域</strong></p></th>
+<th class="head"><p><strong>上下拉能力</strong></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>32</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>31</p></td>
+<td><p>5V</p></td>
+<td><p>5V电源接口，与USB的VBUS相连</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>30</p></td>
+<td><p>BOOT</p></td>
+<td><p>GPIO09,输入</p></td>
+<td><p>BOOTMODE</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>29</p></td>
+<td><p>IO08</p></td>
+<td><p>GPIO08,输入，输出，高阻</p></td>
+<td><p></p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>28</p></td>
+<td><p>IO04</p></td>
+<td><p>GPIO04,输入，输出，高阻</p></td>
+<td><p>I2C_SDA/ADC_4</p></td>
+<td><p>VDD3P3_RTC</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>27</p></td>
+<td><p>IO05</p></td>
+<td><p>GPIO05,输入，输出，高阻</p></td>
+<td><p>I2C_SCL/ADC_5</p></td>
+<td><p>VDD3P3_RTC</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>26</p></td>
+<td><p>3.3V</p></td>
+<td><p>芯片电源，3.3V</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>25</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>24</p></td>
+<td><p>PB_11</p></td>
+<td><p>GPIO11,输入，输出，高阻</p></td>
+<td><p>VDD_SPI</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>23</p></td>
+<td><p>IO07</p></td>
+<td><p>GPIO07,输入，输出，高阻</p></td>
+<td><p>SPI2_CS</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>22</p></td>
+<td><p>IO06</p></td>
+<td><p>GPIO06,输入，输出，高阻</p></td>
+<td><p></p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>21</p></td>
+<td><p>IO10</p></td>
+<td><p>GPIO10,输入，输出，高阻</p></td>
+<td><p>SPI2_MISO</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>20</p></td>
+<td><p>IO03</p></td>
+<td><p>GPIO03,输入，输出，高阻</p></td>
+<td><p>SPI2_MOSI/ADC_3</p></td>
+<td><p>VDD3P3_RTC</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>19</p></td>
+<td><p>IO02</p></td>
+<td><p>GPIO02,输入，输出，高阻</p></td>
+<td><p>SPI2_CK/ADC_2</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>18</p></td>
+<td><p>3.3V</p></td>
+<td><p>芯片电源，3.3V</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>17</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>16</p></td>
+<td><p>5V</p></td>
+<td><p>5V电源接口，与USB的VBUS相连</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>15</p></td>
+<td><p>PWB</p></td>
+<td><p>芯片3.3V供电控制,高电平有效，不用可悬空</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>14</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>13</p></td>
+<td><p>3.3V</p></td>
+<td><p>芯片电源，3.3V</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>12</p></td>
+<td><p>RESET</p></td>
+<td><p>芯片复位</p></td>
+<td><p></p></td>
+<td><p>VDD3P3_RTC</p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p>11</p></td>
+<td><p>NC</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>10</p></td>
+<td><p>IO13</p></td>
+<td><p>GPIO13,输入，输出，高阻</p></td>
+<td><p></p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>09</p></td>
+<td><p>U0_TX</p></td>
+<td><p>GPIO21,输入，输出，高阻</p></td>
+<td><p>UART0_TX</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>08</p></td>
+<td><p>U0_RX</p></td>
+<td><p>GPIO20,输入，输出，高阻</p></td>
+<td><p>UART0_RX</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>07</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p>06</p></td>
+<td><p>IO19</p></td>
+<td><p>GPIO19,输入，输出，高阻</p></td>
+<td><p>USB_D+</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>05</p></td>
+<td><p>IO18</p></td>
+<td><p>GPIO18,输入，输出，高阻</p></td>
+<td><p>USB_D-</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>04</p></td>
+<td><p>IO12</p></td>
+<td><p>GPIO12,输入，输出，高阻</p></td>
+<td><p>SPIHD</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>03</p></td>
+<td><p>IO01</p></td>
+<td><p>GPIO1,输入，输出，高阻</p></td>
+<td><p>UART1_RX/ADC_1</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>02</p></td>
+<td><p>IO00</p></td>
+<td><p>GPIO0,输入，输出，高阻</p></td>
+<td><p>UART1_TX/ADC_0</p></td>
+<td><p>VDD3P3_CPU</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>01</p></td>
+<td><p>GND</p></td>
+<td><p>接地</p></td>
+<td><p></p></td>
+<td><p></p></td>
+<td><p></p></td>
+</tr>
+</tbody>
+</table></div>
+<ul class="simple">
+<li><p>任意GPIO均可作为PWM脚, 编号与GPIO一致, 但<code class="docutils literal notranslate"><span class="pre">同时只能开启4路PWM</span></code>,务必注意</p></li>
+</ul>
+</section>
+<section id="id6">
+<h2>四、功能介绍<a class="headerlink" href="#id6" title="永久链接至标题">#</a></h2>
+<section id="id7">
+<h3><strong>1.</strong> <strong>供电电源</strong><a class="headerlink" href="#id7" title="永久链接至标题">#</a></h3>
+<p>CORE-ESP32-C3核心板支持以下3种方式供电：</p>
+<ul class="simple">
+<li><p>Type-C 接口供电（默认）</p></li>
+<li><p>5V和GND排针供电</p></li>
+<li><p>3V3 和 GND 排针供电</p></li>
+</ul>
+<p><img alt="img" src="https://openluat-luatcommunity.oss-cn-hangzhou.aliyuncs.com/images/clip_image002.jpg"/></p>
+<p>调试过程中优先推荐的供电方式：TYPE-C USB接口供电。</p>
+</section>
+<section id="led">
+<h3><strong>2.</strong> <strong>LED控制</strong><a class="headerlink" href="#led" title="永久链接至标题">#</a></h3>
+<p>合宙CORE ESP32核心板板载2颗LED，开发者可参考表4-1进行对应管脚的控制。</p>
+<p>​         <img alt="img" src="https://openluat-luatcommunity.oss-cn-hangzhou.aliyuncs.com/images/clip_image010.jpg"/></p>
+<p>表4-1</p>
+<div class="table-wrapper"><table class="colwidths-auto docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p><strong>LED</strong>编号</p></th>
+<th class="head"><p><strong>对应GPIO</strong></p></th>
+<th class="head"><p><strong>管脚功能</strong></p></th>
+<th class="head"><p><strong>描述</strong></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>D4</p></td>
+<td><p>IO12</p></td>
+<td><p>GPIO12配置</p></td>
+<td><p>高电平有效</p></td>
+</tr>
+<tr class="row-odd"><td><p>D5</p></td>
+<td><p>IO13</p></td>
+<td><p>GPIO13配置</p></td>
+<td><p>高电平有效</p></td>
+</tr>
+</tbody>
+</table></div>
+</section>
+<section id="id8">
+<h3><strong>3.</strong> <strong>按键介绍</strong><a class="headerlink" href="#id8" title="永久链接至标题">#</a></h3>
+<p>合宙CORE ESP32核心板板载两颗按键，其中BOOT键可实现BOOT下载功能，RST键可实现复位功能，管脚控制参考表4-2。</p>
+<p>​           <img alt="img" src="https://openluat-luatcommunity.oss-cn-hangzhou.aliyuncs.com/images/clip_image012.jpg"/></p>
+<p>表4-2</p>
+<div class="table-wrapper"><table class="colwidths-auto docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p><strong>按键编号</strong></p></th>
+<th class="head"><p><strong>管脚功能</strong></p></th>
+<th class="head"><p><strong>描述</strong></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>BOOT/GPIO9</p></td>
+<td><p>按键按下时，芯片进入下载模式</p></td>
+<td><p>低电平有效</p></td>
+</tr>
+<tr class="row-odd"><td><p>RST</p></td>
+<td><p>按键按下时，芯片复位</p></td>
+<td><p>低电平有效</p></td>
+</tr>
+</tbody>
+</table></div>
+</section>
+<section id="spi-flash">
+<h3><strong>4.</strong> <strong>外置SPI FLASH控制</strong><a class="headerlink" href="#spi-flash" title="永久链接至标题">#</a></h3>
+<p>管脚控制参考表4-3。</p>
+<p><img alt="img" src="https://openluat-luatcommunity.oss-cn-hangzhou.aliyuncs.com/images/clip_image014.jpg"/></p>
+<p>表4-3</p>
+<div class="table-wrapper"><table class="colwidths-auto docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p><strong>flash管脚标号</strong></p></th>
+<th class="head"><p><strong>对应GPIO</strong></p></th>
+<th class="head"><p><strong>管脚功能</strong></p></th>
+<th class="head"><p><strong>上下拉能力</strong></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>SPICS0</p></td>
+<td><p>-</p></td>
+<td><p>GPIO14配置，FLASH_CS，片选</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>SPIQ</p></td>
+<td><p>-</p></td>
+<td><p>GPIO17配置，FLASH_D1，数据脚1</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-even"><td><p>SPID</p></td>
+<td><p>-</p></td>
+<td><p>GPIO16配置，FLASH_D0，数据脚0</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+<tr class="row-odd"><td><p>SPICLK</p></td>
+<td><p>-</p></td>
+<td><p>GPIO15配置，FLASH_CK，时钟</p></td>
+<td><p>UP/DOWN</p></td>
+</tr>
+</tbody>
+</table></div>
+<p>注：CORE ESP32核心板搭载ESP32-C3是不带内置FLASH版本，默认贴装外置SPI FLASH，如遇到不贴装外置SPI FLASH的核心，需要注意主芯片的具体型号。 使用内置Flash的, <code class="docutils literal notranslate"><span class="pre">GPIO11/12/13</span></code> 不可用.</p>
+<p>附表4-4</p>
+<p><img alt="img" src="https://openluat-luatcommunity.oss-cn-hangzhou.aliyuncs.com/images/clip_image016.jpg"/></p>
+</section>
+</section>
+<section id="id9">
+<h2><strong>使用注意事项</strong><a class="headerlink" href="#id9" title="永久链接至标题">#</a></h2>
+<ol class="arabic simple">
+<li><p><strong>BOOT（IO09）管脚上电前不能下拉，ESP32会进入下载模式。</strong></p></li>
+<li><p><strong>使用到IO08管脚进行设计，不建议外部直接下拉，因为在下载烧录时，IO08管脚为低电平，不能使用串口进行下载。</strong></p></li>
+<li><p><strong>IO12（GPIO12）、IO13（GPIO13）在QIO模式下为SPI信号SPIHD和SPIWP复用，为了增加可用GPIO数量，开发板选择采用2线SPI的DIO模式，IO12、IO13并未连接flash，使用自己编译的软件时需要注意配置flash为DIO模式。</strong></p></li>
+<li><p><strong>外置SPI flash的VDD已链接至3.3V电源系统，使用时不需再配置其他电源，采用普通2线SPI通信方式，对应管脚如表4-3。</strong></p></li>
+<li><p><strong>GPIO11默认为SPI flash的VDD引脚，需要配置后才能作为GPIO使用。</strong></p></li>
+</ol>
+</section>
+<section id="gpio11">
+<h2>GPIO11解锁说明<a class="headerlink" href="#gpio11" title="永久链接至标题">#</a></h2>
+<p>ESP32C3的GPIO11(VDD_SPI)默认功能是给flash供电，本开发板的Flash的VDD直接接3.3，所以可以将此IO用作GPIO.</p>
+<p>以下是操作流程，注意以下的操作只能执行一次，更改后不能复原（因为是设置熔丝位，不是寄存器，一次性操作）</p>
+<ol class="arabic simple">
+<li><p>使用python的pip安装esptool。pip install esptool</p></li>
+<li><p>将开发板插入电脑, 在设备管理器中可以看到端口, 记录端口号, 例如 <code class="docutils literal notranslate"><span class="pre">COM20</span></code></p></li>
+<li><p>打开命令行窗口输入espefuse.py -p 端口 burn_efuse VDD_SPI_AS_GPIO 1</p></li>
+<li><p>看提示，输入’BURN’</p></li>
+</ol>
+</section>
+<section id="id10">
+<h2><strong>相关资料链接</strong><a class="headerlink" href="#id10" title="永久链接至标题">#</a></h2>
+<p><a class="reference external" href="https://gitee.com/openLuat/luatos-soc-idf5">开源仓库链接</a></p>
+<p><a class="reference external" href="https://gitee.com/openLuat/LuatOS/tree/master/demo">demo链接</a></p>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="hardware.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">硬件资料</div>
+              </div>
+              <svg><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="index.html">
+              <svg><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">📡 ESP32-C3</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+              Copyright © <a href="https://luatos.com/">LuatOS团队</a> | <a href="https://nightly.link/openLuat/luatos-wiki/workflows/sphinx/master">下载离线版文档</a>
+            </div>
+          </div>
+          <div class="right-details">
+            <div class="icons">
+              
+            </div>
+          </div>
+        </div>
+        <p></p>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            目录
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">ESP32C3-CORE开发板</a><ul>
+<li><a class="reference internal" href="#id1">特别注意</a></li>
+<li><a class="reference internal" href="#id2">刷机烧录教程</a></li>
+<li><a class="reference internal" href="#id3">一、产品描述</a></li>
+<li><a class="reference internal" href="#id4">二、硬件资源</a></li>
+<li><a class="reference internal" href="#id5">三、管脚定义</a></li>
+<li><a class="reference internal" href="#id6">四、功能介绍</a><ul>
+<li><a class="reference internal" href="#id7"><strong>1.</strong> <strong>供电电源</strong></a></li>
+<li><a class="reference internal" href="#led"><strong>2.</strong> <strong>LED控制</strong></a></li>
+<li><a class="reference internal" href="#id8"><strong>3.</strong> <strong>按键介绍</strong></a></li>
+<li><a class="reference internal" href="#spi-flash"><strong>4.</strong> <strong>外置SPI FLASH控制</strong></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#id9"><strong>使用注意事项</strong></a></li>
+<li><a class="reference internal" href="#gpio11">GPIO11解锁说明</a></li>
+<li><a class="reference internal" href="#id10"><strong>相关资料链接</strong></a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div>
+
+<script>
+  window.chatbaseConfig = {
+    chatbotId: "kXE945ztlW6gUvKdR4qnn",
+  }
+</script><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js"></script>
+    <script src="../../_static/jquery.js"></script>
+    <script src="../../_static/underscore.js"></script>
+    <script src="../../_static/doctools.js"></script>
+    <script src="../../_static/scripts/furo.js"></script>
+    <script src="../../_static/clipboard.min.js"></script>
+    <script src="../../_static/copybutton.js"></script>
+    <script src="../../_static/translations.js"></script>
+    <script src="../../_static/design-tabs.js"></script>
+    <script src="../../_static/js/baidu.js"></script>
+    <script src="../../_static/js/a.js"></script>
+    <script src="../../_static/js/jquery.magnific-popup.min.js"></script>
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a4b876ea6c045096',t:'MTc5MjE2ODM5OA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>

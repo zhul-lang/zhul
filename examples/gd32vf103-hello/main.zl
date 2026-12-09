@@ -1,0 +1,41 @@
+// gigadevice/gd32vf103cbt6 的 **第一个能"听见"的固件**：USART0 TX（PA9）115200 8N1。
+//
+// 为什么需要它：这块真板**没有原理图、没有 SWD**，上一轮烧进去的扫描固件的唯一现象
+// 是"万用表看不出变化" ⇒ 程序是在打印之前就停了、还是根本没过时钟、还是调度器没跑，
+// 全都分不清（盲调）。串口是这块板上**唯一可观测的输出**：USB-TTL 的 RX ← PA9、
+// TX → PA10、GND ↔ GND（用户实测 2026-10-19，`/dev/cu.usbserial-1110`）。
+//
+// 输出（原始字节就是这两行）：
+//   ZL-BOOT-OK\r\n   —— `fn main` 的第一行（CPU / 时钟 / GPIO / USART0 都走到了）
+//   ZL-ALIVE\r\n     —— `every 1s` 的周期任务（节拍 / ECLIC / 调度器都在跑）
+//
+// 跑法（本机需要带 riscv32 后端的 clang）：
+//   ../../target/debug/zl build --release --target zhul/rv32imac \
+//     --cc /opt/homebrew/opt/llvm/bin/clang -o target/zl-build/app.elf main.zl
+//
+// 时钟：板级包 `gigadevice/gd32vf103cbt6_core` 的 `[clock]` = 8 MHz 晶振 → 8 MHz
+// （HXTAL 直连；HXTAL 不起振时芯片包回退 IRC8M 8 MHz）。**没有 `[clock]` 就构建期 E9104**
+// （芯片包声明了 `ZL_CHIP_REQUIRES_BOARD_CLOCK`：SysTimer 计数 = 核心时钟/4）。
+//
+// 为什么板级包只出现在 `[dependencies]` 而**不 import 它的外设**：包图按 import 路径
+// 字符串判重，板级包自己 import 了同一颗芯片包 ⇒ 应用再 import 板级包会撞 E9132（实测）。
+// 所以这里 import 芯片包写 `on chip.pa9`，板级包只负责给 `[clock]`（与
+// `examples/gd32vf103-gpio-sweep` 同一做法）。
+import "gigadevice/gd32vf103cbt6_core" as board
+import "gigadevice/gd32vf103cbt6" as chip
+
+// PA9 = USART0_TX（芯片包 `[pin.pa9].caps` 里的 `Uart`；出处 UM Table 7-6 p.108 +
+// Datasheet Table 2-6 印刷 p.30）。PA10 = USART0_RX 由驱动一起初始化（浮空输入）。
+periph console: Uart(baud = 115_200) on chip.pa9
+
+fn main() {
+  // **第一行**：只要它在串口上出现，就说明 CPU 在跑、时钟初始化没停机、
+  // GPIO 复用与 USART0 的 8N1 配置都成功（它不是"启动横幅"，是 `fn main` 的第一条语句）。
+  console.write("ZL-BOOT-OK\r\n")
+}
+
+every 1s {
+  // 心跳：`fn main` 跑完进调度循环后，每 1 秒一行。没有第二行 ⇒ 节拍/中断/调度器问题，
+  // 不是串口问题（第一行已经证明串口通了）。
+  console.write("ZL-ALIVE\r\n")
+}

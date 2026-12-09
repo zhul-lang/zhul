@@ -1,0 +1,12 @@
+# 芯片包的包身份（spec/packages.md §3）。
+# 硬件事实在 chip.toml；两者分工：这里是"这个包是什么"，那里是"这颗芯片是什么"。
+[package]
+name        = "espressif/esp32c6"
+version     = "0.1.0"
+kind        = "chip"
+description = "ESP32-C6（RISC-V RV32IMAC，160 MHz，512 KiB 片上 SRAM，Wi-Fi 6 / BT 5 / 802.15.4，裸片无内置 Flash）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["espressif", "riscv", "rv32imac", "esp32c6", "chip"]
+target      = "zhul/rv32imac"

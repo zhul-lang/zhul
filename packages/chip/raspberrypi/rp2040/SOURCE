@@ -1,0 +1,292 @@
+# 事实来源 —— `raspberrypi/rp2040`（RP2040 / Cortex-M0+）
+
+> **一句话**：本包里的**每一个硬件数字**都出自下面这些原文（Raspberry Pi 官方数据手册
+> 与 `raspberrypi/pico-sdk` 的源文件），逐份记 URL + ref + SHA-256；
+> 取不到的（例如"板上焊多大的 Flash"）**点名写成缺口**，不填约数。
+>
+> 与 `raspberrypi/rp2350` 的关系：pico-sdk 的入库副本**两包共用**
+>（`packages/probe/zhul/uf2/vendor/pico-sdk/`）。下面只列 RP2040 这一侧的原文。
+
+## 1. 官方数据手册（PDF，`curl -L` 取回，SHA-256 为整份 PDF）
+
+| 文件 | URL | SHA-256 | 本包用到的章节 |
+| --- | --- | --- | --- |
+| RP2040 数据手册 | `https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf`（`curl -L`） | `be56fbb75ba0ae9e26558a73c93ac3e75c2ad4e6878d3b6703de2a76d886ea8c` | §1 概览（133 MHz / 264 kB SRAM / 16 MB 外部 Flash）、§2.2 地址映射、§2.4 Table 80 中断表、§2.14.3 RESETS、§4.6.1 系统定时器（1 µs） |
+| Pico 1 板卡数据手册 | `https://datasheets.raspberrypi.com/pico/pico-datasheet.pdf`（`curl -L`） | `757ff485227493b9fcc0c2c96c4dea9de020e1d8b2b11e2aa4f9ee8b25aa89eb` | 板载 2 MB Flash、LED = GPIO25、BOOTSEL 拖盘烧录步骤 |
+
+### 原文摘录（逐字，用 `pypdf` 抽取）
+
+RP2040 数据手册 §1.2（p.10，概览）：
+
+```
+• Dual Cortex M0+ processor cores, up to 133MHz (or 200MHz at 1.15V, see Section 2.15.3)
+• 264kB of embedded SRAM in 6 banks
+• 30 multifunction GPIO
+```
+
+RP2040 数据手册 §1（p.9）与 §1.1（p.11）：
+
+```
+• Dual ARM Cortex-M0+ @ 133MHz
+• 264kB on-chip SRAM in six independent banks
+• Support for up to 16MB of off-chip Flash memory via dedicated QSPI bus
+...
+Internal SRAM can contain code or data. It is addressed as a single 264 kB region, but physically
+partitioned into 6 banks to allow simultaneous parallel access from different masters.
+```
+
+RP2040 数据手册 §2.4 Table 80（p.61，中断表头几行）：
+
+```
+IRQ Interrupt Source
+0   TIMER_IRQ_0
+1   TIMER_IRQ_1
+2   TIMER_IRQ_2
+3   TIMER_IRQ_3
+4   PWM_IRQ_WRAP
+...
+13  IO_IRQ_BANK0
+```
+
+RP2040 数据手册 §4.6.1（p.534，系统定时器）：
+
+```
+The system timer peripheral on RP2040 provides a global microsecond timebase for the system, and
+generates interrupts based on this timebase. It supports the following features:
+• A single 64-bit counter, incrementing once per microsecond
+```
+
+## 2. `raspberrypi/pico-sdk` 原文（入库副本，ref = `079c6f39023649b154152db30f1d781e884879bc`）
+
+入库位置：`packages/probe/zhul/uf2/vendor/pico-sdk/`。
+获取方式：`https://cdn.jsdelivr.net/gh/raspberrypi/pico-sdk@079c6f39023649b154152db30f1d781e884879bc/<路径>`。
+ref 出处：`https://api.github.com/repos/raspberrypi/pico-sdk/commits/master` 的 `sha`（master，2026-09-04）。
+
+| 入库路径 | 上游路径 | SHA-256 | 用途 |
+| --- | --- | --- | --- |
+| `pico-sdk/rp2040/inc/hardware/regs/addressmap.h` | `src/rp2040/hardware_regs/include/hardware/regs/addressmap.h` | `cb20d3a0d31dbce8af4f36a75c3a26071240f952aaa22b447b2627023a3423fb` | `XIP_BASE 0x10000000` L24、`SRAM_BASE` L33 / `SRAM_END` L38、`SIO/IO_BANK0/PADS_BANK0/RESETS/TIMER_BASE` |
+| `pico-sdk/rp2040/inc/hardware/regs/sio.h` | `src/rp2040/hardware_regs/include/hardware/regs/sio.h` | `ff238b6d7f5563ef6e2701306e9f39414a6c14f0a56dbad26276c4635d6d88ab` | SIO 的 GPIO_IN/OUT/OE 与 SET/CLR/XOR 别名 |
+| `pico-sdk/rp2040/inc/hardware/regs/io_bank0.h` | `src/rp2040/hardware_regs/include/hardware/regs/io_bank0.h` | `62645f4bbc6fbe5aa6734d59ff8a608640231001a86e7fabab617ec125976d81` | `GPIO0_STATUS_OFFSET 0`、`GPIO0_CTRL_OFFSET 4`、`FUNCSEL` |
+| `pico-sdk/rp2040/inc/hardware/regs/pads_bank0.h` | `src/rp2040/hardware_regs/include/hardware/regs/pads_bank0.h` | `e46ebb4655843e449888f9a4fa7c871a624d07fc78ffe22e18e32199f3dc7469` | `GPIO0_OFFSET 4`、`IE/PUE/PDE/OD/SCHMITT` 位 |
+| `pico-sdk/rp2040/inc/hardware/regs/resets.h` | `src/rp2040/hardware_regs/include/hardware/regs/resets.h` | `bc261dcd8268c22544f102a3a23bd4bd8cb734c45225e756cefd3f98c8f5851f` | `RESETS_RESET_OFFSET 0`、`…_DONE_OFFSET 8`、`RESET_IO_BANK0_BITS` / `RESET_PADS_BANK0_BITS` |
+| `pico-sdk/rp2040/inc/hardware/regs/timer.h` | `src/rp2040/hardware_regs/include/hardware/regs/timer.h` | `4df73cb710914e2e0e0aa9c83612e50a02f69e157f94d0e515a5b227f9061e91` | `TIMERAWL 0x28`、`ALARM0 0x10`、`ARMED 0x20`、`INTR 0x3C`、`INTE 0x40` |
+| `pico-sdk/rp2040/boot2/boot2_w25q080.S` | `src/rp2040/boot_stage2/boot2_w25q080.S` | `21607366ba54a0e1e04d3d50dbbf2f165b08a1bb2bdb1c97cf9c4c966d9875b7` | **二级引导原文**（本包的 `flash_origin + 0` 那 256 字节就是它） |
+| `pico-sdk/rp2040/inc/boot2_helpers/*.S` | `src/rp2040/boot_stage2/asminclude/boot2_helpers/*.S` | `exit_from_boot2`=`f7626bb093db933170b5e05613f27e4fcc19e1671bd96570a10f7e86c4723009`、`read_flash_sreg`=`9efacdc7d84aaa8e410a62eaf4a9a49e6acf1e019ad4bf0cd3d362f86a8362f1`、`wait_ssi_ready`=`dc5e78f9dfed2b70eddd43da801ad24f377370333e52f3bf1e6f6ab46728cc80` | 二级引导的三个子过程（含**跳进用户镜像**：`exit_from_boot2.S` 里 `ldr r0, =(XIP_BASE + 0x100)` 写 VTOR 再取 SP/入口） |
+| `pico-sdk/rp2040/pad_checksum`（= `rp2040/boot2/pad_checksum`） | `src/rp2040/boot_stage2/pad_checksum` | `6d5b37f72bdf9f442b78170f7379ea0fb1c4f87ad4014b5057e6a5d796ac454a` | 二级引导末 4 字节校验和的**算法口径**（逐字节位反转后 CRC32，再整体位反转、小端写入） |
+| `pico-sdk/rp2040/inc/boards/pico.h` | `src/boards/include/boards/pico.h` | `e88d258b92a7653c360d32042c2cac0de99010a6bc67d6935f6095b9612336d0` | Pico 1 的 LED=25、`PICO_BOOT_STAGE2_CHOOSE_W25Q080`、`PICO_FLASH_SPI_CLKDIV=2` |
+| `pico-sdk/rp2040/inc/**`（其余 11 份） | `src/rp2040/pico_platform/**`、`src/rp2_common/pico_platform_*/**`、`src/common/pico_base_headers/**` | 见 `packages/probe/zhul/uf2/SOURCE` | 只为「能不能用 clang 从原文汇编出 boot2」这条可复核性留下最小头文件闭包 |
+
+### 二级引导为什么要占**偏移 0 的 256 字节**（逐字出处）
+
+`src/rp2040/boot_stage2/asminclude/boot2_helpers/exit_from_boot2.S`（入库副本
+`pico-sdk/rp2040/inc/boot2_helpers/exit_from_boot2.S`）：
+
+```
+// If entered from the bootrom, lr (which we earlier pushed) will be 0,
+// and we vector through the table at the start of the main flash image.
+check_return:
+    pop {r0}
+    cmp r0, #0
+    beq vector_into_flash
+    bx r0
+vector_into_flash:
+    ldr r0, =(XIP_BASE + 0x100)
+    ldr r1, =(PPB_BASE + M0PLUS_VTOR_OFFSET)
+    str r0, [r1]
+    ldmia r0, {r0, r1}
+    msr msp, r0
+    bx r1
+```
+
+`src/rp2040/boot_stage2/boot2_w25q080.S` 的文件头（入库副本同路径）：
+
+```
+// Building:    * This code must be position-independent, and use stack only
+//              * The code will be padded to a size of 256 bytes, including a
+//                4-byte checksum. Therefore code size cannot exceed 252 bytes.
+```
+
+`src/rp2040/boot_stage2/boot_stage2.ld`：
+
+```
+MEMORY {
+    /* We are loaded to the top 256 bytes of SRAM, which is above the bootrom
+       stack. Note 4 bytes occupied by checksum. */
+    SRAM(rx) : ORIGIN = 0x20041f00, LENGTH = 252
+}
+```
+
+⇒ 结论（本包 `[chip.boot] layout = "rp2040-boot2"` 的依据）：
+**Flash 偏移 0x00..0x100 = 二级引导（256 字节，末 4 字节校验和）、向量表在 0x100。**
+
+## 3. 由原文**机械生成**的产物（可复核）
+
+| 产物 | 生成器 | 复核方式 |
+| --- | --- | --- |
+| `registers.h`（本目录） | `tools/gen-rp-registers.py --chip rp2040` | `python3 tools/gen-rp-registers.py --chip rp2040 -o <路径> --check` |
+| `vendor/boot2/boot2_w25q080.bin` | `tools/gen-rp-boot2.py` | `python3 tools/gen-rp-boot2.py --check`（clang 汇编入库原文 → 抽 `.text` → `pad_checksum` 口径 → 比 SHA-256） |
+
+`vendor/boot2/boot2_w25q080.bin`：256 字节，SHA-256
+`f67152fb91edcdece1a76d4ea7fad4383a4affca21d64c3116dbf3971f14bb12`。
+`.text` 240 字节（≤ 252 ✓）+ 补齐 + 末 4 字节校验和 `0x2BB393DD`
+（`zl_rt::bootrom_checksum` 与 pico-sdk `pad_checksum` 口径**逐字节一致**，有单测）。
+
+## 3.5 来源与许可证（`zl pkg check` 的 E9148 要求写清）
+
+- **来源**：① Raspberry Pi 官方数据手册（PDF，`curl -L` 自 `datasheets.raspberrypi.com`，SHA-256 见 §1 的表）；② `raspberrypi/pico-sdk` 的源文件（ref `079c6f39023649b154152db30f1d781e884879bc`，入库副本在 `packages/probe/zhul/uf2/vendor/pico-sdk/`，逐份 SHA-256 见 §2 的表）；③ 由 ② 机械生成的 `registers.h` 与 `vendor/boot2/boot2_w25q080.bin`（生成器见 §3）。
+- **许可证**：本包自身 `MIT OR Apache-2.0`；引用的 pico-sdk 原文为 **BSD-3-Clause**（每份文件头保留原 SPDX 标识，未改动）；数据手册为 Raspberry Pi Ltd 的文档，本包**只摘录事实数值**（容量/地址/时钟/中断号/镜像格式），不复制其正文。
+- **本文件里的每个数字**都能在 §1/§2 的原文里按 `文件 + 行号` 或 `章节号` 找到；取不到的写在 §4「点名缺口」里，**没有填约数**。
+
+## 4. **点名缺口**（取不到 / 本轮没做，都不许猜）
+
+1. **板上 Flash 容量**：RP2040 芯片本身只说"最多 16 MB"（§1）。**Pico 1 焊的是 2 MB**
+   （Pico 1 板卡数据手册），芯片包里的 `flash_len = 0x1000000` 是**芯片能力**、
+   板级包写板载容量 —— 两者分工见 `docs/17`。
+2. **`cpu_hz` 200 MHz 档**：§1.2 提到 `200MHz at 1.15V`（超频档，需要更低的电压与更快的
+   Flash 时序）。本包按**出厂额定的 133 MHz** 写 `cpu_hz` / `max_sysclk_hz`；
+   200 MHz 档**没有声明**（那是超频，不该当默认事实）。
+3. **未实现的外设**：**UART / PWM** 的驱动**没有实现**（见 `drivers.h` 末尾）——
+   板级包绑到这两个能力时会在**链接期点名**缺哪个符号。
+   （I2C / SPI / ADC / µs 已在 §6 那一批补上；§6.4 里逐条列了它们的缺口。）
+4. **`interrupts.h` 只登记了系统定时器（IRQ 0）**：其余中断号没登记。出处：§2.4 Table 80。
+5. **真板未验证**：本包的产物只验到"文件层面 + 地址/LMA/二级引导逐字节对账"。
+   **「拖进 Pico 的 BOOTSEL 盘真的能起」未验证 —— 还没有插过真板。**
+
+## 6. 本批（HAL-RP：I²C / SPI / ADC / µs）新增的原文与逐条对照
+
+本批给 `raspberrypi/rp2040` 补上 **I²C / SPI / ADC / 微秒时基** 四路钩子。
+新增的每一个数字都从下面两份原文来；`periph.h` 的每一行都写着「哪份文件、第几行 / 哪一章、第几页」，
+并且有 Rust 测试**逐条**把宏的值与入库原文的 `#define` 比一遍、把引脚表与数据手册的表比一遍。
+
+### 6.1 数据手册（与本文件 §1 是同一份 PDF，SHA-256 见 §1）
+
+| 本批用到的章节 | 页码（PDF / 页脚） | 用来定什么 |
+| --- | --- | --- |
+| RP2040 数据手册 §1.4.3 Table 2「General Purpose Input/Output (GPIO) Bank 0 Functions」 | p.12–13 | GPIO0..29 的 F1（SPI）与 F3（I2C）两列 ⇒ 引脚配对与 `chip.toml` 的 caps |
+| §4.3（I2C，p.440 起） | 见各小节 | DW_apb_i2c 的事务语义（START/地址/数据/重复起始/STOP、TX_ABRT 的中止源） |
+| §4.3.1.2（p.440） | — | 逐字「All clocks in the I2C controller are connected to clk_sys, including ic_clk」⇒ 分频基数是 clk_sys |
+| §4.3.1.3（p.440） | — | I²C 的焊盘要求：上拉 + 限摆率 + 施密特 |
+| §4.3.14 / §4.3.14.1（p.459） | — | `IC_*_SCL_HCNT/LCNT` 与 tHIGH/tLOW 的对应（本实现**没有**做 `+SPKLEN/+1` 补偿，见 §6.4） |
+| §4.4（SPI，p.501 起） | — | PL022：`CPSDVSR`（偶数 2..254）、`SCR`、SPO/SPH、DSS=7 即 8 位 |
+| §4.9（p.558 起） | — | SAR ADC：12 位、96 个 clk_adc 周期、单次/自由运行 |
+| §4.9.2.1（p.559） | — | 逐字：AINSEL 0..3 = GPIO26..29、4 = 温度传感器；`CS.START_ONCE` 自清、`CS.READY` 的含义 |
+| §4.9.5（p.563） | — | 温度传感器公式 `T = 27 - (V - 0.706)/0.001721` 与 **891 ↔ 20.1 °C** 的例子（`periph.h` 用它反算满量程除数 4096） |
+| §4.9.6（p.564） | — | ADC 的寄存器偏移表（`CS 0x00 / RESULT 0x04 / DIV 0x10`）与 CS 的位定义 |
+| §2.15.3.1 Table 205 | p.183 | `clk_peri` 逐字「Typically runs from clk_sys」、`clk_sys/clk_peri` 上限 133 MHz、`clk_adc` 必须 48 MHz |
+| §2.2 地址映射 | p.25 | I2C0 / I2C1 / SPI0 / SPI1 / ADC 的基址（与 addressmap.h 交叉核对） |
+
+数据手册：`https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf`（`curl -L` 取回；整份 PDF 的 SHA-256 `be56fbb75ba0ae9e26558a73c93ac3e75c2ad4e6878d3b6703de2a76d886ea8c` —— 与本文件 §1 记录的一致）。
+
+### 6.2 `raspberrypi/pico-sdk` 原文（**逐包各一份**，ref = `079c6f39023649b154152db30f1d781e884879bc`）
+
+获取方式：`https://cdn.jsdelivr.net/gh/raspberrypi/pico-sdk@079c6f39023649b154152db30f1d781e884879bc/<上游路径>`。
+ref 出处同 §2（`api.github.com` 的 commits `sha`）。**两个芯片包各存一份**（`rp2040` 与 `rp2350` 的
+`i2c.h`/`spi.h` 只差版权年份，而 `adc.h`/`resets.h`/`addressmap.h` 的**值不同** ⇒ 不许互相借用：
+每个包的断言对着自己那份原文比）。
+
+| 入库路径（本包） | 上游路径 | 字节 | SHA-256 | 许可证 |
+| --- | --- | --- | --- | --- |
+| `vendor/pico-sdk/hardware/regs/addressmap.h` | `src/rp2040/hardware_regs/include/hardware/regs/addressmap.h` | 2528 | `cb20d3a0d31dbce8af4f36a75c3a26071240f952aaa22b447b2627023a3423fb` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/regs/i2c.h` | `src/rp2040/hardware_regs/include/hardware/regs/i2c.h` | 151246 | `246e8c1bb115d5f08265b040892a6e89ed4c4b078682eb5fd4fbb4a2d332d05b` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/regs/spi.h` | `src/rp2040/hardware_regs/include/hardware/regs/spi.h` | 26442 | `33f7dd08770fd5a354fe6c1e01a16414f7b2d53c59e509b27cb7b1ccd4109ed5` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/regs/adc.h` | `src/rp2040/hardware_regs/include/hardware/regs/adc.h` | 14228 | `d69fd185bcbee3b308139bfe38aa758935713c2bd1fbf8c89c3c5dca84825fb1` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/regs/resets.h` | `src/rp2040/hardware_regs/include/hardware/regs/resets.h` | 27353 | `bc261dcd8268c22544f102a3a23bd4bd8cb734c45225e756cefd3f98c8f5851f` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/structs/io_bank0.h` | `src/rp2040/hardware_structs/include/hardware/structs/io_bank0.h` | 10373 | `74b1091852f75225eba9f1de50109c6e3d625497c7eb67d4c848d10f7482a4cc` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/i2c/i2c.c` | `src/rp2_common/hardware_i2c/i2c.c` | 13849 | `62aa67cd0b687e7ed39b56a88343939535e11dbf55602d995787f0466e881673` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/spi/spi.c` | `src/rp2_common/hardware_spi/spi.c` | 8245 | `81d959586a9a5d9546566449e802aa266633c7531bbf6d34ccb512a94e8aea30` | BSD-3-Clause |
+| `vendor/pico-sdk/hardware/adc/adc.c` | `src/rp2_common/hardware_adc/adc.c` | 583 | `d7752c2096d7d8fcc2006b57564b91d41baf3bc6413709102cbcc98a04f2a4bb` | BSD-3-Clause |
+
+`i2c/i2c.c`、`spi/spi.c`、`adc/adc.c` 是 pico-sdk 的**驱动实现**，本包用它们对齐三件事：
+① I²C 的 `IC_CON` 初值与 `i2c_set_baudrate()` 的算式（period / lcnt / hcnt / spklen / sda_hold）；
+② SPI 的 `spi_set_baudrate()` 两个循环（prescale 偶数 2..254、postdiv 1..256）；
+③ ADC 的 `adc_init()` = 复位/放行 + `CS=EN` + 等 `READY`，`adc_read()` = 清/置 `START_ONCE` + 等 `READY` + 取 `RESULT`。
+**只借用「算式与序列」**，没有复制它们的代码（我们自己的实现是 C，且按本仓库的
+「每个等待点一个具名错误码」重写）。
+
+### 6.3 由原文**机械核对**的产物（可复核）
+
+| 产物 | 核对方式 |
+| --- | --- |
+| `periph.h`（手写） | `cargo test -p zl --test hal_rp bit_positions`：把每个宏打印出来，与入库原文的 `#define … _u(0x…)` **逐条**比（两个包各比自己那份） |
+| `chip.toml` 的 caps | 同一个测试的 `caps` 那条：Rust 侧**独立抄写** Table 2/3 的 F1/F3 两列，算出「语言层能绑定」的脚，与 caps 逐脚比 |
+| 引脚解析（`zl_rp_i2c_pins` / `zl_rp_spi_pins`） | 夹具把 30 个脚的解析结果打印成 `PIN n i2c=… spi=… adc=…`，测试拿同一张表比 |
+| `registers.c` 的行为 | `cargo test -p zl --test hal_rp fixture`：**真源文件**编进宿主夹具跑 **129 条**断言（逐寄存器/逐字节/错误路径） |
+
+### 6.4 本批的**点名缺口**（新增，不猜也不假装做了）
+
+1. **时钟树没实现**：本包**没有**写 XOSC / PLL_SYS / CLOCKS 那套初始化（Arm 运行时那份
+   `zl_clock_init` 是 STM32 的 RCC 序列，在 RP 上落在 PADS_QSPI 窗口的空地址里 —— 既不起作用
+   也不损坏）。所以 I²C/SPI 的分频**基数是「板级声明的 sysclk」**（`-DZL_CLOCK_SYSCLK_HZ`，
+   没有板级包时退回芯片额定的 133 MHz）：真片上 `clk_sys` 到底是多少、SCL/SCLK 实测频率
+   是多少，**未验证**。这是本批**最大的一处缺口**。
+2. **ADC 未校准**：出厂校准值在工厂测试/OTP 里，本包没有取到可验证的布局 ⇒ 读回的是
+   **未校准的 12 位原始码**；换算成电压请用 `zl_rp_adc_mv(raw, vref_mV)`（除数 4096 的
+   反算见 §6.1）。温度传感器（`AINSEL=4`）不是引脚，本包不当引脚暴露。
+3. **RP2350 只做 QFN-60（RP2350A）**：GPIO30..47 与 8 路 ADC（GPIO40..47 / AINSEL 0..7 /
+   温度 = 8）**没有**声明 —— 那是 QFN-80（RP2350B）的封装事实，本包的 `chip.toml` 只有 30 根脚。
+4. **`probe` 的事务形状与 F1/C3 不同**：DW_apb_i2c 的写命令**自带 1 个数据字节**，
+   没法只发 `S + addrW + P` ⇒ 本包的 probe 是 `S + addrW + 0x00 + P`（对器件可能有副作用，
+   例如把寄存器指针置 0）。这是 IP 的能力边界，写在 `drivers.h` 的 `zl_i2c_probe_pin` 上。
+5. **I²C 时序没有 `+SPKLEN/+1` 补偿**：数据手册的 I²C 时序一节说 `tLOW = LCNT+1`、
+   `tHIGH = HCNT + SPKLEN + 7`（含数字滤波与逻辑延迟），本实现与 pico-sdk
+   `i2c_set_baudrate()` 同口径（它自己的注释就写着 "TODO there are some subtleties to
+   I2C timing which we are completely ignoring here"）⇒ 实际 SCL **略低于**请求值。已登记，不假装修掉。
+6. **中断/DMA 路径没接线**：I²C/SPI 都是**轮询**主机；`IC_INTR_MASK` 只放行 `RX_OVER`
+   （当状态位用），SPI 的 `SSPDMACR` 不写。语言层当前也没有「总线中断」的入口。
+7. **SPI 的 LSB-first 不支持**：PL022 的 `SSPCR0` 没有位序位 ⇒ `lsb_first != 0` **点名停机**，
+   不静默按 MSB 发。
+8. **真板未验证**：两块的 I²C/SPI/ADC/µs 都只验到「寄存器序列 + 换算 + 错误码 + 链接结果」，
+   **没有插过 Pico / Pico 2**，也没有逻辑分析仪。
+9. **`us_now()` 是 32 位、按 2^32 µs 回绕**（≈71.6 分钟）：它读的是 64 位计数器的**低 32 位**
+   （`TIMERAWL`），不做 64 位拼接 ⇒ M0+ 上不需要 `__aeabi_llsl/llsr/lasr`（有测试证明）。
+   要跨超过 71.6 分钟的绝对时间，请在应用侧自己累加（语言层也没有 64 位 µs 入口）。
+10. **`chip.toml` 的 `port` 从 `"GPIO"` 改成了 `"A"`**（编号 0）：代码生成的端口映射只认
+    A..H → 0..7，`"GPIO"` 的 'G' 落到 0xFF ⇒ **所有引脚 glue 都变成空操作**（修前
+    `led.set()`/`bus.write()` 从未被生成过）。这不是事实变化：RP 只有一个端口、编号 0
+    （`drivers.h` 的 `ZL_PORT_GPIO = 0u`），`port` 字段只是编号的载体。
+
+## GPIO 上下拉（2026-10-30）
+
+- 驱动 `zl_gpio_init_input_pin()` 已按 `pull` 参数支持上拉/下拉：pico-sdk `hardware/regs/pads_bank0.h` 的 `IE`/`PUE`/`PDE` 位（逐文件 SHA-256 见本文件上文表格）。
+- ⇒ `chip.toml` 里凡标 `Gpio.InputPullUp` 的脚同时标 `Gpio.InputPullDown`（同一组寄存器字段，
+  能力表不许只标一半）。
+- **未验证**：真板上的下拉电平/阻值（本项只到构建/代码生成级）。
+
+## ADC 事实（2026-11-02）
+
+- 本节的每个数都来自包内原文；`chip.toml` 的 `[adc]` 段逐键对应。**没有出处的键不写**
+  （缺键 = 未取证 ⇒ 消费方必须点名 `E8002`，不许拿别的型号的数值顶上）。
+- `resolution_bits = 12`：pico-sdk `vendor/pico-sdk/hardware/regs/adc.h:113`
+  （`#define ADC_RESULT_BITS _u(0x00000fff)`）＋ `:115`（`ADC_RESULT_MSB _u(11)`）/`:116`
+  （`ADC_RESULT_LSB _u(0)`）；数据手册 §4.9（p.558 起）逐字「SAR ADC：12 位、96 个 clk_adc 周期、
+  单次/自由运行」（本文件 §6.1 的表已记，PDF SHA-256 `be56fbb75ba0…6ea8c`）。
+- `raw_align = "right"`：`adc.h:116` 的 `ADC_RESULT_LSB _u(0)` ＋ `:113` 的 12 位掩码 ⇒
+  有效码占 `RESULT[11:0]`，直接掩码/右移即可（不存在左对齐档）。
+- `continuous = true`：`adc.h:75-82` 的 `ADC_CS_START_MANY`（bit3，原文「Continuously perform
+  conversions whilst this bit is 1. A new conversion will start immediately after the previous
+  finishes.」）＋ 数据手册 §4.9 的「单次/自由运行」。
+- `max_clock_hz = 48000000`：数据手册 §2.15.3.1 Table 205（p.183）逐字「`clk_adc` must run at
+  48 MHz」（本文件 §6.1 已记）。注意这是**固定频率**（不是"最高别超"），`ADC_DIV` 只用来把
+  `clk_sys` 分到 48 MHz。
+- **驱动接口现状（2026-11-02）**：老接口 `zl_adc_init_pin()`（第 854 行）/
+  `zl_adc_read_pin()`（第 871 行）**逐字保留**（默认 = 12 位满分辨率 + 单次）；
+  新增扩展接口 `zl_adc_init_pin_ex()`（第 905 行）/ `zl_adc_read_pin_ex()`（第 928 行），
+  语义与出处见本文件最后一节「ADC 可配分辨率 / 连续转换（2026-11-02）」。
+- **真板未验证 ✗**：以上全部是厂商寄存器头/数据手册的事实，没有用逻辑分析仪或已知电压源在
+  硅上量过位数/对齐/连续采样。
+
+## ADC 可配分辨率 / 连续转换（2026-11-02）
+
+- **接口（两个函数，无软件状态）**：`crates/zl-rt/runtime/zl_rt.h` 新增
+  `void zl_adc_init_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits, uint8_t continuous)` +
+  `uint16_t zl_adc_read_pin_ex(uint8_t port, uint8_t bit, uint8_t resolution_bits)`；
+  **老接口 `zl_adc_init_pin` / `zl_adc_read_pin` 逐字保留**（默认路径 = 硬件满分辨率 + 单次转换，
+  行为与以前一致）。为什么不用软件状态：芯片包的 `.bss` 必须为 0（CH32V003 只有 2KB SRAM，
+  `hal_*` 测试把这条钉死了）⇒ 连续模式从硬件寄存器读回、分辨率由调用方每次传参。
+- **本包 `[adc]` 事实同步**：`resolution_programmable = false`（固定 12 位、无分辨率字段）、
+  `resolution_driver = true`（`read_ex` 按 N 右移取高位）、`continuous_driver = true`。
+- **分辨率实现**：`zl_adc_init_pin_ex()`（第 905 行）只配硬件；`zl_adc_read_pin_ex()`（第 928 行）
+  读满分辨率原始码后右移 `(12−N)`（N=0 或满位 ⇒ 原样返回）。硬件事实见上一节。
+- **连续转换实现**：`zl_adc_init_pin_ex(..., continuous=1)` 置 `CS.START_MANY`（bit3；pico-sdk `hardware/regs/adc.h:75-82` 原文「Continuously perform conversions whilst this bit is 1」，本包 `periph.h:215` 的 `ZL_RP_ADC_CS_START_MANY_LSB = 3` 逐条对过）；`zl_adc_read_pin_ex()` 在连续模式（`CS.START_MANY=1`）下只检查 `CS.ERR` 并读 `RESULT[11:0]`（最新一次），不重新触发；`continuous=0` 清 `START_MANY`。
+- **真板未验证 ✗**：没有在真板上跑过连续采样/分辨率切换。本轮证据 = 宿主夹具逐寄存器断言
+  （`crates/zl/tests/hal_rp.rs` 的 `hal_rp_fake.c`，共 136 条断言、含 `adc_ex/` 段）+ 交叉编译/链接。

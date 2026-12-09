@@ -1,0 +1,154 @@
+包：zhul/nmea（NMEA 0183 帧层 + 句子层；kind = lib，纯解析、不碰硬件）
+
+一、来源（四要素齐备；原件都在 vendor/，一字未改）
+
+  来源 ①（主来源：句子字段的含义/单位/精度）
+    标题：u-blox 8 / u-blox M8 Receiver description — Including protocol specification
+    文档号：UBX-13003221，修订 **R27**（f6599b9），2022-08-25，474 页
+    发布者：u-blox AG（公开手册）
+    规范发布地址：https://www.u-blox.com/ （文档号 UBX-13003221 可检索）
+    本轮取回的**镜像**：https://docs.ampnuts.ru/my_docs/U-BLOX/LEA-M8F/u-blox8-M8_ReceiverDescrProtSpec_UBX-13003221.pdf
+      （u-blox 站点在本轮网络环境下取不到，改用这份公开镜像；**内容按文档号/修订号与
+       页脚 "UBX-13003221 - R27 … Page N of 459" 核对一致**，页码以 PDF 页脚为准）
+    SHA-256：4ce30fb04047f0e73100c7073cd544cf66c6f76fe71cd6375f24ec789f4c4b12
+    体积：9626555 字节
+    入库原件：vendor/UBX-13003221_R27_u-blox8-M8_ReceiverDescrProtSpec.pdf
+    取回日期：2026-10-17
+    许可证：厂商公开手册（页脚标 "Early production information"）。本仓库**只引用数值与
+      字段事实并标章节/页码**，不复制正文段落与图表；本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+  来源 ②（北斗 talker 的实抓数据与"BD 就是北斗"的厂家说法）
+    标题：ATGM336H-5N 模块使用手册（杭州中科微电子）
+    页数：12 页
+    原件出处：中科微官网（icofchina.com）的 ATGM336H-5N 下载项；本轮该站点的 PDF 路径
+      返回 404/502，改用公开镜像仓库里的**同名原件**：
+      https://raw.githubusercontent.com/Albresky/GPS-ATGM336H-Library/HEAD/manual/ATGM336H-5N模块使用手册.pdf
+      （仓库目录 manual/ 下共四份原件：原理图、模块使用手册、模块数据手册、模块规格书）
+    SHA-256：09c62132915e9dfb5b6ac66854298a3c41081611531d0291d17fb3f63697e8bf
+    体积：1197853 字节
+    入库原件：vendor/ATGM336H-5N_module_user_manual.pdf
+    取回日期：2026-10-17
+    许可证：厂商公开模块手册；同样只引用事实与页码，不复制正文。
+
+  来源 ③（交叉核对：`BD` → `GB` 的标准沿革，以及字段表的第二份独立实现）
+    标题：ComNav OEM Board Reference Manual
+    文档号：CNT-OEM-RM001，修订 **Rev 1.8**，244 页
+    发布者：ComNav Technology Ltd.
+    URL：https://comnavtech.com/sp/uploads/soft/20240530/13318ef4a1b9f626ada0ef3df759ec83.pdf
+    SHA-256：46ec2afbc0dd074398c8e2c548d08e11475c0d1ce9af6a15ab54bb422fee15a8
+    体积：2689572 字节
+    入库原件：vendor/CNT-OEM-RM001_Rev1.8_ComNav-OEM-Board-Reference-Manual.pdf
+    取回日期：2026-10-17
+    许可证：厂商公开手册；只引用事实与页码。
+
+    为什么需要第三个来源：u-blox 只写"北斗用 GB，这是 u-blox 对 NMEA 4.10 的扩展，
+    只有 NMEA 4.11 才定义 GB"（p.139 脚注）；而市面上的北斗模块（ATGM336H 就是）实抓
+    输出的是 `BD`。两份文档合起来才能说清"**BD 与 GB 都是北斗 talker**"。ComNav 手册
+    p.26 的表注把这条沿革写全了：NMEA 与 IEC 在 2018-06-19 发的 NMEA 0183 V4.10
+    补充件起，BDS 不再允许用 `BD`、标准要求 `GB`；各家为向上兼容仍默认输出 `BD`。
+
+二、协议事实 → 出处（代码注释里也逐条标了）
+
+  · **帧格式** `$xxSSS,data*cs<CR><LF>`，校验和 = `$` 与 `*` **之间**所有字节的 XOR：
+    u-blox §31.1.1「Message format」p.138（"NMEA messages … are based on NMEA 0183
+    Version 4.10"，并给出报文结构图）；ComNav §4.3 GGA 字段表第 16 项 "*xx Checksum" p.161。
+  · **talker ID 是两位"谁在说"，句子格式由三位句子标识符决定**：
+    u-blox §31.1.2「Talker ID」p.139 的表 + p.148 的 GGA 字段表（第 0 项写作 `xxGGA`，
+    "xx = current Talker ID"）；ATGM336H 手册 p.7 原文「GN、GP、BD 分别代表 双模模式、
+    GPS 模式、北斗模式」。
+  · **北斗 talker = `BD`（实抓）/ `GB`（u-blox 默认）**：ATGM336H 手册 p.6 的实抓输出里
+    有 `$BDGSA,…*24` 与 `$BDGSV,…*6A`；u-blox p.139 "NMEA Talker IDs" 表把 BeiDou 记为
+    `GB*`（脚注：u-blox 扩展，只有 NMEA 4.11 定义 GB）；ComNav p.26 表注给出 `BD`→`GB`
+    的标准沿革。本包**两个都认**，且**不靠 talker 选解析器**。
+  · **经纬度格式 `ddmm.mmmm` / `dddmm.mmmm` 与换算**：u-blox §31.1.5「Latitude and
+    longitude format」p.141（4717.112671 N ⇒ 47.28521118° 的算例）；ATGM336H 手册 p.11
+    的两个算例（2236.9453 ⇒ 22+(36.9453/60)=22.615755；11408.4790 ⇒ 114+(08.4790/60)
+    =114.141317）。**这两个算例进了本包的 test**（`226_157_550` / `1_141_413_167`）。
+  · **定位质量与有效标志**：u-blox §31.1.6「Position fix flags」p.141（quality：0 无解 /
+    1 单点 / 2 差分 / 4 RTK 固定 / 5 RTK 浮动 / 6 推算；status：A 有效 / V 无效）。
+  · **GGA**（15 个字段：time,lat,NS,lon,EW,quality,numSV,HDOP,alt,altUnit,sep,sepUnit,
+    diffAge,diffStation,hdr）：u-blox §31.2.4 p.148（含真实例
+    `$GPGGA,092725.00,4717.11399,N,00833.91590,E,1,08,1.01,499.6,M,48.0,M,,*5B`）。
+  · **RMC**（time,status,lat,NS,lon,EW,spd,cog,date,mv,mvEW,posMode,navStatus,hdr）：
+    u-blox §31.2.14 p.157（速度单位 **knots** 在字段表里写明）。
+  · **GSA**（opMode,navMode,svid×12,PDOP,HDOP,VDOP,systemId,hdr）：u-blox §31.2.11 p.154；
+    多星座时**每个星座各出一条**：p.142「Multiple GSA and GRS Messages」。
+  · **GSV**（numMsg,msgNum,numSV,{svid,elv,az,cno}×1..4,signalId,hdr）：u-blox §31.2.13 p.156；
+    "多系统时 GSV 的 talker 按星座、不用 GN"：p.142。
+  · **未知/自定义句子是被允许的**（⇒"忽略"而不是报错）：u-blox §31.1.1 p.138
+    （"NMEA standard allows for proprietary … messages. These shall be marked with a
+    manufacturer mnemonic…"）。
+
+三、**校验和：不迁就印刷值**（本轮核出来的一件事）
+
+  u-blox 手册里有两个例子的**校验和与它印刷的正文对不上**（逐字节实算）：
+    · p.154 GSA：`$GPGSA,A,3,23,29,07,08,09,18,26,28,,,,,1.94,1.18,1.54,1*0D`
+      正文 XOR 实算 = **0x10**；把正文末尾 4.10 才有的 `,1`（systemId）删掉，XOR 正好 = 0x0D。
+    · p.157 RMC：`$GPRMC,083559.00,A,4717.11437,N,00833.91522,E,0.004,77.52,091202,,,A,V*57`
+      正文 XOR 实算 = **0x2D**；把末尾 4.10 才有的 `,V`（navStatus）删掉，XOR 正好 = 0x57。
+  结论：这两个例子的校验和是**按 NMEA 2.3 的字段集**算的，而印出来的正文带着 4.10 的
+  新字段。本包的做法是**按收到的字节实算**（所以这两条会被判 `ERR_BAD_CHECKSUM`），
+  并把这个结论写成 test（`"u-blox 手册里 GSA/RMC 两个例子的校验和与正文不符（勘误）"`）。
+  其余样本（GGA / GSV / GLL 与 ATGM336H 的整段实抓）逐条自洽 —— **只有自洽的样本才被
+  当成测试向量**。
+
+四、单位与定点口径（为什么不是浮点）
+
+  · 纬度/经度 → **1e-7 度（i32）**：`e7 = 度*1e7 + (微分 + 3)/6`（1 分 = 1e6 微分）。
+    1e-7 度 ≈ 1.1 cm；NMEA 的 4 位小数分（1.67e-6 度）与 u-blox 高精度模式的 7 位都在
+    这个刻度上表达得下。3112.3456,N ⇒ **312057600**（31.2057600，与任务给的期望值逐位相同）。
+  · 海拔 / 大地水准面差距 → **1 cm（i32，可负）**。
+  · UTC 时刻 → **当日 0.01 秒（u32，0..8639999）**：NMEA 的时刻字段**不含日期**，
+    日期是 RMC 的另一个字段（`ddmmyy`）。
+  · 地速 → **1/100 节（u16）**：RMC 的字段单位就是 knots（u-blox p.157），换 m/s 要引入
+    "1 kn = 1852 m/h"这条**不属于 NMEA 的**定义 —— 本包不做（README 写明怎么换）。
+  · 航向 / DOP → **1/100（u16）**。
+  · **不用浮点**：Cortex-M0/M3 没有 FPU，软浮点会把 `__aeabi_*` 拖进固件，而真机档是
+    `-nostdlib` + "未定义符号 0 个"的硬要求。全整数换算的代价写在 `dec_scaled` / `dec_coord`
+    的注释里（短了补零、长了截断、**不四舍五入**）。
+
+五、本包**故意没有**写的（缺出处，不猜）
+
+  1. **NMEA 0183 标准原文**（NMEA 自己的收费文档）没有入库，也没引用其条款。
+     本轮所有"标准"陈述都来自上面三份**厂商公开手册**的转述或实抓数据。因此：
+     · "校验和是 `$` 与 `*` 之间字节的 XOR" —— 有 u-blox/ComNav 两处转述，**没有**标准原文；
+     · "句子最长 82 字符" —— 只从 u-blox p.140 的 "Limit82 Mode" 侧证，**没有**标准原文。
+  2. **ATGM336H 的 NMEA 字段表**：手册 p.7–p.9 的表格是**图片**（PDF 里取不到文字），
+     所以"北斗句子与 GPS 同构"这条**不是**从它的字段表读出来的，而是从
+     ①p.6 的实抓输出（`$GNGGA`/`$BDGSA`/`$BDGSV`/`$GNRMC` 混在同一条流里）、
+     ②p.7 的 talker 说明、③u-blox 的字段表 三处合起来的。**这是本轮最弱的一环**，
+     如实写在这里。
+  3. **NEO-6M 数据手册**没有入库（见 `packages/driver/zhul/gps/SOURCE` 的说明）：
+     本包不需要它（协议层与具体模块无关）。
+  4. 没有实现 `GLL`/`VTG`/`GNS`/`ZDA`/`GBS`/`GST` 等句子（**只做任务要求的四个**）。
+     它们的字段表在 u-blox 手册里都有（p.149/p.161/p.151/p.160/p.146/p.155），
+     要做时按同一套 `Num` / `fld_*` 拼即可。
+
+六、语言现状（本轮实测，作为"为什么 API 长这样"的记录）
+
+  · **包内不能声明 `state`**（`E2004`：`state` 只能声明在应用根模块）——所以解析器状态
+    只能由调用方以**字节数组**持有（`Buf = u8[64]`），本包按约定解释它。
+  · **记录不能作 `inout` 形参**（`E3001`：`inout` 只支持数组）；**跨包的记录构造式解析不到**
+    （`E2001`）。这两条合起来意味着"库定义记录、应用持有它"走不通 ⇒ 才有字节仓。
+  · **本地数组必须用数组字面量初始化**：`let f: u8[16] = 0` 会生成 `(zl_array)0u` 这种
+    **编不过的 C**（`u8 v_f[16] = (zl_array)0u;`）。
+  · **数组类的配置/实参只认字面量**：把 `const` 数组传给 `FakeUart(rx = …)` 或
+    `console.feed(…)` 会**静默按 0 长度**处理（实测：`served()` 一直是 0、`read()` 立刻 Empty），
+    不报错。所以测试样本只能以字面量出现在调用点。
+  · **前向引用（函数先用后定义）有两种表现**：表达式位置报 `E8002 调用 b`（能看见），
+    而 `let x: T = later()` 这种记录初值位置会**静默取零值**（本轮踩到：`lat_e7` 一直是 0，
+    直到把被调函数挪到前面才正确）。⇒ 本包的函数**全部按"先定义后使用"排过序**。
+    （这几条都属语言/后端，不在本包的写范围里；已记录到 docs/15。）
+
+  **2026-10-18 补记**：上面第 3、4、5 条**已修** —— 本地数组 `= 0` 现在发 C 的 `{0}`、
+  `const` 数组作注入实参按常量自己的元素与长度（与字面量实参同一条路）、前向引用在
+  记录初值位置与表达式位置统一报 `E8002`。原文保留作当时的记录；证据见 `docs/15` §S38。
+
+七、验证方式（不需要硬件，都能在开发机上重跑）
+
+  · `zl test packages/protocol/zhul/nmea/src/lib.zl` —— **27 个 test 块**：
+    校验和自洽（8 条实抓/手册样本）/ 帧层五类具名错误 / 分片一致 / talker 与句子种类 /
+    GGA·RMC·GSA·GSV 逐字段（含 u-blox 与 ATGM336H 实抓）/ 经纬度两家算例与六类非法输入 /
+    时间日期 / 缺字段与字段类型错 / **未知句子⇒忽略** / u-blox 勘误两条 / 字段层 / 数值层。
+  · `cargo test -p zl --test driver_gps` —— 把上面这些搬进 CI，并做真机档 ELF 的
+    未定义符号检查与体积数字（见 README「验证」）。

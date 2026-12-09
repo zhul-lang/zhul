@@ -1,0 +1,24 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "alifsemi/ae722f80f55d5as_hp"
+target = "zhul/cortex-m55"
+cpu = "cortex-m55"
+ram_origin = 0x02000000
+ram_len = 4194304
+has_thumb2 = true
+has_hw_divide = true
+has_fpu = true
+has_bitband = false
+
+[community]
+# 社区支持包：只填有出处的字段；缺的一律点名写缺，绝不猜（见 spec/community-packages.json）
+# missing = 本 chip.toml 里**缺出处**的键；unverified = 有值但上游来源不可靠的键
+missing = ["cpu_hz", "flash_len", "flash_origin", "max_sysclk_hz", "pin.*"]
+importer = "tools/import-cmsis-svd.py"
+svd_url = "https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/AlifSemi/AE722F80F55D5AS_HP.svd"
+svd_ref = "c65f8551e57c770344d229dcaa0bf838fa29aff4"
+svd_sha256 = "cfc963892277ce2038ce6e418733fc55cce6b9c308327d100289de770730421f"
+license = "SVD 文件内 <licenseText>：THIS SOFTWARE IS PROVIDED \"AS IS\"."
+unverified = []
+unparsed = []

@@ -1,0 +1,14 @@
+# Arduino UNO：每秒从 USART0 打印一个递增的 u32 计数（十进制）。
+[package]
+name        = "examples/print-uno"
+version     = "0.1.0"
+kind        = "app"
+description = "Arduino UNO 每秒打印递增计数（USART0 + console.write(u32) 十进制 + every 1s）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["arduino", "uno", "atmega328p", "avr", "print"]
+
+[dependencies]
+"arduino/uno" = { path = "../../packages/board/arduino/uno" }
+"microchip/atmega328p" = { path = "../../packages/chip/microchip/atmega328p" }

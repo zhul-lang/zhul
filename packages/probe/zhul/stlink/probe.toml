@@ -1,0 +1,45 @@
+# 探针能力描述（spec/packages.md §4.1）
+#
+# `zl flash` 会先做四条校验（工具在不在、模板合不合法、产物格式对不对、地址在不在 Flash 内），
+# 全部通过才执行下面的命令。`--dry-run` 只打印、不执行。
+
+[probe]
+name       = "zhul/stlink"
+tool       = "st-flash"
+artifact   = "bin"
+interface  = "swd"
+command    = ["st-flash", "--reset", "write", "{artifact}", "{addr}"]
+
+notes = "需要 stlink 工具：brew install stlink ／ apt install stlink-tools"
+
+# ── 版本判据（`spec/packages.md` §4.1）──
+#
+# 这里以前写的是 `version_expect = "st-flash"`（工具**自己的名字**），而 stlink
+# 的实际输出是**一行版本号、一个字的工具名都没有**：`st-flash --version` → `v1.9.0`
+# （实测 stlink 1.9.0）。判据比事实更严 ⇒ 每一次烧写都停在 E9301，提示还是
+# "版本不符或工具不对"，而工具明明是对的。
+#
+# 现在用**跨版本稳定的形状判据**：`v*` = "输出里有 v 开头的版本号"，
+# 另一条是"输出里有工具名"（有些发行版会带上）。**多候选任意命中即通过**；
+# 一条都不命中才报 E9301，并把工具的实际输出原样打出来。
+version_args       = ["--version"]
+version_expect_any = ["v*", "stlink", "st-flash", "ST-LINK"]
+
+# ── debug 的 GDB 联动（spec/probes.md §6.6）──
+# 必须写在 `[probe]` 段里（子段一旦开始，后面的裸键就归子段了）。
+# `gdb` 是**客户端**：`zl probe debug` 真的拉起它连后端起的 server 并读符号；
+# 缺省是 arm-none-eabi-gdb，不在 PATH 里就点名 E9301（工具缺失），不静默。
+gdb      = ["arm-none-eabi-gdb"]
+gdb_port = 4242
+
+# ── 能力（不止烧写）──
+# 顶层 command 是 flash 能力的简写；其余能力各自一套模板。
+
+[probe.capability.reset]
+tool    = "st-flash"
+command = ["st-flash", "reset"]
+
+[probe.capability.debug]
+tool    = "st-util"
+command = ["st-util", "-m", "-p", "{gdb_port}"]
+notes   = "起 GDB server（st-util 的 -p/--listen_port，缺省 4242；-m 允许多次连接），随后由 zl 用 gdb 连上去读符号"

@@ -1,0 +1,12 @@
+// APM32F103C8T6（Geehy，STM32F103C8T6 引脚/寄存器兼容）：板载 LED
+// BluePill 类板子的用户 LED = PC13，低电平点亮 ⇒ 每秒翻转一次（亮 1s / 灭 1s）
+import "st/stm32f103c8t6" as chip
+
+periph led: Gpio.Output on chip.pc13
+
+state Beat = { n: u32 = 1 }
+
+every 500ms {
+  state.n = state.n +% 1
+  led.set(state.n % 2u32 == 0u32)
+}

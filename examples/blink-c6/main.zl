@@ -1,0 +1,60 @@
+// ESP32-C6（CH343 USB 串口版）真机示例：**两根 GPIO 交替闪灯** + UART0 每秒一行心跳。
+//
+// 跑法：
+//   target/release/zl build --release --target zhul/rv32imac \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-c6/main.zl
+//   target/release/zl flash examples/blink-c6/target/zl-build/<…>/app.espimage.bin \
+//     --probe zhul/esp32c6-serial --port /dev/cu.usbmodem5CCD0033801
+//
+// ## 为什么是 GPIO4 / GPIO5
+//
+// 本机**没有**这块板的原理图，也没有厂商板级定义 ⇒ 按任务约定用"安全的排针脚"，
+// 并且把"为什么安全"的来源写出来：
+//   · **避开 GPIO12/GPIO13**：C6 的 USB-Serial/JTAG 在 D-/D+（esptool v4.8.1
+//     `targets/esp32c6.py:227-233` 的 `check_spi_connection()` 原文：
+//     "GPIO pins 12 and 13 are used by USB-Serial/JTAG"）；
+//   · **避开 GPIO16/GPIO17**：本示例的控制台（`periph console`）在这两个脚上；
+//     出厂 IDF v5.2 引导日志就是从这条 CH343 串口出来的（真板实测）；
+//   · **避开 GPIO8**：这颗板的板载可寻址 LED 在 GPIO8 —— 出厂固件的日志
+//     `I (301) gpio: GPIO[8]| …` 与 `example: Example configured to blink addressable
+//     LED!` 是**真板实测**；而 WS2812 是单总线器件，普通电平翻转点不亮它（C3 同款结论）。
+//   · GPIO4 / GPIO5 是普通排针脚，接两颗 LED（各串 330Ω 到 GND）即可看到交替闪烁。
+//   **未核实**：C6 的 strapping 脚（GPIO8/9/15）在开源资料里的说法 —— 本机没有 TRM，
+//   所以"4/5 不碰 strapping"这句**不作为事实**，只作为选脚理由的一部分；真要换脚，
+//   改下面的 `on chip.gpio<X>` 即可（`chip.toml` 里 GPIO0..30 都标了 `Gpio.Output`）。
+//
+// ## 为什么不用 `every 500ms`
+//
+// C6 的芯片包**没有节拍中断**：SYSTIMER 与中断矩阵的基址本机没有出处（没有 C6 的
+// `soc/systimer_reg.h`、`soc/interrupt_matrix_reg.h`，也没有 C6 的 SVD），所以
+// `zl_chip_tick_init` 只关看门狗、不启动定时器 ⇒ `zl_tick_ms` 不走，`every` 永远不会触发。
+// 这里用 `loop` + `busy_wait_us`（下层是 ROM 的 `ets_delay_us`，rom.ld:31）把同样的
+// "交替闪灯"做出来 —— **阻塞延时**而不是周期任务。这是本示例与 C3 版最实质的差别，
+// 不是风格差异（见芯片包 `drivers.h` 的说明）。
+import "espressif/esp32c6" as chip
+
+periph led_a: Gpio.Output on chip.gpio4
+periph led_b: Gpio.Output on chip.gpio5
+periph console: Uart(baud = 115_200) on chip.gpio16
+
+state Beat = {
+  // 500 ms 一拍；偶数拍 = A 亮，奇数拍 = B 亮
+  n: u32 = 0
+}
+
+fn main() {
+  // 第一行：CPU 在跑、ROM 控制台可用、GPIO 初始化没停机（它在真板上就是这 12 个字节）
+  console.write("C6-BOOT-OK\r\n")
+  state.n = 0
+  loop {
+    let even = state.n % 2u32 == 0u32
+    led_a.set(even)
+    led_b.set(state.n % 2u32 == 1u32)
+    // 每两拍（= 1 s）一行心跳；`Uart.write` 只收 `u8[]`/`str`，所以这里只发固定串
+    if even {
+      console.write("C6-ALIVE\r\n")
+    }
+    busy_wait_us(500_000u32)
+    state.n = state.n +% 1u32
+  }
+}

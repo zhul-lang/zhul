@@ -1,0 +1,64 @@
+包：maxim/ds3231（DS3231 —— 高精度 I²C RTC，内置 TCXO 与晶体）
+
+一、来源（器件事实逐条核对数据手册，没有凭记忆写的数值）
+    标题：DS3231 — Extremely Accurate I²C-Integrated RTC/TCXO/Crystal
+    厂商：Maxim Integrated（现 Analog Devices）
+    URL：https://www.analog.com/media/en/technical-documentation/data-sheets/DS3231.pdf
+    ref：19-5170; Rev 10; 3/15（文档首页页脚；Rev 10，2015 年 3 月）
+    SHA-256：dc81cd89bee82d0c57b654d6315e03dec913fb8fe753cc80b2a3f1cca71cbb34
+    体积：843828 字节
+    入库原件：vendor/DS3231.pdf（**原件**，未改一个字节；`shasum -a 256 vendor/DS3231.pdf` 应等于上面的值）
+    取回日期：2026-10-17
+    许可证：数据手册是 Maxim/ADI 的公开技术文档，本仓库只**引用其中的数值事实**（地址、位定义、
+    量程、编码方式）并注明页码，不复制其正文/图表；器件本身无固件，本包的 ZL 实现是独立编写的
+    （本包代码许可：MIT OR Apache-2.0，与仓库一致）。
+
+二、协议事实 → 数据手册位置（代码注释里也逐条标了）
+    · 7 位从地址 **0x68**（`1101000`，固定，无地址引脚）
+        DS3231.pdf p.13「...AXXXXXXXXA1101000S 0 XXXXXXXX A ...”」（读事务的地址字节）
+    · 时间/日历寄存器 00h..06h，**全部 BCD**：
+        00h 秒（00–59）/ 01h 分（00–59）/ 02h 时（1–12 + AM/PM，或 00–23）/
+        03h 星期（1–7）/ 04h 日（01–31）/ 05h 月（01–12 + bit7 世纪）/ 06h 年（00–99）
+        DS3231.pdf p.11 Figure 1「Timekeeping Registers」（那张位图表逐行对应本包的 REG_* 常量）
+    · 小时的 bit6 = 12/24 制选择；12 小时制时 bit5 = AM/PM（1 = PM）；24 小时制时 bit5 = 20 小时位
+        p.12「Clock and Calendar」正文
+    · 月寄存器 bit7 = 世纪位，年寄存器 99→00 溢出时翻转
+        p.12「Clock and Calendar」正文
+    · 读时间/日期用**用户缓冲**：任意 START 时同步 ⇒ 一次块读 7 字节得到一致快照
+        p.12「When reading or writing the time and date registers, secondary (user) buffers ...」
+    · 控制寄存器 0Eh：EOSC(bit7) / BBSQW(bit6) / CONV(bit5) / RS2,RS1(bit4:3) / INTCN(bit2) /
+      A2IE(bit1) / A1IE(bit0)
+        p.13–14「Control Register (0Eh)」位表
+    · 状态寄存器 0Fh：OSF(bit7) / — / — / — / EN32kHz(bit3) / BSY(bit2) / A2F(bit1) / A1F(bit0)；
+      **OSF 写 0 才清**，上电复位值 = 1（POR 行：`1 0 0 0 1 X X X`）
+        p.14「Status Register (0Fh)」位表 +「Bit 7: Oscillator Stop Flag (OSF)」
+    · 温度 11h（整数部分，二进制补码）+ 12h（bit7:6 = 小数部分），分辨率 **0.25 °C** 的 10 位码；
+      手册例：`00011001 01b = +25.25°C`
+        p.15「Temperature Registers (11h–12h)」
+    · 温度 64 秒自动更新一次；用户可用 CONV(0Eh bit5) 强制一次转换，期间 BSY(0Fh bit2) = 1
+        p.13「Bit 5: Convert Temperature (CONV)」+ p.14「BSY」
+    · I²C 速率上限（400 kHz）与总线时序：p.6「AC Electrical Characteristics」
+
+三、语言层依赖（不在本包内，出处写在这里便于追溯）
+    · `I2c.Master` 的四个结果变体 `Ok | Nack | Timeout | ArbitrationLost` 与
+      `write` / `write_read` / `read` / `probe` 四个方法：`spec/stdlib.json` 的 `kinds`（单一权威）。
+    · 句柄形参（`fn f(dev: I2c.Master, ...)`）：`spec/stdlib.md` §1.1 + `crates/zl/tests/handle_param.rs`。
+    · 真机档的 I²C 主机时序：本包**不写一行寄存器** —— 由芯片包提供
+      （`packages/chip/st/stm32f103c8t6` 的 `zl_i2c_*_pin`，出处 RM0008 第 26 章 + 包内 vendor/STM32F103.svd）。
+
+四、验证方式（都能在开发机上重跑，不需要硬件）
+    · `zl test packages/driver/maxim/ds3231/src/lib.zl` —— **11 个 `test` 块**，宿主档 `bind bus = FakeI2c(...)`
+      逐字节对账：`[S 0x68+W 0x00 Sr 0x68+R 0x00 0x42 0x23 0x02 0x15 0x07 0x25 P] -> Ok`（读时间）、
+      `[S 0x68+W 0x00 0x00 0x42 0x23 0x02 0x15 0x07 0x25 P] -> Ok`（写时间）、
+      `[S 0x68+W] -> Nack`（无应答）、`[S 0x68+W 0x00 Sr 0x68+R] -> Timeout`（应答脚本取完）。
+    · `cargo test -p zl --test driver_batch1` —— 把上面这条（以及另外 5 个驱动包的）断言搬进 CI。
+    · 真机档：`zl build --target thumbv7m-none-eabi`（`st/stm32f103c8t6` + 本包）出 ELF，
+      `parse_elf` 里 **未定义符号 0 个**（同一条 cargo 测试里断言）。
+
+五、未验证（如实登记，不假装）
+    · **真器件未验证**：没有 DS3231 模块、没有上拉电阻实测。本包的断言全部是宿主档
+      `FakeI2c` 上的逐字节事务对账与纯函数真值比对。
+    · 芯片时序未实测：400 kHz 下的上升沿/时钟拉伸、电池切换（VBAT）、OSF 上电行为、
+      CONV/BSY 的实际耗时（手册：用户发起转换后约 2 ms 内不影响 BSY）都没有在硅上量过。
+    · 12 小时制读写**能解**（`hour_24`），但本包**不提供**回写 12 小时制的打包函数 ——
+      写时间一律用 24 小时制（bit6 = 0），避免"AM/PM 位与 20 小时位"两套语义混用。

@@ -1,0 +1,13 @@
+[package]
+name        = "rotary-encoder"
+version     = "0.1.0"
+kind        = "app"
+description = "alps/rotary_encoder 最小示例：EC11 类编码器每 1ms 轮询一次，累计 delta 与抖动计数"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ec11", "rotary", "encoder", "example"]
+
+[dependencies]
+"alps/rotary_encoder" = { path = "../../packages/driver/alps/rotary_encoder" }
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }

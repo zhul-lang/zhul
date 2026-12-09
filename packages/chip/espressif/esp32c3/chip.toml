@@ -1,0 +1,304 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "espressif/esp32c3"
+target = "zhul/rv32imc"
+cpu = "rv32imc"
+has_thumb2 = false
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+flash_origin = 0x42000000
+flash_len = 0x800000
+ram_origin = 0x3FC80000
+ram_len = 0x60000
+rom_origin = 0x40000000
+rom_len = 0x60000
+cpu_hz = 160000000
+max_sysclk_hz = 160000000
+image = "esp-app"
+
+# ── 应用镜像的段表打包规则（`zl build` 产 `app.espimage.bin` 时读这一段）──────────
+# 为什么在包里有：`chip_id`、MMU 页大小、IROM/DROM 窗口、头里那两个 SPI 字节
+# **每颗芯片各不相同**（来源 esptool 的 `targets/*.py` 与 `bin_image.py`）。
+# 内核（`zl-link` / `zl`）只读这些**数值**、不认识芯片名 —— 换一颗芯片 = 换一份
+# `chip.toml`，不动一行 Rust（分层决策见 `docs/14` 「内核 / 包」一节）。
+# 缺任何一项都由 `zl build` 点名 `E8001` 并列出缺的字段，**不补默认值**。
+[image.esp_app]
+artifact        = "app.espimage.bin"
+# 扩展头的 `IMAGE_CHIP_ID`（esptool targets/esp32c3.py 的 IMAGE_CHIP_ID = 5）
+chip_id         = 5
+# 公共头的 `flash_mode` / `flash_size|flash_freq`（应用镜像的头不被 ROM 使用；
+# 0 = esptool `elf2image` 的缺省：qio + 1MB/40MHz）
+flash_mode      = 0
+flash_size_freq = 0
+# 末尾附 SHA-256（esptool 的 append_digest，缺省 true）
+append_digest   = true
+# flash 段的 MMU 页对齐（esptool bin_image.py:725 的 IROM_ALIGN = 65536）。
+# `.data` 的装载镜像要单独占一页，否则两个 flash 段同页、镜像打不出来。
+mmu_page_align  = 0x10000
+# flash 映射窗口（esptool targets.py 的 ESP32C3ROM.IROM_MAP_START/END、DROM_MAP_START/END）
+irom_origin     = 0x42000000
+irom_len        = 0x800000
+drom_origin     = 0x3C000000
+drom_len        = 0x800000
+source          = "espressif/esptool v4.7.0：esptool/bin_image.py:722/725（WP_PIN_DISABLED / IROM_ALIGN）、targets/esp32c3.py 与 targets/esp32.py（IROM_MAP_START/END、DROM_MAP_START/END、IMAGE_CHIP_ID=5）；应用镜像头的两个 SPI 字节不被 ROM 使用（ROM 只处理二级引导），缺省值与 esptool `elf2image` 同口径"
+
+# ── ADC 事实（硬件能力；2026-11-02 逐条取证，出处见 SOURCE「## ADC 事实（2026-11-02）」）──
+# 键的语义（C 后端消费约定）：
+#   resolution_bits = 硬件满分辨率（原始码有效位数）；用户要更少时按“取高位、不缩放”处理
+#   raw_align       = 原始码对齐："right" = 有效位在寄存器低位（掩码即可）、"left" = 有效位在高位
+#   continuous      = 硬件是否支持连续转换（CONT / START_MANY / 数字控制器+DMA）；**不表示驱动已实现**
+#   max_clock_hz    = 手册给出的 ADC 时钟上限/固定值
+#   resolution_programmable = 硬件是否有分辨率字段（true = 可编程；false = 固定位宽）
+#   resolution_driver       = 本包驱动已实现按 `resolution_bits` 返回 N 位原始码（`zl_adc_init_pin_ex`）
+#   continuous_driver       = 本包驱动已实现连续转换（缺/false = cgen 必须点名，不许假装支持）
+# **硬件事实缺键 = 未取证**：消费方必须点名 E8002，不许拿别的型号的数值顶上；
+# **驱动能力缺键/false = 本包驱动没实现**：同样点名，不许静默降级成单次/满分辨率。
+[adc]
+resolution_bits = 12      # IDF `soc/esp32c3/include/soc/soc_caps.h` L94-95（SOC_ADC_DIGI_MIN/MAX_BITWIDTH 12）、L105-106（RTC MIN/MAX 12）
+resolution_programmable = false  # 本芯片 ADC 无分辨率字段（固定位宽）；见 SOURCE「ADC 事实」
+resolution_driver = true        # 驱动已实现 `zl_adc_init_pin_ex`：N<硬件位数时右移取高位
+raw_align = "right"       # esp32c3.svd L1843-1846（APB_SARADC1_DATA bitOffset=0）+ 上面 12 位 ⇒ 有效码在 bits[11:0]
+continuous = true         # soc_caps.h L80（SOC_ADC_DIG_CTRL_SUPPORTED）/ L84（SOC_ADC_DMA_SUPPORTED）+ esp32c3.svd L1542-1582（MEAS_NUM_LIMIT/MAX_MEAS_NUM、TIMER_TARGET/TIMER_EN）、L2156-2183（DMA_CONF）
+continuous_driver = false        # 驱动已实现连续转换（见 SOURCE「ADC 可配分辨率/连续转换」）
+
+# ── PWM 事实（task-53，2026-11-03：输出极性）─────────────────────────────────
+# 老接口 `zl_pwm_init_pin(port,bit,hz)` 逐字保留（默认 = 非反相 ⇒ 不写 invert 时生成 C 与
+# 产物逐字节不变）。硬件有输出极性控制：GPIO 矩阵输出配置 `GPIO_FUNCn_OUT_SEL_CFG` 的
+# `INV_SEL`（bit8，1=invert / 0=not invert）。出处：vendor/esp32c3.svd 的
+# `FUNC%s_OUT_SEL_CFG`（offset 0x554，svd:10208-10212）—— `OUT_SEL` bitOffset 0 width 8
+# （svd:10215-10218）、`INV_SEL` bitOffset 8 width 1（svd:10222-10226，原文
+# 「set this bit to invert output signal.1:invert.0:not invert.」）。
+# 驱动已实现 `zl_pwm_init_pin_ex`（读-改-写同一寄存器，只动 bit8）。**真板未验证 ✗**；
+# 详见 SOURCE「PWM 极性事实（task-53）」。
+[pwm]
+invert_hw = true           # 硬件有输出极性控制（GPIO 矩阵 INV_SEL，SVD 明确 1=invert）
+invert_driver = true       # 驱动已实现 `zl_pwm_init_pin_ex`（按 invert 置/清 INV_SEL）
+# complementary / dead_time：驱动与 C 接口都没有（不写键 = 不支持；cgen 仍对 complementary/dead_time_ns 点名）
+
+# 能力表说明：**下拉输入** —— IO_MUX 的 `FUN_PD` 在 **bit 7**（`registers.c` 的
+# `ZL_C3_FUN_PD (1u << 7)`，来源 esp-idf `soc/esp32c3/include/soc/io_mux_reg.h` 的
+# `FUN_IE (BIT(9)) / FUN_PU (BIT(8)) / FUN_PD (BIT(7))`，见 `registers.c` 的注释块）。
+# 同一组字段既能上拉也能下拉 ⇒ 凡标了 `Gpio.InputPullUp` 的脚也标 `Gpio.InputPullDown`
+# （2026-10-30）。
+[pin.gpio0]
+port = "A"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Spi.Master", "Adc"]
+
+[pin.gpio1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Adc"]
+
+[pin.gpio2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Spi.Master", "Adc"]
+
+[pin.gpio3]
+port = "A"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Adc"]
+
+[pin.gpio4]
+port = "A"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Spi.Master", "Adc"]
+
+[pin.gpio5]
+port = "A"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio6]
+port = "A"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Spi.Master"]
+
+[pin.gpio7]
+port = "A"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio8]
+port = "A"
+bit = 8
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Spi.Master"]
+
+[pin.gpio9]
+port = "A"
+bit = 9
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio10]
+port = "A"
+bit = 10
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio11]
+port = "A"
+bit = 11
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio12]
+port = "A"
+bit = 12
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio13]
+port = "A"
+bit = 13
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio14]
+port = "A"
+bit = 14
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio15]
+port = "A"
+bit = 15
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio16]
+port = "B"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio17]
+port = "B"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio18]
+port = "B"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio19]
+port = "B"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio20]
+port = "B"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485", "Pwm", "I2c.Master"]
+
+[pin.gpio21]
+port = "B"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Rs485", "Pwm"]
+
+# ESP32-C3 的 **ROM 下载协议**事实（每型号；来源 espressif/esptool@v4.8.1 的原文，
+# 逐条文件:行 见 packages/probe/zhul/esp32c3-serial/SOURCE 与
+# crates/zl-probe/src/esp_rom.rs 的模块头）。
+# 走 `protocol = "esp-rom"` 的探针（`zhul/esp32c3-serial`）读这一段；
+# **拿不到就点名 E9320 + missing = boot.esp-rom**，绝不套用别的型号。
+
+[boot.esp-rom]
+# 应用镜像的烧写偏移：esp-idf 默认分区表把 app 分区放在 0x10000（二级引导去那里找应用）。
+# 见 spec/packages.md §4.5 的"烧写偏移"一行（那边记的就是 0x10000）。
+app_offset      = 0x10000
+# 芯片识别：0x40001000 的魔数必须命中这张表（loader.py:275 的 CHIP_DETECT_MAGIC_REG_ADDR；
+# 四个值来自 targets/esp32c3.py 的 CHIP_DETECT_MAGIC_VALUE：eco1+2 / eco3 / eco6 / eco7）
+magic_reg       = 0x40001000
+magic           = [0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F]
+# GET_SECURITY_INFO 的 chip_id（targets/esp32c3.py 的 IMAGE_CHIP_ID = 5）
+chip_id         = 5
+# ESP32-C3 的内置 USB Serial/JTAG：烧写走它时要用 reset.py:110-131 的 DTR/RTS 复位序列，
+# 并在 UARTDEV_BUF_NO == 3（targets/esp32c3.py）时关掉 RTC WDT / SWD 看门狗
+usb_serial_jtag = true
+activation      = "内置 USB Serial/JTAG：DTR/RTS 序列自动进下载模式（reset.py:110-131）；手动兜底 = 按住 BOOT → 点一下 RST → 松开 BOOT（ESP-IDF 文档）"
+source          = "espressif/esptool v4.8.1（commit 8567885ff1e8549439e55a188a3ee3cbdf1d495b）：esptool/loader.py:275/993-1004、targets/esp32c3.py（CHIP_DETECT_MAGIC_VALUE / IMAGE_CHIP_ID=5 / UARTDEV_BUF_NO=0x3FCDF07C / disable_watchdogs）、reset.py:110-131；入库副本 packages/probe/zhul/esp32c3-serial/vendor/（URL+ref+SHA-256 见同目录 SOURCE）"
+
+# ── 入口契约（`zl build` 收尾校验链接产物的入口地址）──────────────────────────
+# 为什么是芯片事实：这颗芯片**有外部二级引导**，引导先把 Flash 里的 IROM/DROM 段映射好、
+# 把 RAM 段搬进 DRAM/IRAM，再跳到 **IRAM 里**的入口 —— 所以入口**不在 Flash**。
+# 入口符号与它必须落在的窗口都写在这里；内核只读数值（以前窗口是 `ram_origin + 0x700000`
+# 写死在 `crates/zl/src/main.rs` 里的）。
+[entry]
+# vendor 了 esp-idf 时的入口符号：IDF 的链接脚本是 `ENTRY(call_start_cpu0)`，那个函数带
+# `IRAM_ATTR`（esp-idf v5.1.4 `components/esp_system/port/cpu_start.c:298`）。
+boot_symbol = "call_start_cpu0"
+# IRAM 窗口 = DRAM 别名 + 0x700000（0x3FC80000 → 0x40380000，长度同 DRAM）。
+# 出处：esp-idf `components/bootloader/subproject/main/ld/esp32c3/bootloader.ld:19`
+# 的 `iram_dram_offset = 0x700000`。
+iram_origin = 0x40380000
+iram_len    = 0x60000
+source      = "esp-idf v5.1.4：components/esp_system/port/cpu_start.c:298（call_start_cpu0 带 IRAM_ATTR）、components/bootloader/subproject/main/ld/esp32c3/bootloader.ld:19（iram_dram_offset = 0x700000）"
+
+# ── 引导链装配（`zl build --boot-chain`）────────────────────────────────────
+# 为什么不写在 `[boot.esp-rom]` 里：那一段说的是「**怎么把镜像灌进芯片**」（ROM 下载协议），
+# 这一段说的是「**Flash 上怎么摆才能启动**」（二级引导偏移 / 分区表 / 条目表 / 合并布局）。
+# 读者不同：前者是 `zl probe flash`，后者是 `zl build --boot-chain`。
+#
+# 为什么需要它：`[boot.esp-rom] app_offset = 0x10000` 只是「应用镜像该烧到哪」，
+# 而 **ROM 上电时去的是 Flash 偏移 0**，那里要的是一份**二级引导**。
+# 只烧应用镜像 ⇒ 板子复位后不会跑我们的代码（本仓库真板实测：Illegal instruction + PC=0）。
+# 事实依据（逐条 URL/ref/SHA-256 见 spec/packages.md §4.5 的表）：
+#   * `bootloader_offset = 0x0`：ESP-IDF v5.1.4 `api-guides/startup.html`（ESP32-C3）原文
+#     "Second stage bootloader binary image is loaded from the start of flash at offset 0x0."；
+#     下面那份引导产物的 sdkconfig 也记 `CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x0`。
+#   * `partition_table_offset = 0x8000`：esp-idf `components/partition_table/Kconfig.projbuild`
+#     的 `config PARTITION_TABLE_OFFSET`（`default 0x8000`，help 原文 "by default 0x8000"）。
+# **外部二级引导的来路在下面这几行 —— 二进制本身不入库**：那个仓库没有 LICENSE 文件
+# （GitHub API `license = null`），把没有许可证的二进制搬进本仓库（MIT OR Apache-2.0）不敢做。
+# 使用者两种取法（两条都会核 SHA-256）：
+#   ①按 `bootloader_url` 下这一份（同一 commit 的 raw 链接）；
+#   ②用自己 ESP-IDF 构建的 `build/bootloader/bootloader.bin`（Apache-2.0，最干净那条路）。
+[boot.idf]
+bootloader_offset          = 0x0
+partition_table_offset     = 0x8000
+# 分区表占的 Flash 空间 = 一个擦除扇区（gen_esp32part.py 的 PARTITION_TABLE_SIZE = 0x1000）
+partition_table_flash_size = 0x1000
+# 分区偏移对齐（gen_esp32part.py 的 ALIGNMENT[APP_TYPE] / [DATA_TYPE]）
+app_align                  = 0x10000
+data_align                 = 0x1000
+bootloader_file            = "bootloader_dio_40m.elf"
+bootloader_url             = "https://raw.githubusercontent.com/espressif/esp32-arduino-libs/1a029d52a9cbc5863b00d0316124d79be1de2922/esp32c3/bin/bootloader_dio_40m.elf"
+bootloader_ref             = "espressif/esp32-arduino-libs @1a029d52a9cbc5863b00d0316124d79be1de2922（分支 idf-release/v5.1，2024-08-18；同目录 sdkconfig 记 IDF release/v5.1 d38afc77db）"
+bootloader_sha256          = "9496d1c982802f637d42deec411d0126deaac62753a3674d092ae1d34bdb301f"
+bootloader_license         = "未提供：该仓库没有 LICENSE 文件（GitHub API license=null）。内容是 ESP-IDF v5.1（Apache-2.0）的编译产物 ⇒ 本仓库不收录这份二进制，只记来路 + 核 SHA-256；要干净许可请用自己 IDF 构建的 bootloader.bin（Apache-2.0）"
+# 从 ELF 打二级引导镜像时要写的两个头字节（ROM/引导读它们配 SPI Flash）。
+# `flash_mode = 2` = dio：esptool `cmds.py:72` 的 `FLASH_MODES = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}`，
+#   与这份产物的文件名 `bootloader_dio_40m.elf` 同一口径。
+# `bootloader_flash_size_freq = 0x20` = 4MB|40m：esptool `ESP32C3ROM.FLASH_SIZES['4MB'] = 32`（= 0x20，
+#   表里的值已经是"高 4 位"那个编码）与 `FLASH_FREQUENCY['40m'] = 0x0`（`targets/esp32.py:75-80`，C3 继承）。
+#   4MB 与板级包 `air2m_core_esp32c3` 的 `[flash] len` 一致；不一致时 `zl build --boot-chain` 点名报错。
+bootloader_flash_mode      = 2
+bootloader_flash_size_freq = 0x20
+source                     = "ESP-IDF v5.1.4：api-guides/startup.html（二级引导在 Flash 偏移 0x0）、components/partition_table/Kconfig.projbuild（PARTITION_TABLE_OFFSET 默认 0x8000）、components/partition_table/partitions_singleapp.csv（nvs 0x9000/0x6000、phy_init 0xF000/0x1000、factory 0x10000）、gen_esp32part.py（MAGIC/ALIGNMENT/MAX_PARTITION_LENGTH/PARTITION_TABLE_SIZE）、bootloader_support/src/flash_partitions.c（esp_partition_table_verify）；二级引导产物来路见上面 bootloader_*"
+
+# 分区表条目（**IDF 默认单 app 表的三条**，逐条与 partitions_singleapp.csv 对应）。
+# 三条首尾相接：分区表 @0x8000 占一个扇区 ⇒ nvs @0x9000（0x6000）⇒ phy_init @0xF000（0x1000）
+# ⇒ factory @0x10000。偏移由本段声明（内核只断言"首尾相接、不许重叠/留洞"）。
+#
+# 为什么必须有 nvs：`nvs_flash_init()` 找的就是 **data/nvs** 分区（找不到就失败），
+# 而 PHY 校准数据存在 NVS 里（vendor/idf/sdkconfig 的
+# CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y）—— 少了它每次上电做全量校准。
+# phy_init 那一格是 IDF 默认表的一部分（本构建未设 CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION
+# ⇒ init data 编进固件；这一格今天是"与官方表一致 + 留给将来"）。
+# 子类型号：gen_esp32part.py 的 SUBTYPES[DATA_TYPE]：phy = 0x01、nvs = 0x02；
+# app 的 factory 子类型 = 0x00（PART_SUBTYPE_FACTORY）。
+[boot.idf.partition.nvs]
+type    = "data"
+subtype = 0x02
+offset  = 0x9000
+size    = 0x6000
+
+[boot.idf.partition.phy_init]
+type    = "data"
+subtype = 0x01
+offset  = 0xF000
+size    = 0x1000
+
+# `size` 省略 = **吃剩余全部**（板载 Flash 容量 − 这个偏移）。只有 app 分区能这样写：
+# 它的大小取决于板级包的 `[flash] len`（=4MB 的板上就是 4MB − 0x10000）。
+[boot.idf.partition.factory]
+type    = "app"
+subtype = 0x00
+offset  = 0x10000
+

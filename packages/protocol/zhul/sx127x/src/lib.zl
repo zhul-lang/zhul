@@ -1,0 +1,958 @@
+// zhul/sx127x —— Semtech **SX1276/77/78/79** 的 LoRa 寄存器层（kind = lib）。
+//
+// 分工（与 `spec/packages.md` §1 的 lib 定义一致）：
+//   · 本包只做**协议事实**：寄存器地址/复位值/位域、频率/带宽/扩频因子/编码率/前导码/
+//     功率的**编码公式**、FIFO 与状态机（Sleep/Standby/FSTx/TX/FSRx/RXContinuous/
+//     RXSingle/CAD）、DIO0 映射、IRQ 位、RSSI/SNR 的定点换算、有界等待的判据；
+//   · **不碰任何硬件**：没有 SPI/GPIO 句柄、没有 `busy_wait_us`、没有 static 状态 ——
+//     所以宿主档能完全断言（不需要模块、不需要天线、不需要时钟）；
+//   · **无堆、无浮点、无 static 数据**：包的静态 RAM = 0 字节；所有值都是纯函数的结果。
+//
+// 器件事实逐条来自（原件在同目录 `vendor/`，URL/ref/SHA-256/许可证见 `SOURCE`）：
+//   · Semtech《SX1276/77/78/79 - 137 MHz to 1020 MHz Low Power Long Range Transceiver
+//     DATASHEET》，**Rev. 4 - March 2015**，132 页。页码用 PDF 页脚 `www.semtech.com Page N`。
+//   · `FXOSC = 32 MHz`（§7.1 Table 45，p.116）；SPI 上限 `FSCK = 10 MHz`（§2.5.6 Table 11，p.22）。
+//
+// ── 本包对"单位"的选择（全部整数，不引入浮点）──────────────────────────────
+//   · 频率：`u32` Hz。`Frf = round(fRF × 2^19 / FXOSC)`，FXOSC=32 MHz ⇒ 步进
+//     `FSTEP = 32e6 / 2^19 = 61.03515625 Hz`（§4.1.4 p.37 的 `FSTEP = FXOSC / 2^19`）。
+//     2^19/32e6 = 16384/1e6（有理数，**精确**）⇒ 编码写成
+//     `freq_word = round(freq_hz × 16384 / 1_000_000)`，不丢精度。
+//   · 带宽：`u16`，单位 **0.1 kHz**（`78` = 7.8 kHz、`1250` = 125 kHz、`5000` = 500 kHz）。
+//     为什么不用 kHz 整数：7.8/10.4/15.6/20.8/31.25/41.7 不是整数 kHz，用 0.1 kHz
+//     才能把手册 Table 15（p.28）的十个档位一一写死、且不丢任何一档。
+//   · 扩频因子：`u8`，取值 7..12（寄存器值就是 SF 本身，`RegModemConfig2[7:4]`）。
+//     **SF6 不在本包的 Supported 集里**：手册 §4.1.1.2（p.27）要求 SF6 必须用
+//     implicit header + `RegDetectOptimize[2:0]=0b101`（0x05）+ `RegDetectionThreshold=0x0C`，
+//     是一套**独立的配置路径**；本包（和驱动）只做 explicit header 的 SF7..12，
+//     SF6 一律返回 `0xFF`（具名"不支持"），**不静默夹到 7**。
+//   · 编码率：`u8` 的**分母** 5..8（4/5、4/6、4/7、4/8）⇒ `RegModemConfig1[3:1] = 分母-4`。
+//   · 功率：`u8` dBm。**只用 PA_BOOST**（`PaSelect=1`）：`Pout = 17-(15-OutputPower)`，
+//     即 2..17 dBm；+20 dBm 走手册 Table 41（p.92）/ RegPaDac（p.105）的 `0x87`
+//     （`PaDac=0x07` 且 `OutputPower=0b1111`）。**18/19 dBm 不可表示** ⇒ 具名错误，
+//     不四舍五入到 17 或 20。
+//   · 前导码：`u16` 符号数，手册范围 **6..65535**（§4.1.1.6 p.29；寄存器
+//     `RegPreambleMsb/Lsb`，实际空中长度 = 寄存器值 + 4.25 符号）。
+//   · RX 单次超时：`u16` 符号数，**4..1023**（§4.1.3 p.40："should be in the range of
+//     4 ... up to 1023 symbols"；`RegSymbTimeoutLsb` + `RegModemConfig2[1:0]`）。
+//   · RSSI：LF 端口 `-164 + Rssi`、HF 端口 `-157 + Rssi`（§5.5.5 p.87；SX1278 的
+//     137..525 MHz 走 LF 端口 —— 手册 p.1 的器件表 + p.23 的 RFI_LF/PA_LF）。
+//   · SNR：`PacketSnr` 是**两补数、×4** ⇒ 0.01 dB 整数 = `PacketSnr × 25`
+//     （寄存器表 RegPktSnrValue p.111：`SNR[dB] = PacketSnr / 4`）。
+//
+// ── 有界等待（本包只给"判据"，不做等待）────────────────────────────────────
+//   LoRa 的 TX/RX 完成**没有固定的毫秒数**：TX 时长由 SF/BW/CR/前导码/负载按
+//   `Tpacket = Tpreamble + Tpayload` 决定（§4.1.1.7 p.31）；RXSingle 的硬件超时是
+//   **符号数**（RegSymbTimeout）。因此本包提供的是：
+//     · `irq_tx_done(flags)` / `irq_rx_done(flags)` / `irq_rx_timeout(flags)` /
+//       `irq_crc_error(flags)` —— 位判据（写 1 清零，见下）；
+//     · `wait_exhausted(polls, limit)` —— 轮询次数**有界**的判据（`polls >= limit`）；
+//     · `irq_flags_after(flags, irq)` —— 不清零的"或"语义？不：手册是**写 1 清零**
+//       （p.35 "a '1' indicates a given IRQ has been trigged and then the IRQ must be
+//       clear by writing a '1'"），所以清除值 = `flags & 0x7F`（bit7 是 RxTimeout 也是可清的）
+//       实际就是 `flags` 本身；本包给 `IRQ_CLEAR_ALL = 0xFF`。
+//   驱动层用"最多轮询 `limit` 次"给出上界：每一次 = 1 次 2 字节 SPI 事务；`limit`
+//   由调用方按自己的节拍换算成时间。**本包不假装知道毫秒数。**
+//
+// ── 寄存器地址、复位值、位域（逐条标页；FSK 与 LoRa 共用地址，位域不同的地方注明）──
+//   Table 41「Registers Summary」在 **p.90–p.92**；LoRa 模式的逐寄存器详情在
+//   **p.108–p.115**（§6.4 "LoRaTM Mode Register Map"）。TI 的 SX1276 移植手册与
+//   Semtech 官方驱动也把这些地址写成同一组，但**本包只以 Semtech 数据手册为准**。
+
+// ── 晶体与 SPI 的硬事实 ──────────────────────────────────────────────────────
+
+/// 晶体频率（§7.1 Table 45，p.116：`FXOSC` typical 32 MHz）。
+pub const FXOSC_HZ: u32 = 32_000_000
+/// 频率步进的分母（`FSTEP = FXOSC / 2^19`，§4.1.4 p.37）。真实步进 = 61.03515625 Hz。
+pub const FSTEP_DEN: u32 = 524_288
+/// SPI 时钟上限（§2.5.6 Table 11，p.22：`FSCK` max **10 MHz**）。
+pub const SPI_FSCK_MAX_HZ: u32 = 10_000_000
+
+// ── 频率范围 ────────────────────────────────────────────────────────────────
+
+/// SX1276/77/78/79 家族的频率下限（p.1 器件表：137 MHz）。
+pub const FREQ_MIN_HZ: u32 = 137_000_000
+/// SX1276/77/79 的频率上限（p.1：1020 MHz）。
+pub const FREQ_MAX_HZ: u32 = 1_020_000_000
+/// **SX1278** 的频率上限（p.1 器件表：`SX1278 137 - 525 MHz`）。
+pub const SX1278_FREQ_MAX_HZ: u32 = 525_000_000
+/// 安信可 **Ra-01/Ra-02 模块**的频段下限（模块手册 p.3 Table 1：410~525 MHz）。
+pub const RA01_FREQ_MIN_HZ: u32 = 410_000_000
+/// 安信可 Ra-01/Ra-02 模块的频段上限（同上）。
+pub const RA01_FREQ_MAX_HZ: u32 = 525_000_000
+
+/// 家族频率是否在 137..1020 MHz 内（含端点）。
+pub fn freq_valid(freq_hz: u32) -> bool {
+  freq_hz >= FREQ_MIN_HZ and freq_hz <= FREQ_MAX_HZ
+}
+
+/// **SX1278** 的频率是否在 137..525 MHz 内（含端点）。
+pub fn sx1278_freq_valid(freq_hz: u32) -> bool {
+  freq_hz >= FREQ_MIN_HZ and freq_hz <= SX1278_FREQ_MAX_HZ
+}
+
+/// 是否落在 **Ra-01/Ra-02 模块**标称的 410..525 MHz 内（模块事实，单独一个判据）：
+/// 芯片能到 137 MHz 不代表模块能 —— 两者**不合并**，见 `SOURCE`。
+pub fn ra01_band_ok(freq_hz: u32) -> bool {
+  freq_hz >= RA01_FREQ_MIN_HZ and freq_hz <= RA01_FREQ_MAX_HZ
+}
+
+/// 频率 → 24 位 `Frf` 字（`Frf = round(fRF × 2^19 / FXOSC)`）。
+///
+/// 推导：`2^19 / 32e6 = 524288 / 32000000 = 16384 / 1000000`（**精确约分**），
+/// 所以整数路径是 `(freq_hz × 16384 + 500000) / 1000000`。用 `u64` 中间值：
+/// 1020 MHz × 16384 = 1.67e13 > 2^32，32 位会溢出。
+/// 频率不在 137..1020 MHz ⇒ 返回 **0**（调用方必须先 `freq_valid`；这是"不静默算一个
+/// 越界字"的兜底，不是夹取）。
+pub fn freq_word(freq_hz: u32) -> u32 {
+  if freq_valid(freq_hz) {
+    (((freq_hz as u64) * 16384u64 + 500_000u64) / 1_000_000u64) as u32
+  } else {
+    0u32
+  }
+}
+
+/// `Frf` 字 → 频率（Hz，**四舍五入**到整数）。用于回读/核对，不参与配置。
+///
+/// 加 `16384/2 = 8192` 再除：一个字 = 61.03515625 Hz，截断会让
+/// `freq_word(433_920_000) = 7_109_345` 回读成 433_919_999（少 1 Hz）；
+/// 四舍五入后逐位回到 433_920_000。这是**回读**的口径，配置仍只走 `freq_word`。
+pub fn freq_hz_of(word: u32) -> u32 {
+  (((word as u64) * 1_000_000u64 + 8192u64) / 16384u64) as u32
+}
+
+// ── 带宽（Table 15 p.28；寄存器 RegModemConfig1[7:4]，p.112–113）──────────────
+
+/// 7.8 kHz（0.1 kHz 单位）
+pub const BW_7K8: u16 = 78
+/// 10.4 kHz
+pub const BW_10K4: u16 = 104
+/// 15.6 kHz
+pub const BW_15K6: u16 = 156
+/// 20.8 kHz
+pub const BW_20K8: u16 = 208
+/// 31.25 kHz
+pub const BW_31K25: u16 = 312
+/// 41.7 kHz
+pub const BW_41K7: u16 = 417
+/// 62.5 kHz
+pub const BW_62K5: u16 = 625
+/// 125 kHz
+pub const BW_125K: u16 = 1250
+/// 250 kHz
+pub const BW_250K: u16 = 2500
+/// 500 kHz
+pub const BW_500K: u16 = 5000
+
+/// 0.1 kHz 单位的带宽 → `RegModemConfig1[7:4]` 的编码（0..9）；不认识 ⇒ `0xFF`。
+///
+/// 手册 p.28 Note：169 MHz 频段不支持 250/500 kHz —— 这条是**频段相关**的约束，
+/// 由驱动在 `freq < 169.5 MHz` 时另行判（本函数只编码，不猜频段）。
+pub fn bw_code(bw_x10: u16) -> u8 {
+  if bw_x10 == BW_7K8 {
+    0u8
+  } else if bw_x10 == BW_10K4 {
+    1u8
+  } else if bw_x10 == BW_15K6 {
+    2u8
+  } else if bw_x10 == BW_20K8 {
+    3u8
+  } else if bw_x10 == BW_31K25 {
+    4u8
+  } else if bw_x10 == BW_41K7 {
+    5u8
+  } else if bw_x10 == BW_62K5 {
+    6u8
+  } else if bw_x10 == BW_125K {
+    7u8
+  } else if bw_x10 == BW_250K {
+    8u8
+  } else if bw_x10 == BW_500K {
+    9u8
+  } else {
+    0xFFu8
+  }
+}
+
+/// 169 MHz 频段（Band 3）的上界：数据手册 p.133 的 `Band 3 (LF) 137-175 MHz`。
+/// p.28 的 Note 说这个频段**不支持 250/500 kHz**（Table 15 的编码 8/9）。
+pub const BAND3_MAX_HZ: u32 = 175_000_000
+
+/// 给定频率与带宽，这个组合是否被手册允许。
+///
+/// 两层：① 带宽必须是 Table 15 的十档之一；② 频率在 Band 3（137..175 MHz）时，
+/// 250/500 kHz 不支持（p.28 Note）—— 这是**频段相关**的约束，所以单独一个函数，
+/// 而不是塞进 `bw_code`（`bw_code` 只编码，不猜频率）。
+pub fn bw_ok_at(freq_hz: u32, bw_x10: u16) -> bool {
+  if bw_code(bw_x10) == 0xFFu8 {
+    false
+  } else if freq_hz <= BAND3_MAX_HZ and (bw_x10 == BW_250K or bw_x10 == BW_500K) {
+    false
+  } else {
+    true
+  }
+}
+
+/// 编码 → 0.1 kHz 带宽；编码 10..255 ⇒ **0**（不是合法带宽）。
+pub fn bw_of_code(code: u8) -> u16 {
+  if code == 0u8 {
+    BW_7K8
+  } else if code == 1u8 {
+    BW_10K4
+  } else if code == 2u8 {
+    BW_15K6
+  } else if code == 3u8 {
+    BW_20K8
+  } else if code == 4u8 {
+    BW_31K25
+  } else if code == 5u8 {
+    BW_41K7
+  } else if code == 6u8 {
+    BW_62K5
+  } else if code == 7u8 {
+    BW_125K
+  } else if code == 8u8 {
+    BW_250K
+  } else if code == 9u8 {
+    BW_500K
+  } else {
+    0u16
+  }
+}
+
+// ── 扩频因子（Table 13 p.27；RegModemConfig2[7:4] p.113）─────────────────────
+
+/// 本包支持的扩频因子下限（SF7）。
+pub const SF_MIN: u8 = 7
+/// 本包支持的扩频因子上限（SF12）。
+pub const SF_MAX: u8 = 12
+
+/// SF 是否在 **7..12** 内。
+///
+/// **SF6 明确不支持**：它不是"再低一档"那么简单 —— 手册 §4.1.1.2（p.27）要求
+/// implicit header + `RegDetectOptimize=0b101`(0x05) + `RegDetectionThreshold=0x0C`，
+/// 与 explicit header 的 SF7..12 是两条配置路径。本包不提供半套 SF6。
+pub fn sf_valid(sf: u8) -> bool {
+  sf >= SF_MIN and sf <= SF_MAX
+}
+
+/// SF → `RegModemConfig2[7:4]` 的编码（就是 SF 本身）；不支持 ⇒ `0xFF`。
+pub fn sf_code(sf: u8) -> u8 {
+  if sf_valid(sf) {
+    sf
+  } else {
+    0xFFu8
+  }
+}
+
+// ── 编码率（Table 14 p.27；RegModemConfig1[3:1] p.113）──────────────────────
+
+/// 编码率分母下限（4/5）。
+pub const CR_MIN: u8 = 5
+/// 编码率分母上限（4/8）。
+pub const CR_MAX: u8 = 8
+
+/// 编码率分母是否在 5..8 内（4/5、4/6、4/7、4/8）。
+pub fn cr_valid(cr: u8) -> bool {
+  cr >= CR_MIN and cr <= CR_MAX
+}
+
+/// 编码率分母（5..8）→ `RegModemConfig1[3:1]` 的编码（1..4）；不认识 ⇒ **0**（保留值）。
+pub fn cr_code(cr: u8) -> u8 {
+  if cr_valid(cr) {
+    cr - 4u8
+  } else {
+    0u8
+  }
+}
+
+/// 编码（1..4）→ 分母（5..8）；不认识 ⇒ **0**。
+pub fn cr_of_code(code: u8) -> u8 {
+  if code >= 1u8 and code <= 4u8 {
+    code + 4u8
+  } else {
+    0u8
+  }
+}
+
+// ── 功率（RegPaConfig 0x09 p.109；RegPaDac 0x4D p.105）──────────────────────
+
+/// PA_BOOST 的常规功率下限（`OutputPower=0000` ⇒ `17-(15-0)=2 dBm`）。
+pub const POWER_MIN_DBM: u8 = 2
+/// PA_BOOST 的常规功率上限（`OutputPower=1111` ⇒ 17 dBm）。
+pub const POWER_MAX_DBM: u8 = 17
+/// `RegPaDac=0x87` + `OutputPower=1111` 的 +20 dBm 档。
+pub const POWER_BOOST_DBM: u8 = 20
+/// `RegPaDac` 的复位值（p.105：`0x84`）。
+pub const PA_DAC_RESET: u8 = 0x84
+/// `RegPaDac=0x87`：`PaDac=0x07` 打开 PA_BOOST 的 +20 dBm（p.105）。
+pub const PA_DAC_BOOST20: u8 = 0x87
+/// `RegPaConfig` 的复位值（Table 41 p.90：`0x4F`）。
+pub const PA_CONFIG_RESET: u8 = 0x4F
+
+/// 功率是否可表示：2..17 dBm（PA_BOOST 常规）或 **20 dBm**（PaDac 高压档）。
+/// **18/19 dBm 不在内**：手册的 `Pout` 公式只能给出 2..17，20 要另一个寄存器；
+/// 本包不把 18/19 静默夹到 17 或 20。
+pub fn power_valid(dbm: u8) -> bool {
+  (dbm >= POWER_MIN_DBM and dbm <= POWER_MAX_DBM) or dbm == POWER_BOOST_DBM
+}
+
+/// 功率 → `RegPaConfig` 的一个字节（`PaSelect=1`、`MaxPower=0b111`、`OutputPower` 按公式）。
+///
+/// +20 dBm 也写 `0xFF`（`OutputPower=1111`）；**还要**把 `RegPaDac` 写成 `0x87`
+/// （见 `pa_dac`）。功率非法 ⇒ **0**（调用方必须先 `power_valid`）。
+pub fn pa_config(dbm: u8) -> u8 {
+  if dbm == POWER_BOOST_DBM {
+    0xFFu8
+  } else if dbm >= POWER_MIN_DBM and dbm <= POWER_MAX_DBM {
+    0xF0u8 or (dbm - 2u8)
+  } else {
+    0u8
+  }
+}
+
+/// 功率 → `RegPaDac` 的值：20 dBm ⇒ `0x87`；其余 ⇒ 复位值 `0x84`。
+/// 驱动只在 20 dBm 时写这个寄存器（其余档位保持复位值，不写一条无用的 0x84）。
+pub fn pa_dac(dbm: u8) -> u8 {
+  if dbm == POWER_BOOST_DBM {
+    PA_DAC_BOOST20
+  } else {
+    PA_DAC_RESET
+  }
+}
+
+// ── 前导码（§4.1.1.6 p.29；RegPreambleMsb/Lsb p.113）────────────────────────
+
+/// 前导码符号数下限（手册："from 6 to 65535"）。
+pub const PREAMBLE_MIN: u32 = 6
+/// 前导码符号数上限。
+pub const PREAMBLE_MAX: u32 = 65_535
+/// 复位值（`RegPreambleMsb/Lsb` = 0x00/0x08，p.113）。
+pub const PREAMBLE_RESET: u16 = 8
+
+/// 前导码长度是否在 6..65535 内（用 `u32` 才能表达 65536 这个越界值）。
+pub fn preamble_valid(symbols: u32) -> bool {
+  symbols >= PREAMBLE_MIN and symbols <= PREAMBLE_MAX
+}
+
+/// 前导码高字节（`RegPreambleMsb`）。
+pub fn preamble_msb(symbols: u16) -> u8 {
+  (symbols >> 8) as u8
+}
+
+/// 前导码低字节（`RegPreambleLsb`）。
+pub fn preamble_lsb(symbols: u16) -> u8 {
+  symbols as u8
+}
+
+// ── RX 单次超时（§4.1.3 p.40；RegSymbTimeoutLsb p.113 + RegModemConfig2[1:0]）──
+
+/// 符号数下限（手册："in the range of 4 ... up to 1023"）。
+pub const SYMB_TIMEOUT_MIN: u16 = 4
+/// 符号数上限。
+pub const SYMB_TIMEOUT_MAX: u16 = 1023
+/// 复位值（`RegSymbTimeoutLsb = 0x64` = 100 符号，p.113）。
+pub const SYMB_TIMEOUT_RESET: u16 = 100
+
+/// RX 单次超时的符号数是否在 4..1023 内。
+pub fn symb_timeout_valid(symbols: u16) -> bool {
+  symbols >= SYMB_TIMEOUT_MIN and symbols <= SYMB_TIMEOUT_MAX
+}
+
+/// 超时符号数的低字节（`RegSymbTimeoutLsb`）。
+pub fn symb_timeout_lsb(symbols: u16) -> u8 {
+  symbols as u8
+}
+
+/// 超时符号数的高 2 位（`RegModemConfig2[1:0]`）。
+pub fn symb_timeout_msb2(symbols: u16) -> u8 {
+  ((symbols >> 8) and 0x03u16) as u8
+}
+
+// ── FIFO 与负载（§4.1.2.3 p.34–35；RegPayloadLength p.113）──────────────────
+
+/// FIFO 的字节数（手册 p.34："256 byte RAM data buffer"）。
+pub const FIFO_BYTES: u16 = 256
+/// LoRa 单包负载上限（`RegPayloadLength` 是 8 位；手册 p.113："A 0 value is not permitted"）。
+pub const PAYLOAD_MAX: u16 = 255
+/// 复位值（`RegPayloadLength = 0x01`，p.113）。
+pub const PAYLOAD_LENGTH_RESET: u8 = 1
+/// 驱动使用的 TX FIFO 基址（把 TX/RX 都放 0x00 ⇒ 整块 256 字节在各自方向都能用，
+/// 手册 p.35："the whole FIFO data buffer can be used in each mode by setting the base
+/// addresses RegFifoTxBaseAddr and RegFifoRxBaseAddr at the bottom of the memory (0x00)"）。
+/// 半双工驱动每次操作都会重设指针，所以两者共用 0x00 是安全的。
+pub const FIFO_BASE: u8 = 0x00
+
+/// 负载长度是否合法（1..255；0 与 >255 都是具名错误）。
+pub fn payload_valid(n: u16) -> bool {
+  n >= 1u16 and n <= PAYLOAD_MAX
+}
+
+// ── 寄存器地址（Table 41 p.90–92；LoRa 详情 §6.4 p.108–115）─────────────────
+
+/// RegFifo（0x00）：FIFO 读写口（p.108）。
+pub const REG_FIFO: u8 = 0x00
+/// RegOpMode（0x01）：模式 + LoRa/FSK 选择（p.108）。
+pub const REG_OP_MODE: u8 = 0x01
+/// RegFrfMsb（0x06）
+pub const REG_FRF_MSB: u8 = 0x06
+/// RegFrfMid（0x07）
+pub const REG_FRF_MID: u8 = 0x07
+/// RegFrfLsb（0x08）
+pub const REG_FRF_LSB: u8 = 0x08
+/// RegPaConfig（0x09，p.109）
+pub const REG_PA_CONFIG: u8 = 0x09
+/// RegPaRamp（0x0A）
+pub const REG_PA_RAMP: u8 = 0x0A
+/// RegOcp（0x0B）
+pub const REG_OCP: u8 = 0x0B
+/// RegLna（0x0C）
+pub const REG_LNA: u8 = 0x0C
+/// RegFifoAddrPtr（0x0D，p.110）：SPI 访问 FIFO 的地址指针。
+pub const REG_FIFO_ADDR_PTR: u8 = 0x0D
+/// RegFifoTxBaseAddr（0x0E，p.110）
+pub const REG_FIFO_TX_BASE: u8 = 0x0E
+/// RegFifoRxBaseAddr（0x0F，p.110）
+pub const REG_FIFO_RX_BASE: u8 = 0x0F
+/// RegFifoRxCurrentAddr（0x10，p.110）：最近一次收到的包在 FIFO 里的起始地址。
+pub const REG_FIFO_RX_CURRENT: u8 = 0x10
+/// RegIrqFlagsMask（0x11，p.110）：写 1 = 屏蔽对应 IRQ。
+pub const REG_IRQ_FLAGS_MASK: u8 = 0x11
+/// RegIrqFlags（0x12，p.111）：写 1 = 清除对应 IRQ。
+pub const REG_IRQ_FLAGS: u8 = 0x12
+/// RegRxNbBytes（0x13，p.111）：最近一个包的负载字节数。
+pub const REG_RX_NB_BYTES: u8 = 0x13
+/// RegModemStat（0x18，p.111）：LoRa 调制解调器实时状态。
+pub const REG_MODEM_STAT: u8 = 0x18
+/// RegPktSnrValue（0x19，p.111）：最近一个包的 SNR（两补数、×4）。
+pub const REG_PKT_SNR: u8 = 0x19
+/// RegPktRssiValue（0x1A，p.112）：最近一个包的 RSSI。
+pub const REG_PKT_RSSI: u8 = 0x1A
+/// RegRssiValue（0x1B，p.112）：当前 RSSI。
+pub const REG_RSSI: u8 = 0x1B
+/// RegHopChannel（0x1C，p.112）：PllTimeout[7] + CrcOnPayload[6] + 频道[5:0]。
+pub const REG_HOP_CHANNEL: u8 = 0x1C
+/// RegModemConfig1（0x1D，p.112–113）
+pub const REG_MODEM_CONFIG1: u8 = 0x1D
+/// RegModemConfig2（0x1E，p.113）
+pub const REG_MODEM_CONFIG2: u8 = 0x1E
+/// RegSymbTimeoutLsb（0x1F，p.113）
+pub const REG_SYMB_TIMEOUT_LSB: u8 = 0x1F
+/// RegPreambleMsb（0x20，p.113）
+pub const REG_PREAMBLE_MSB: u8 = 0x20
+/// RegPreambleLsb（0x21，p.113）
+pub const REG_PREAMBLE_LSB: u8 = 0x21
+/// RegPayloadLength（0x22，p.113）
+pub const REG_PAYLOAD_LENGTH: u8 = 0x22
+/// RegMaxPayloadLength（0x23，p.113）
+pub const REG_MAX_PAYLOAD_LENGTH: u8 = 0x23
+/// RegModemConfig3（0x26，p.114）
+pub const REG_MODEM_CONFIG3: u8 = 0x26
+/// RegDetectOptimize（0x31，p.114）
+pub const REG_DETECT_OPTIMIZE: u8 = 0x31
+/// RegDetectionThreshold（0x37，p.114）
+pub const REG_DETECTION_THRESHOLD: u8 = 0x37
+/// RegSyncWord（0x39，p.114）：LoRa 同步字，复位 0x12；0x34 留给 LoRaWAN。
+pub const REG_SYNC_WORD: u8 = 0x39
+/// RegDioMapping1（0x40，p.104–105；LoRa 的映射表是 Table 18 p.46）。
+pub const REG_DIO_MAPPING1: u8 = 0x40
+/// RegDioMapping2（0x41）
+pub const REG_DIO_MAPPING2: u8 = 0x41
+/// RegVersion（0x42，p.105）：复位值 0x12。
+pub const REG_VERSION: u8 = 0x42
+/// RegTcxo（0x4B，p.105）
+pub const REG_TCXO: u8 = 0x4B
+/// RegPaDac（0x4D，p.105）
+pub const REG_PA_DAC: u8 = 0x4D
+
+/// `RegVersion` 的复位值（p.105：`0x12`）。驱动用它判"SPI 通了、芯片在"。
+pub const VERSION_RESET: u8 = 0x12
+/// `RegOpMode` 的复位值（p.108：`0x01` = FSK + STDBY）。
+pub const OP_MODE_RESET: u8 = 0x01
+/// `RegSyncWord` 的复位值（p.114：`0x12`）。
+pub const SYNC_WORD_RESET: u8 = 0x12
+/// `RegDetectOptimize[2:0]` 在 SF7..12 下的值（p.114：`0x03`）。
+pub const DETECT_OPTIMIZE_SF7_12: u8 = 0x03
+/// `RegDetectionThreshold` 在 SF7..12 下的值（p.114：`0x0A`）。
+pub const DETECTION_THRESHOLD_SF7_12: u8 = 0x0A
+
+// ── 模式（Table 16 p.36；RegOpMode[2:0] p.108）──────────────────────────────
+
+/// SLEEP（000）
+pub const MODE_SLEEP: u8 = 0u8
+/// STDBY（001）：晶振与 LoRa 基带开，RF/PLL 关。
+pub const MODE_STANDBY: u8 = 1u8
+/// FSTX（010）：TX 频率合成。
+pub const MODE_FSTX: u8 = 2u8
+/// TX（011）
+pub const MODE_TX: u8 = 3u8
+/// FSRX（100）：RX 频率合成。
+pub const MODE_FSRX: u8 = 4u8
+/// RXCONTINUOUS（101）
+pub const MODE_RX_CONTINUOUS: u8 = 5u8
+/// RXSINGLE（110）
+pub const MODE_RX_SINGLE: u8 = 6u8
+/// CAD（111）
+pub const MODE_CAD: u8 = 7u8
+/// `RegOpMode` 的 `LongRangeMode` 位（bit7 = 1 ⇒ LoRa）。
+pub const OPMODE_LORA: u8 = 0x80
+/// 写 `RegOpMode` 时进入 LoRa 模式的 Sleep 值（`0x80`）——**必须**先 Sleep 再改 LoRa 位：
+/// p.108 "This bit can be modified only in Sleep mode"；p.36 "this is the only mode
+/// permissible to switch between FSK/OOK mode and LoRa mode"。
+pub const OPMODE_SLEEP_LORA: u8 = 0x80
+/// LoRa + STDBY（`0x81`）
+pub const OPMODE_STANDBY_LORA: u8 = 0x81
+/// LoRa + TX（`0x83`）
+pub const OPMODE_TX_LORA: u8 = 0x83
+/// LoRa + RXSINGLE（`0x86`）
+pub const OPMODE_RX_SINGLE_LORA: u8 = 0x86
+
+/// 模式号（0..7）→ 带 LoRa 位的 `RegOpMode` 值；>7 ⇒ **0xFF**（不是合法模式，不夹取）。
+pub fn opmode_lora(mode: u8) -> u8 {
+  if mode <= MODE_CAD {
+    OPMODE_LORA or mode
+  } else {
+    0xFFu8
+  }
+}
+
+/// `RegOpMode` 的值 → 模式号（0..7）；非 LoRa 或 >7 的位组合 ⇒ **0xFF**。
+/// （bit7=1 才算 LoRa；bit6 `AccessSharedReg` 与 bit3 `LowFrequencyModeOn` 不参与模式号。）
+pub fn mode_of_opmode(word: u8) -> u8 {
+  if (word and OPMODE_LORA) != 0u8 {
+    word and 0x07u8
+  } else {
+    0xFFu8
+  }
+}
+
+// ── IRQ 位（RegIrqFlags p.111；RegIrqFlagsMask p.110）──────────────────────
+
+/// RxTimeout（bit7）：RXSINGLE 的硬件超时。
+pub const IRQ_RX_TIMEOUT: u8 = 0x80
+/// RxDone（bit6）：收到一个完整包。
+pub const IRQ_RX_DONE: u8 = 0x40
+/// PayloadCrcError（bit5）：负载 CRC 错。
+pub const IRQ_CRC_ERROR: u8 = 0x20
+/// ValidHeader（bit4）：收到有效包头。
+pub const IRQ_VALID_HEADER: u8 = 0x10
+/// TxDone（bit3）：发送完成。
+pub const IRQ_TX_DONE: u8 = 0x08
+/// CadDone（bit2）
+pub const IRQ_CAD_DONE: u8 = 0x04
+/// FhssChangeChannel（bit1）
+pub const IRQ_FHSS_CHANGE: u8 = 0x02
+/// CadDetected（bit0）
+pub const IRQ_CAD_DETECTED: u8 = 0x01
+/// 清除全部 IRQ 的写入值（写 1 清零，p.35 / p.111）。
+pub const IRQ_CLEAR_ALL: u8 = 0xFF
+
+/// IRQ 字里 TxDone 是否置起。
+pub fn irq_tx_done(flags: u8) -> bool {
+  (flags and IRQ_TX_DONE) != 0u8
+}
+
+/// IRQ 字里 RxDone 是否置起。
+pub fn irq_rx_done(flags: u8) -> bool {
+  (flags and IRQ_RX_DONE) != 0u8
+}
+
+/// IRQ 字里 RxTimeout 是否置起。
+pub fn irq_rx_timeout(flags: u8) -> bool {
+  (flags and IRQ_RX_TIMEOUT) != 0u8
+}
+
+/// IRQ 字里 PayloadCrcError 是否置起。
+pub fn irq_crc_error(flags: u8) -> bool {
+  (flags and IRQ_CRC_ERROR) != 0u8
+}
+
+/// IRQ 字里 ValidHeader 是否置起。
+pub fn irq_valid_header(flags: u8) -> bool {
+  (flags and IRQ_VALID_HEADER) != 0u8
+}
+
+/// 有界轮询是否用尽：已经查了 `polls` 次、上界是 `limit`。
+/// （`limit == 0` ⇒ 立刻算用尽 —— 驱动会把它当"不等"，返回具名超时。）
+pub fn wait_exhausted(polls: u32, limit: u32) -> bool {
+  polls >= limit
+}
+
+// ── DIO0 映射（Table 18 p.46；RegDioMapping1[7:6] p.104–105）────────────────
+
+/// DIO0 = RxDone（`RegDioMapping1[7:6]=00`）
+pub const DIO0_RX_DONE: u8 = 0x00
+/// DIO0 = TxDone（`RegDioMapping1[7:6]=01`）
+pub const DIO0_TX_DONE: u8 = 0x40
+/// DIO0 = CadDone（`RegDioMapping1[7:6]=10`）
+pub const DIO0_CAD_DONE: u8 = 0x80
+
+/// 给定工作模式，DIO0 应该映射成什么（Table 18 的三行）：
+/// TX ⇒ TxDone、RXSINGLE/RXCONTINUOUS ⇒ RxDone、CAD ⇒ CadDone；其余模式 ⇒ **0xFF**
+/// （不需要 DIO0 的模式不猜一个映射）。
+pub fn dio0_for_mode(mode: u8) -> u8 {
+  if mode == MODE_TX {
+    DIO0_TX_DONE
+  } else if mode == MODE_RX_SINGLE or mode == MODE_RX_CONTINUOUS {
+    DIO0_RX_DONE
+  } else if mode == MODE_CAD {
+    DIO0_CAD_DONE
+  } else {
+    0xFFu8
+  }
+}
+
+// ── RSSI / SNR（§5.5.5 p.87；寄存器 p.111–112）──────────────────────────────
+
+/// LF 端口的 RSSI 偏移（p.87：`RSSI[dBm] = -164 + Rssi`）。SX1278（137..525 MHz）走 LF。
+pub const RSSI_LF_OFFSET_DBM: i16 = -164
+/// HF 端口的 RSSI 偏移（p.87：`RSSI[dBm] = -157 + Rssi`）。
+pub const RSSI_HF_OFFSET_DBM: i16 = -157
+
+/// LF 端口的 RSSI（dBm，i16）。
+pub fn rssi_lf_dbm(raw: u8) -> i16 {
+  RSSI_LF_OFFSET_DBM + (raw as i16)
+}
+
+/// HF 端口的 RSSI（dBm，i16）。
+pub fn rssi_hf_dbm(raw: u8) -> i16 {
+  RSSI_HF_OFFSET_DBM + (raw as i16)
+}
+
+/// `RegPktSnrValue` 的两补数原始值 → **0.01 dB**（`SNR[dB] = raw/4` ⇒ `raw × 25`）。
+pub fn snr_cdb(raw: i8) -> i16 {
+  (raw as i16) * 25i16
+}
+
+/// 最近一个包的强度（**0.01 dBm**）：`Packet Strength = -164 + PacketRssi + PacketSnr×0.25`
+/// 仅当 `SNR < 0`（p.87）；`SNR >= 0` 时用 `-164 + PacketRssi`（同一节）。
+/// 为什么返回 0.01 dBm 而不是 dBm：`SNR×0.25` 有小数，整数刻度才能不丢。
+pub fn pkt_strength_cdb_lf(raw: u8, snr_raw: i8) -> i32 {
+  if snr_raw < 0i8 {
+    -16_400i32 + (raw as i32) * 100i32 + (snr_raw as i32) * 25i32
+  } else {
+    -16_400i32 + (raw as i32) * 100i32
+  }
+}
+
+/// `RegHopChannel[6]`：包头是否带 CRC（explicit header 模式下由发送端的头决定）。
+pub fn crc_on_payload(hop_channel: u8) -> bool {
+  (hop_channel and 0x40u8) != 0u8
+}
+
+/// `RegHopChannel[7]`：PLL 是否没锁上（1 = 没锁）。
+pub fn pll_timeout(hop_channel: u8) -> bool {
+  (hop_channel and 0x80u8) != 0u8
+}
+
+/// `RegHopChannel[5:0]`：当前跳频频道。
+pub fn hop_channel(hop_channel_byte: u8) -> u8 {
+  hop_channel_byte and 0x3Fu8
+}
+
+/// `RegModemStat[3]`：收到有效包头（Header info valid）。
+pub fn modem_stats_header_valid(stat: u8) -> bool {
+  (stat and 0x08u8) != 0u8
+}
+
+/// `RegModemStat[1]`：信号已同步（Signal synchronized）。
+pub fn modem_stats_synced(stat: u8) -> bool {
+  (stat and 0x02u8) != 0u8
+}
+
+/// `RegModemStat[0]`：检测到信号（Signal detected）。
+pub fn modem_stats_signal(stat: u8) -> bool {
+  (stat and 0x01u8) != 0u8
+}
+
+// ── 语言级单元测试（`zl test`；纯函数，不需要硬件）──────────────────────────
+
+test "频率字：手册默认 434 MHz = 0x6C8000；433.92/868/915 MHz 与 61.035 Hz 步进逐位对账" {
+  // 手册 p.94 / p.109：RegFrf 复位值 0x6C8000 = 434.000 MHz
+  assert freq_word(434_000_000u32) == 0x6C8000u32
+  assert freq_hz_of(0x6C8000u32) == 434_000_000u32
+  // 2^19/32e6 = 16384/1e6 = 61.03515625 Hz/step
+  assert freq_word(433_920_000u32) == 7_109_345u32
+  // 433.92 MHz 不是 61.03515625 Hz 的整数倍：7_109_345 × 61.03515625 = 433_919_982.9 Hz
+  // ⇒ 回读是 433_919_983（差 17 Hz < 一个步进）。这是**量化**，不是公式错：
+  // 能整除的频率（434/868/915/137/1020 MHz）逐位往返相同。
+  assert freq_hz_of(7_109_345u32) == 433_919_983u32
+  assert freq_hz_of(7_109_345u32) < 433_920_000u32
+  assert 433_920_000u32 - freq_hz_of(7_109_345u32) == 17u32
+  assert freq_word(868_000_000u32) == 14_221_312u32
+  assert freq_hz_of(14_221_312u32) == 868_000_000u32
+  assert freq_word(915_000_000u32) == 14_991_360u32
+  assert freq_hz_of(14_991_360u32) == 915_000_000u32
+  // 137 MHz 与 1020 MHz 两个端点
+  assert freq_word(137_000_000u32) == 2_244_608u32
+  assert freq_word(1_020_000_000u32) == 16_711_680u32
+  // 步进本身：连续两个字之间的频率差就是 61.03515625 Hz（取整后 61/62 交替）
+  assert freq_hz_of(1u32) == 61u32
+  assert freq_hz_of(2u32) == 122u32
+  assert freq_hz_of(16_384u32) == 1_000_000u32
+}
+
+test "频率边界：137/1020 合法、136/1021 不合法 ⇒ freq_word 返回 0（不夹取）" {
+  assert freq_valid(137_000_000u32) == true
+  assert freq_valid(1_020_000_000u32) == true
+  assert freq_valid(136_999_999u32) == false
+  assert freq_valid(1_020_000_001u32) == false
+  assert freq_word(136_999_999u32) == 0u32
+  assert freq_word(1_020_000_001u32) == 0u32
+  // SX1278 是 137..525（p.1 器件表），Ra-01 模块是 410..525（模块手册 p.3）
+  assert sx1278_freq_valid(433_920_000u32) == true
+  assert sx1278_freq_valid(525_000_000u32) == true
+  assert sx1278_freq_valid(525_000_001u32) == false
+  assert sx1278_freq_valid(868_000_000u32) == false
+  assert ra01_band_ok(433_920_000u32) == true
+  assert ra01_band_ok(410_000_000u32) == true
+  assert ra01_band_ok(525_000_000u32) == true
+  assert ra01_band_ok(137_000_000u32) == false
+  assert ra01_band_ok(526_000_000u32) == false
+}
+
+test "带宽编码：手册 Table 15 的十个档位逐一往返；10/11/78/5001 不合法" {
+  assert bw_code(BW_7K8) == 0u8
+  assert bw_code(BW_10K4) == 1u8
+  assert bw_code(BW_15K6) == 2u8
+  assert bw_code(BW_20K8) == 3u8
+  assert bw_code(BW_31K25) == 4u8
+  assert bw_code(BW_41K7) == 5u8
+  assert bw_code(BW_62K5) == 6u8
+  assert bw_code(BW_125K) == 7u8
+  assert bw_code(BW_250K) == 8u8
+  assert bw_code(BW_500K) == 9u8
+  assert bw_of_code(0u8) == 78u16
+  assert bw_of_code(9u8) == 5000u16
+  assert bw_of_code(10u8) == 0u16
+  assert bw_code(10u16) == 0xFFu8
+  assert bw_code(0u16) == 0xFFu8
+  assert bw_code(79u16) == 0xFFu8
+  assert bw_code(5001u16) == 0xFFu8
+  // 169 MHz Band 3（137..175 MHz）不支持 250/500 kHz（p.28 Note）
+  assert BAND3_MAX_HZ == 175_000_000u32
+  assert bw_ok_at(433_920_000u32, BW_500K) == true
+  assert bw_ok_at(433_920_000u32, BW_250K) == true
+  assert bw_ok_at(169_000_000u32, BW_125K) == true
+  assert bw_ok_at(169_000_000u32, BW_250K) == false
+  assert bw_ok_at(169_000_000u32, BW_500K) == false
+  assert bw_ok_at(175_000_000u32, BW_500K) == false
+  assert bw_ok_at(175_000_001u32, BW_500K) == true
+  assert bw_ok_at(169_000_000u32, 10u16) == false
+}
+
+test "扩频因子：7..12 合法（编码=SF），6 与 13 具名不支持（SF6 有独立的 implicit 路径）" {
+  assert sf_valid(6u8) == false
+  assert sf_valid(7u8) == true
+  assert sf_valid(8u8) == true
+  assert sf_valid(9u8) == true
+  assert sf_valid(10u8) == true
+  assert sf_valid(11u8) == true
+  assert sf_valid(12u8) == true
+  assert sf_valid(13u8) == false
+  assert sf_code(7u8) == 7u8
+  assert sf_code(12u8) == 12u8
+  assert sf_code(6u8) == 0xFFu8
+  assert sf_code(13u8) == 0xFFu8
+}
+
+test "编码率：分母 5..8 ⇒ 1..4；4 与 9 不合法" {
+  assert cr_valid(4u8) == false
+  assert cr_valid(5u8) == true
+  assert cr_valid(8u8) == true
+  assert cr_valid(9u8) == false
+  assert cr_code(5u8) == 1u8
+  assert cr_code(6u8) == 2u8
+  assert cr_code(7u8) == 3u8
+  assert cr_code(8u8) == 4u8
+  assert cr_code(4u8) == 0u8
+  assert cr_code(9u8) == 0u8
+  assert cr_of_code(1u8) == 5u8
+  assert cr_of_code(4u8) == 8u8
+  assert cr_of_code(0u8) == 0u8
+  assert cr_of_code(5u8) == 0u8
+}
+
+test "功率：2..17 dBm 的 PaConfig 逐档；18/19 不合法；20 dBm 走 PaDac=0x87" {
+  assert power_valid(0u8) == false
+  assert power_valid(1u8) == false
+  assert power_valid(2u8) == true
+  assert power_valid(17u8) == true
+  assert power_valid(18u8) == false
+  assert power_valid(19u8) == false
+  assert power_valid(20u8) == true
+  assert power_valid(21u8) == false
+  // Pout = 17-(15-OutputPower) ⇒ 2 dBm = OP 0000、14 dBm = OP 1100、17 dBm = OP 1111
+  assert pa_config(2u8) == 0xF0u8
+  assert pa_config(14u8) == 0xFCu8
+  assert pa_config(17u8) == 0xFFu8
+  assert pa_config(20u8) == 0xFFu8
+  assert pa_config(18u8) == 0u8
+  assert pa_dac(20u8) == 0x87u8
+  assert pa_dac(17u8) == 0x84u8
+  assert pa_dac(2u8) == 0x84u8
+  // 复位值与 +20 dBm 值（p.105）
+  assert PA_DAC_RESET == 0x84u8
+  assert PA_DAC_BOOST20 == 0x87u8
+  assert PA_CONFIG_RESET == 0x4Fu8
+}
+
+test "前导码：6..65535；0x0008 是复位值；0xFF 0xFF 是最大；5 与 65536 具名越界" {
+  assert preamble_valid(5u32) == false
+  assert preamble_valid(6u32) == true
+  assert preamble_valid(8u32) == true
+  assert preamble_valid(65_535u32) == true
+  assert preamble_valid(65_536u32) == false
+  assert preamble_msb(PREAMBLE_RESET) == 0x00u8
+  assert preamble_lsb(PREAMBLE_RESET) == 0x08u8
+  assert preamble_msb(12u16) == 0x00u8
+  assert preamble_lsb(12u16) == 0x0Cu8
+  assert preamble_msb(65_535u16) == 0xFFu8
+  assert preamble_lsb(65_535u16) == 0xFFu8
+}
+
+test "RX 单次超时：4..1023 符号；高 2 位进 RegModemConfig2[1:0]、低 8 位进 RegSymbTimeoutLsb" {
+  assert symb_timeout_valid(3u16) == false
+  assert symb_timeout_valid(4u16) == true
+  assert symb_timeout_valid(100u16) == true
+  assert symb_timeout_valid(1023u16) == true
+  assert symb_timeout_valid(1024u16) == false
+  assert SYMB_TIMEOUT_RESET == 100u16
+  assert symb_timeout_lsb(100u16) == 0x64u8
+  assert symb_timeout_msb2(100u16) == 0u8
+  assert symb_timeout_lsb(1023u16) == 0xFFu8
+  assert symb_timeout_msb2(1023u16) == 0x03u8
+  assert symb_timeout_msb2(256u16) == 0x01u8
+}
+
+test "FIFO 与负载：256 字节缓冲、单包 1..255（0 与 256 都具名非法）" {
+  assert FIFO_BYTES == 256u16
+  assert PAYLOAD_MAX == 255u16
+  assert payload_valid(0u16) == false
+  assert payload_valid(1u16) == true
+  assert payload_valid(255u16) == true
+  assert payload_valid(256u16) == false
+  assert PAYLOAD_LENGTH_RESET == 1u8
+  assert FIFO_BASE == 0x00u8
+}
+
+test "状态机：八个模式号与 OpMode 字（LoRa 位 + 模式）；>7 具名非法；FSK 字不算 LoRa" {
+  assert opmode_lora(MODE_SLEEP) == 0x80u8
+  assert opmode_lora(MODE_STANDBY) == 0x81u8
+  assert opmode_lora(MODE_FSTX) == 0x82u8
+  assert opmode_lora(MODE_TX) == 0x83u8
+  assert opmode_lora(MODE_FSRX) == 0x84u8
+  assert opmode_lora(MODE_RX_CONTINUOUS) == 0x85u8
+  assert opmode_lora(MODE_RX_SINGLE) == 0x86u8
+  assert opmode_lora(MODE_CAD) == 0x87u8
+  assert opmode_lora(8u8) == 0xFFu8
+  assert mode_of_opmode(0x80u8) == MODE_SLEEP
+  assert mode_of_opmode(0x86u8) == MODE_RX_SINGLE
+  assert mode_of_opmode(0x81u8) == MODE_STANDBY
+  assert mode_of_opmode(0x01u8) == 0xFFu8
+  // 手册给的三个现成常量
+  assert OPMODE_SLEEP_LORA == 0x80u8
+  assert OPMODE_STANDBY_LORA == 0x81u8
+  assert OPMODE_TX_LORA == 0x83u8
+  assert OPMODE_RX_SINGLE_LORA == 0x86u8
+}
+
+test "IRQ：写 1 清零的位值与判据；TxDone=0x08 / RxDone=0x40 / RxTimeout=0x80 / CRC=0x20" {
+  assert IRQ_RX_TIMEOUT == 0x80u8
+  assert IRQ_RX_DONE == 0x40u8
+  assert IRQ_CRC_ERROR == 0x20u8
+  assert IRQ_VALID_HEADER == 0x10u8
+  assert IRQ_TX_DONE == 0x08u8
+  assert IRQ_CAD_DONE == 0x04u8
+  assert IRQ_FHSS_CHANGE == 0x02u8
+  assert IRQ_CAD_DETECTED == 0x01u8
+  assert IRQ_CLEAR_ALL == 0xFFu8
+  assert irq_tx_done(0x08u8) == true
+  assert irq_tx_done(0x00u8) == false
+  assert irq_rx_done(0x40u8) == true
+  assert irq_rx_done(0xC0u8) == true
+  assert irq_rx_timeout(0x80u8) == true
+  assert irq_rx_timeout(0x40u8) == false
+  assert irq_crc_error(0x60u8) == true
+  assert irq_valid_header(0x10u8) == true
+  // 有界等待的判据：limit=3 时第 3 次查完算用尽（0/1/2 次不算）
+  assert wait_exhausted(0u32, 3u32) == false
+  assert wait_exhausted(2u32, 3u32) == false
+  assert wait_exhausted(3u32, 3u32) == true
+  assert wait_exhausted(0u32, 0u32) == true
+}
+
+test "DIO0 映射：TxDone=0x40、RxDone=0x00、CadDone=0x80；Sleep/Standby 不猜映射" {
+  assert DIO0_RX_DONE == 0x00u8
+  assert DIO0_TX_DONE == 0x40u8
+  assert DIO0_CAD_DONE == 0x80u8
+  assert dio0_for_mode(MODE_TX) == 0x40u8
+  assert dio0_for_mode(MODE_RX_SINGLE) == 0x00u8
+  assert dio0_for_mode(MODE_RX_CONTINUOUS) == 0x00u8
+  assert dio0_for_mode(MODE_CAD) == 0x80u8
+  assert dio0_for_mode(MODE_SLEEP) == 0xFFu8
+  assert dio0_for_mode(MODE_STANDBY) == 0xFFu8
+}
+
+test "RSSI/SNR：LF 偏移 -164、HF 偏移 -157；SNR 两补数×25；SNR<0 的包强度按手册加 0.25dB" {
+  assert RSSI_LF_OFFSET_DBM == -164i16
+  assert RSSI_HF_OFFSET_DBM == -157i16
+  assert rssi_lf_dbm(0u8) == -164i16
+  assert rssi_lf_dbm(100u8) == -64i16
+  assert rssi_lf_dbm(255u8) == 91i16
+  assert rssi_hf_dbm(0u8) == -157i16
+  assert rssi_hf_dbm(100u8) == -57i16
+  // +7/4 = +1.75 dB ⇒ 175 cB；-7/4 = -1.75 dB ⇒ -175 cB
+  assert snr_cdb(0x07i8) == 175i16
+  assert snr_cdb(-7i8) == -175i16
+  assert snr_cdb(0i8) == 0i16
+  // 包强度：raw=100、SNR=+1.75 dB ⇒ -64.00 dBm（不加 SNR 项）
+  assert pkt_strength_cdb_lf(100u8, 7i8) == -6_400i32
+  // raw=100、SNR=-1.75 dB ⇒ -64.00 + (-1.75) = -65.75 dBm
+  assert pkt_strength_cdb_lf(100u8, -7i8) == -6_575i32
+  // 寄存器位：RegHopChannel[6]=CrcOnPayload、[7]=PllTimeout、[5:0]=频道
+  assert crc_on_payload(0x40u8) == true
+  assert crc_on_payload(0x00u8) == false
+  assert pll_timeout(0x80u8) == true
+  assert pll_timeout(0x40u8) == false
+  assert hop_channel(0xC5u8) == 0x05u8
+  // RegModemStat 的三个有用指示（p.46 §4.1.7）
+  assert modem_stats_header_valid(0x08u8) == true
+  assert modem_stats_synced(0x02u8) == true
+  assert modem_stats_signal(0x01u8) == true
+}
+
+test "寄存器地址与复位值：Table 41 的十个关键地址；版本/同步字/OpMode 的复位值" {
+  assert REG_FIFO == 0x00u8
+  assert REG_OP_MODE == 0x01u8
+  assert REG_FRF_MSB == 0x06u8
+  assert REG_FRF_MID == 0x07u8
+  assert REG_FRF_LSB == 0x08u8
+  assert REG_PA_CONFIG == 0x09u8
+  assert REG_FIFO_ADDR_PTR == 0x0Du8
+  assert REG_FIFO_TX_BASE == 0x0Eu8
+  assert REG_FIFO_RX_BASE == 0x0Fu8
+  assert REG_FIFO_RX_CURRENT == 0x10u8
+  assert REG_IRQ_FLAGS_MASK == 0x11u8
+  assert REG_IRQ_FLAGS == 0x12u8
+  assert REG_RX_NB_BYTES == 0x13u8
+  assert REG_MODEM_CONFIG1 == 0x1Du8
+  assert REG_MODEM_CONFIG2 == 0x1Eu8
+  assert REG_SYMB_TIMEOUT_LSB == 0x1Fu8
+  assert REG_PREAMBLE_MSB == 0x20u8
+  assert REG_PREAMBLE_LSB == 0x21u8
+  assert REG_PAYLOAD_LENGTH == 0x22u8
+  assert REG_MODEM_CONFIG3 == 0x26u8
+  assert REG_SYNC_WORD == 0x39u8
+  assert REG_DIO_MAPPING1 == 0x40u8
+  assert REG_VERSION == 0x42u8
+  assert REG_PA_DAC == 0x4Du8
+  assert VERSION_RESET == 0x12u8
+  assert OP_MODE_RESET == 0x01u8
+  assert SYNC_WORD_RESET == 0x12u8
+  assert DETECT_OPTIMIZE_SF7_12 == 0x03u8
+  assert DETECTION_THRESHOLD_SF7_12 == 0x0Au8
+  assert SPI_FSCK_MAX_HZ == 10_000_000u32
+  assert FXOSC_HZ == 32_000_000u32
+  assert FSTEP_DEN == 524_288u32
+}

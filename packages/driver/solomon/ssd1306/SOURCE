@@ -1,0 +1,85 @@
+包：solomon/ssd1306（SSD1306 —— 128×64 单色 OLED 控制器）
+
+一、来源（器件事实逐条核对数据手册）
+    标题：SSD1306 — 128 x 64 Dot Matrix OLED/PLED Segment/Common Driver with Controller
+    厂商：Solomon Systech
+    URL：https://cdn-shop.adafruit.com/datasheets/SSD1306.pdf
+    ref：SSD1306 Rev 1.1 / Apr 2008（文档每页页脚都印着「SSD1306 Rev 1.1 P n/59 Apr 2008」）
+    SHA-256：d55f875357de96d8c0e92153a389acc57e8bab4db7a0687f2e0bd3362f0036f6
+    体积：1876686 字节
+    入库原件：vendor/SSD1306-Rev1.1.pdf（**原件**，未改一个字节）
+    取回日期：2026-10-17
+    许可证：厂商公开数据手册，本仓库只引用数值事实并标章节/页码，不复制正文/图表。
+    本包 ZL 实现独立编写（MIT OR Apache-2.0）。
+
+二、**字库来源（外部数据，必须说清）**
+    · 文件：Adafruit-GFX-Library 的 `glcdfont.c`（"the 'classic' fixed-space bitmap font"）
+      URL：https://raw.githubusercontent.com/adafruit/Adafruit-GFX-Library/master/glcdfont.c
+      ref：master（取回日期 2026-10-17）
+      SHA-256：bd6d60ecb9cc350a83f209d7c62de2fe5f6ce3402d5598cde2988b5b44e83e02
+      体积：9064 字节；表体 1280 字节 = **256 个字形 × 5 字节**
+      入库原件：vendor/glcdfont.c（逐字节未改）
+    · 许可证：BSD —— 仓库内 license.txt 原文：
+      「Software License Agreement (BSD License) / Copyright (c) 2012 Adafruit Industries.
+        All rights reserved. / Redistribution and use in source and binary forms ...」
+      SHA-256：3e7bede50526352926c2283e640f2823d9f9f2165d1852044c4fb1bbac283106
+      入库原件：vendor/Adafruit-GFX-LICENSE.txt（随字体一起分发，满足 BSD 的保留版权声明要求）
+    · 用法：本包只用 ASCII **0x20..0x7E 共 95 个字形**；每字形 5 字节 = 5 列、每列 8 位
+      （bit0 = 最上一行）⇒ 可以**原样**写进 SSD1306 的 GDDRAM（页内 8 行正好一列一字节）。
+      2026-10-18 起字库是**真正的 `pub const FONT_5X7: u8[475]`**（语言层这一版支持 const 数组了）：
+      95 个字形按 ASCII 0x20..0x7E 连续排列、每字形 5 字节，字节**脚本原样搬自 glcdfont.c**，
+      **没有改字形、没有补笔画**；`glyph()` 只负责把 5 个字节打包成 u64（`putc` 与原有断言因此
+      一行都不用改）。C 侧是 `static const u8 …[475]` ⇒ 进 **`.rodata`**（Flash，不占 RAM）；
+      真机档 ELF 里按符号 `ZL_CONST_solomon_ssd1306__FONT_5X7` 能取到整张表。
+      0x20..0x7E 之外返回 0。
+      复现方式（Python，读 vendor/glcdfont.c）：取 0x20..0x7E 共 95 字形 × 5 字节 = 475 字节
+        nums = [int(n,16) for n in re.findall(r'0x([0-9A-Fa-f]{2})', text)]
+        FONT_5X7[i] = nums[0x20*5 + i]   # i = 0..474
+      自检样例：'A' = 7C 12 11 12 7C、'0' = 3E 51 49 45 3E（`zl test` 里有逐字节断言）。
+
+三、协议事实 → 数据手册位置（代码注释里也逐条标了）
+    · 7 位从地址 `0111100` = **0x3C** / `0111101` = **0x3D**（SA0 由 D/C 引脚电平决定）
+        §8.1.5.2「Write mode for I²C」（p.20：「the slave address is either “b0111100” or “b0111101”
+        by changing the SA0 to LOW or HIGH」）
+    · I²C 每次传输的第一个字节是**控制字节**：Co(bit7) + D/C#(bit6) + 六个 0；
+      Co = 0 表示后面全是同类字节，D/C# = 0 命令、1 数据
+        §8.1.5.2 第 5 条 a/b（p.20）⇒ 本包用 CTRL_CMD = 0x00、CTRL_DATA = 0x40
+    · 命令码：Table 9-1「Command Table」（p.30-32）
+        AEh/AFh 开关显示、A4h/A5h 全屏、A6h/A7h 正反显、81h 对比度、A8h 复用率、
+        D3h 显示偏移、40h~7Fh 起始行、A0h/A1h 段重映射、C0h/C8h COM 扫描方向、
+        DAh COM 引脚、D5h 时钟分频、D9h 预充电、DBh VCOMH、8Dh 电荷泵、
+        20h 寻址模式、21h 列窗口、22h 页窗口
+    · 8Dh 电荷泵：A[2:0] = 100b（0x14）开、010b（0x10）关：§10.1.14（p.44）
+    · A8h 复用率：N = 行数-1，64 行 ⇒ 3Fh（复位值也是 3Fh）：Table 9-1 第 4 张表
+    · DAh COM 引脚：A[4] = 1 为交替 COM 配置，128×64 常用 12h：Table 9-1 第 4 张表
+    · 水平寻址模式下写完一列列地址自动 +1，一行结束跳到下一页：§10.1.3（p.35）
+    · GDDRAM：128 列 × 8 页 × 8 行，**字节的 bit0 是最上一行**：§8.1「GDDRAM」（p.18-19）
+    · 初始化序列里的 0x80（时钟分频/频率）、0xCF（对比度）、0xF1（预充电）、0x40（VCOMH）
+      是**本仓库选定的常用值**（不是手册强制值）：手册只规定这些命令的位域与复位值，
+      面板厂商的模块说明才会给出推荐值 —— 这里如实标成"本仓库的取值"，换面板只影响观感。
+
+四、语言层依赖（不在本包内）
+    · `I2c.Master` 的结果变体与四个方法：`spec/stdlib.json` 的 `kinds`
+    · 句柄形参：`spec/stdlib.md` §1.1 + `crates/zl/tests/handle_param.rs`
+    · 真机档 I²C 时序由芯片包提供（`packages/chip/st/stm32f103c8t6` 的 `zl_i2c_*_pin`）
+
+五、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/solomon/ssd1306/src/lib.zl` —— **12 个 `test` 块**，宿主档逐字节：
+      `[S 0x3C+W 0x00 0xAE P] -> Ok`（命令）、`[S 0x3C+W 0x00 0xD5 0x80 P] -> Ok`（带参命令）、
+      `[S 0x3C+W 0x00 0x21 0x00 0x7F P] -> Ok`（列窗口）、
+      `[S 0x3C+W 0x40 0x7C 0x12 0x11 0x12 0x7C 0x00 P] -> Ok`（写 'A' —— 字库原字节）、
+      `[S 0x3D+W 0x40 0x3E 0x51 0x49 0x45 0x3E 0x00 P] -> Ok`（写 '0'，0x3D 地址）、
+      `[S 0x3C+W 0x40 <16 字节> P] -> Ok`（数据块）、
+      初始化 **16 条命令逐条打印**（AE / D5 80 / A8 3F / D3 00 / 40 / 8D 14 / 20 00 / A1 / C8 /
+      DA 12 / 81 CF / D9 F1 / DB 40 / A4 / A6 / AF）、清屏 **66 个事务 / 1096 字节**、
+      `[S 0x3C+W] -> Nack`（无应答）、`ERR_BAD_ADDR`（地址 0x3E 时**一次事务都不发**）。
+    · `cargo test -p zl --test driver_batch1` —— CI 里再跑一遍，并做真机档 ELF 的未定义符号检查。
+
+六、未验证（如实登记）
+    · **真面板未验证**：没有 1.3 寸 128×64 模块、没有上拉实测。断言只证明**字节序列**符合手册
+      的命令表与控制字节约定，不证明接上某一家的面板就能点亮。
+    · 芯片时序未实测：上电到可写、电荷泵建立时间、对比度/预充电参数的观感（0xCF/0xF1 是本仓库
+      的取值）、I²C 400 kHz 波形都没量过。
+    · 只有 5×7 字库、只有 ASCII 0x20..0x7E；**没有**大字号、没有画线/画圆等图形函数
+      （任务只要"能画一行字符或一个点阵"，这里给的是"能画字符 + 能按像素改页字节"）。
+    · 只实现了**水平寻址模式**下的写入（垂直/页寻址模式的命令常量在，但没有对应函数）。

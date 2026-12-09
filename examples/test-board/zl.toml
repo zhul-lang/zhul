@@ -1,0 +1,13 @@
+# 板级外设 + 宿主测试示例：生产代码直接驱动，测试里用 bind 换成假器件。
+[package]
+name        = "examples/test-board"
+version     = "0.1.0"
+kind        = "app"
+description = "跨包板级外设：生产代码直接驱动 board.led1，宿主测试 bind 成 FakeGpio（不需要硬件）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["test", "bind", "fake", "board"]
+
+[dependencies]
+"zhul/bluepill" = { path = "../../packages/board/zhul/bluepill" }

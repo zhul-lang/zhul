@@ -1,0 +1,14 @@
+// raspberrypi/pico —— 板级包：把 RP2040 的 GPIO 绑成 Pico 1 的板级名（docs/07 §5）
+//
+// 板载事实：LED 在 GPIO25（pico-sdk `boards/pico.h` 的 `PICO_DEFAULT_LED_PIN 25`）、
+// 板载 2 MB Flash。其余是排针上可自由接线的脚。
+//
+// 与 pico2 一样：**只绑芯片包已经实现的能力**（GPIO），其余见 SOURCE 的「点名缺口」。
+
+import "raspberrypi/rp2040" as chip
+
+// 板载 LED：GPIO25 经电阻接 LED、另一端到 GND ⇒ **高电平点亮**
+pub periph led: Gpio.Output on chip.gpio25
+
+// 便捷赋值（`pub pin x = Gpio.Output`）
+pub pin gpio15 = Gpio.Output

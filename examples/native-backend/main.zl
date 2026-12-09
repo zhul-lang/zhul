@@ -1,0 +1,94 @@
+// 自研后端示例：**整数计算 + 控制流**（原生后端当前覆盖的构造）。
+//
+//   zl build --target thumbv7m-none-eabi --backend zl examples/native-backend/main.zl
+//
+// 与 clang 后端相比：不生成 C、不调用 C 编译器、也不调用链接器——
+// 由 zl 自己编码 Thumb-2 指令、自己写出 ELF。
+// （进程内还有个极简 Thumb 解释器，用于在开发机上验证这些指令真的算对了。）
+fn sum3(a: u16, b: u16, c: u16) -> u16 {
+  a + b + c
+}
+
+fn scaled(v: u16) -> u16 {
+  let k: u16 = 3
+  v * k
+}
+
+// 条件分支：两个分支都要能走对
+fn bigger(a: u16, b: u16) -> u16 {
+  if a > b {
+    a
+  } else {
+    b
+  }
+}
+
+// 循环：1+2+…+n
+fn sum_to(n: u16) -> u16 {
+  let i: u16 = 1
+  let acc: u16 = 0
+  while i <= n {
+    acc = acc + i
+    i = i + 1u16
+  }
+  acc
+}
+
+// 函数间调用（含嵌套调用）
+fn twice(v: u16) -> u16 {
+  v * 2u16
+}
+
+fn quad(v: u16) -> u16 {
+  twice(twice(v))
+}
+
+fn mix(n: u16) -> u16 {
+  sum3(sum_to(n), bigger(n, 3u16), quad(2u16))
+}
+
+// 状态单例：一个程序只能有一个 `state`，所有字段都放进去
+// （数组写入 + 变量下标读取，含运行期越界检查；越界跳陷阱而不是静默访问）
+type Point = { x: i16, y: i16 }
+type Phase = Red | Green | Blue
+
+state S = {
+  slots: u16[4] = 0
+  p: Point = Point(x = 3i16, y = 4i16)
+  phase: Phase = Green
+}
+
+fn fill(a: u16, b: u16) -> u16 {
+  state.slots[0] = 1u16
+  state.slots[1] = 2u16
+  state.slots[2] = 3u16
+  state.slots[3] = 4u16
+  let s: u16 = state.slots[0] + state.slots[1]
+  s + state.slots[2] + state.slots[3] + a + b
+}
+
+fn at(i: u16) -> u16 {
+  state.slots[i]
+}
+
+// 记录：字段读写（布局与 C 结构体一致：声明序、自然对齐）
+
+fn shift_x(dx: i16) -> i16 {
+  state.p.x = state.p.x + dx
+  state.p.x + state.p.y
+}
+
+// 联合 + match：判别值分派（穷尽 match 由 HIR 保证）
+
+fn phase_code() -> u16 {
+  match state.phase {
+    Red => 1u16
+    Green => 2u16
+    Blue => 3u16
+  }
+}
+
+fn to_blue() -> u16 {
+  state.phase = Blue
+  phase_code()
+}

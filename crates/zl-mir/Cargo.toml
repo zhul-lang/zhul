@@ -1,0 +1,17 @@
+[package]
+name = "zl-mir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "目标无关 IR、常量折叠、DCE、内联"
+
+[dependencies]
+zl-hir.workspace = true
+zl-spec.workspace = true
+zl-diag.workspace = true
+zl-syntax.workspace = true
+zl-text.workspace = true
+
+[lints]
+workspace = true

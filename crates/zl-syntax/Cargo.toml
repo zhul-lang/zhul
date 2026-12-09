@@ -1,0 +1,13 @@
+[package]
+name = "zl-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "词法 + 错误恢复递归下降 → CST（rowan 式红绿树，保留全部 token 与空白）"
+
+[dependencies]
+zl-text.workspace = true
+
+[lints]
+workspace = true

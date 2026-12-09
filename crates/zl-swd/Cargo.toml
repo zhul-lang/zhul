@@ -1,0 +1,8 @@
+[package]
+name = "zl-swd"
+version = "0.1.0"
+edition = "2021"
+description = "自研 SWD（Serial Wire Debug）协议层：位时序编码 + DP/AP 请求/应答序列（不依赖 probe-rs / 任何外部调试器）"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

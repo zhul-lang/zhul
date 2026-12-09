@@ -1,0 +1,37 @@
+# 板级包：Sipeed Longan Nano（GD32VF103CBT6）（spec/packages.md §3、§4.4、§7.6）
+#
+# 本包只写**有来源的板级事实**，缺来源的一条都不写（见 SOURCE）：
+#   [clock]  板载 8MHz 无源晶振 → HCLK = HXTAL = 8MHz（**HXTAL 直连**，不启 PLL）
+#   LED      板载 RGB LED 的绿/蓝（PA1 / PA2，Nuclei SDK 板级头 + 板级文档）
+# 板级包不实现驱动（那是芯片包的）；它只把芯片引脚绑成**板级名字**。
+[package]
+name        = "sipeed/longan_nano"
+version     = "0.1.0"
+kind        = "board"
+description = "Sipeed Longan Nano（GD32VF103CBT6，8MHz 晶振，HXTAL 直连 8MHz）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["sipeed", "longan", "gd32vf103", "riscv", "board"]
+target      = "zhul/rv32imac"
+
+# 板子的时钟事实（来源与原文见 SOURCE）：
+#   ① Sipeed 产品页 <https://longan.sipeed.com/en/>：`It has onboard 8M passive crystal,
+#      32.768KHz RTC low-speed crystal, …`；
+#   ② 与厂商固件库默认一致：`Template/Makefile` 的 `SYSTEM_CLOCK := 8000000U`
+#      （`-DHXTAL_VALUE=$(SYSTEM_CLOCK)`）。
+#
+# 这两个值不是装饰：GD32VF103 的系统时基是**核内 SysTimer**（`0xD1000000`），
+# 计数频率 = **核心时钟 / 4**（厂商 `RISCV/drivers/n200_timer.h` 的 `TIMER_FREQ`），
+# 所以没有 `[clock]` 就算不出 `MTIMECMP` 重装值 —— 芯片包用
+# `ZL_CHIP_REQUIRES_BOARD_CLOCK` 声明了这一点，`zl build` 会在**构建期**点名报错（E9104）。
+#
+# `sysclk_hz = hse_hz`：**HXTAL 直连**。厂商/Nuclei 默认会把 PLL 拉到 108MHz，
+# 但那个序列**未提供**（见芯片包 SOURCE 的「未提供」）—— 本包就如实按 8MHz 声明目标主频；
+# 换了晶振或补上 PLL 序列之后改这两行（写错会在构建期或芯片包的运行时自检处**点名停机**）。
+[clock]
+hse_hz    = 8_000_000
+sysclk_hz = 8_000_000
+
+[dependencies]
+"gigadevice/gd32vf103cbt6" = { path = "../../../chip/gigadevice/gd32vf103cbt6" }

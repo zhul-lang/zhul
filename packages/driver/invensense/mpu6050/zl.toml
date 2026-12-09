@@ -1,0 +1,10 @@
+# invensense/mpu6050 的包身份（spec/packages.md §3）
+[package]
+name        = "invensense/mpu6050"
+version     = "0.1.0"
+kind        = "driver"
+description = "MPU-6050（六轴 IMU）：WHO_AM_I 校验、加速度/陀螺原始值块读、量程换算，具名错误码"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["mpu6050", "imu", "i2c", "driver"]

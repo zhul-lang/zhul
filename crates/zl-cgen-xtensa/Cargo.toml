@@ -1,0 +1,20 @@
+[package]
+name = "zl-cgen-xtensa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Xtensa（ESP8266 / LX106）自研后端第一阶段：逐条按手册页编码的指令编码器 + 自算 Intel HEX，不调任何外部编译器"
+
+[dependencies]
+zl-diag.workspace = true
+zl-mir.workspace = true
+
+[dev-dependencies]
+zl-hir.workspace = true
+zl-pkg.workspace = true
+zl-syntax.workspace = true
+zl-text.workspace = true
+
+[lints]
+workspace = true

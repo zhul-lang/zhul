@@ -1,0 +1,77 @@
+板级包：GD32VF103CBT6 通用核心板（最小系统板）
+来源：GigaDevice 官方固件库（GD32VF103_Firmware_Library）与 NUCLEI/GD 的板级分支
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用下面逐条列出的资料
+生成：手写（板级事实不能从 SVD 生成）
+
+## 0 事实清单（本包写了几条、各是什么状态）
+
+| # | 事实 | 状态 | 出处 |
+| --- | --- | --- | --- |
+| 1 | 主控 = GD32VF103CBT6（128 KB Flash / 32 KB SRAM，LQFP48） | 有来源 | §1 |
+| 2 | `[clock] hse_hz = 8_000_000`（8 MHz 晶振）| **取值有来源、板上是否真的焊了它未验证** | §2 |
+| 3 | `[clock] sysclk_hz = 8_000_000`（HXTAL 直连，不过 PLL）| 有来源（本仓库的选择） | §3 |
+| 4 | 板载 D1 / D2 接在哪两根 GPIO 上 | **未验证（等实测）** | §4 |
+
+**没有写的**（缺来源，一条都不猜）：LED 极性（高有效 / 低有效）、按键、排针、外置 Flash、
+晶振负载电容、板厂型号。
+
+## 1 型号 = GD32VF103CBT6（LQFP48，128 KB Flash / 32 KB SRAM）
+
+* 与芯片包 `gigadevice/gd32vf103cbt6` 的 `flash_len = 131072` / `ram_len = 32768` 一致；
+  芯片包 SOURCE 的出处是厂商数据手册 **GD32VF103 Datasheet Rev2.3 §2.6.3 Table 2-6**
+  （LQFP48 引脚表）与厂商 SVD。
+* 本包不重复记芯片事实：一条板级事实都不许"按芯片推"（docs/17 的铁律），
+  所以 §1 只写"这块板用的是这颗芯片"。
+
+## 2 `hse_hz = 8_000_000`：取值有原文，"板上真的焊了它"**未验证**
+
+取值出处（厂商原文，与 `sipeed/longan_nano` 引的是同一份文件 —— 两处引用同一事实）：
+
+* 厂商固件库 `Template/Makefile`
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Template/Makefile>
+  * ref：`SYSTEM_CLOCK := 8000000U` ＋ `C_DEFS = … -DHXTAL_VALUE=$(SYSTEM_CLOCK)`；
+    `LDSCRIPT = …/GD32VF103x**B**.lds`（xB = 128 KB，正是 CBT6）
+  * SHA-256：6a772a219ec799ff51d522f5d30b9941cfa3ad254d67a26adbb648911e960347
+* 厂商设备头 `Firmware/GD32VF103_standard_peripheral/gd32vf103.h`
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Firmware/GD32VF103_standard_peripheral/gd32vf103.h>
+  * ref：`#elif defined(GD32VF103V_EVAL) || defined(GD32VF103C_START)` →
+    `#define HXTAL_VALUE ((uint32_t)8000000)`（厂商自己的 xB 板级分支就按 8 MHz 算；
+    另一支 `GD32VF103R_START` 是 25 MHz）
+  * SHA-256：a544488b3490b94889b2b0fd4b023e674e7078c4a8eb9143e6457a7ee6e0a3f0
+
+**未验证的那一半（点名）**：这块板**没有原理图**，也没有板厂型号 ⇒ "板上确实焊了
+一颗 8 MHz 晶振"这一条**没有来源**。它在本轮是**正在被测的配置**，不是已证事实：
+
+* 判读办法：`examples/gd32vf103-gpio-sweep`（GPIO 扫描固件）**一个灯都不亮** ⇒ 首查这一条；
+  有灯按节奏亮 ⇒ 时钟这一关过了（晶振在、起振正常）。
+* 若被证伪（板上没有晶振 / 不是 8 MHz）：需要给芯片包 `gigadevice/gd32vf103cbt6` 的
+  `zl_chip_clock_init` 加 **IRC8M（HSI）** 路径 —— 那是**芯片包**的改动，
+  不在本轮写范围（docs/15 §S59.4 已登记）。
+
+## 3 `sysclk_hz = 8_000_000`（HXTAL **直连**，不启 PLL）
+
+* 这是**本仓库的选择**，不是板子的限制：厂商/Nuclei 的默认会把 PLL 拉到 108 MHz，
+  而芯片包目前**只实现 HXTAL 直连**（PLL 序列**未提供**，见芯片包 SOURCE）。
+  因此目标主频就如实写 8 MHz；补上 PLL 序列后可以改这两行（芯片包会按
+  `SYSCLK == HSE` 做运行期自检，写错就点名停机）。
+* 节拍依赖它：GD32VF103 的系统时基是核内 SysTimer（`0xD1000000`），
+  计数频率 = 核心时钟 / 4（厂商 `RISCV/drivers/n200_timer.h` 的 `TIMER_FREQ`，
+  SHA-256 b0fc29f1ef638c0aa58895302e515f035d374ed71c849010eb3aa252362a6d56）。
+
+## 4 板载 D1 / D2：**未验证（等用户实测）**
+
+* 现状：用户报"板上有 D1 / D2 两个灯"，`examples/blink-gd32vf103cbt6`（走 `sipeed/longan_nano`
+  的绿=PA1 / 蓝=PA2）烧进去后**灯不闪** ⇒ 不能假设这块板与 Longan Nano 同接线。
+* 正在做的事：`examples/gd32vf103-gpio-sweep` 把芯片包 `[pin.*]` 里**真实声明过**的 27 根脚
+  逐个扫一遍（每根脚「闪 k 下 → 长高 2 s → 长低 2 s」，两种极性都覆盖），
+  由**持有实物的人**报"D1 闪了几下" ⇒ 序号 k ⇒ 脚名。
+* 结论到手后写在这里：**出处 =「用户实测确认」+ 日期 + 原始回报**，然后才能在
+  `src/lib.zl` 里加 `pub periph d1: Gpio.Output on chip.pXX`。
+* **本轮不写任何 LED 引脚**：宁可空着，也不写"应该是 XXX"。
+
+## 本包**没有**写的（缺来源，不猜）
+
+* **LED 极性**（高电平点亮 / 低电平点亮）：要等实测（扫描固件两种极性都给了 2 秒）。
+* **按键 / 排针 / TF 卡 / LCD**：没有原理图，一个都不写。
+* **108 MHz 档的时钟配置**：需要芯片包补 PLL 序列。
+* **硅上验证**：本包的 `[clock]` 本轮**未经用户实板确认**（见 §2 的「未验证的那一半」）。

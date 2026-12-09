@@ -1,0 +1,149 @@
+# 事实来源
+
+本包只有**两类**事实，每一类都点名到「文档 + 页 + 原文片段」，`vendor/` 里是**逐字节的原文摘录**：
+
+1. **GD32VF103 的型号事实**（引导源、引脚、Flash 基址、页大小、芯片 ID）：GigaDevice 的
+   **GD32VF103 User Manual Rev1.5** 与 **GD32VF103 Datasheet Rev2.3**；
+2. **USART ISP 的协议事实**（同步帧、命令码、校验和、写块、擦除）：GigaDevice 的
+   **AN027 Rev1.0**（USART ISP 的官方做法）与 **AN228 Rev1.0**（GD ISP 命令表与擦除形态），
+   与仓库里已有的 ST **AN3155 Rev22**（`packages/probe/zhul/stm32-an3155/vendor/an3155.md`，
+   SHA-256 `a19dd0bfca7818adfa05f9e86e5d6c753807afdb1e1804e6d10d62fe16db16cb`）逐条对照。
+
+实现是 `crates/zl-probe-core/src/serial_bootloader.rs`（**逐帧照 AN3155，没有为 GD 开一行特例**）。
+`zl` 从**芯片包** `gigadevice/gd32vf103cbt6` 的 `[boot.uart]` 读型号事实（本包只说协议与能力）；
+拿不到就点名 `E9320` + `missing = boot.uart`，**不套用别的型号**。
+
+## 1 上游原文（入库副本，URL + ref + SHA-256 + 页）
+
+| 入库路径 | 上游 URL | ref（版本/日期） | 字节 | SHA-256 | 取自 |
+| --- | --- | --- | --- | --- | --- |
+| `vendor/gd32vf103-um-rev1.5.md` | https://www.gd32mcu.com/data/documents/userManual/GD32VF103_User_Manual_Rev1.5.pdf | GD32VF103 User Manual **Rev1.5**（521 页） | 13451 | `bb77c23eb2a56849e53a43b8cdec39616d855ef05da56b0fbc806d626108f03c` | 印刷 p25..p29、p32..p33 |
+| `vendor/gd32vf103-ds-rev2.3.md` | https://download.gigadevice.com/Datasheet/GD32VF103_Datasheet_Rev2.3.pdf | GD32VF103 Datasheet **Rev2.3** | 3440 | `5125afbb553a65330f9caa8906f03b2dc5d215f2a0c8f92a088f84d50cafa1ee` | PDF p31 = 印刷 p30 |
+| `vendor/an027-usart-isp.md` | https://www.gd32mcu.com/data/documents/userManual/AN027_EN_Rev1.0.pdf | **AN027 Rev1.0（Dec.14, 2021）** | 12890 | `50e0e037dbaab21eb12d52920f9d5cdcfda5beaf787ad2acd7baedb3e4b30921` | 印刷 p5..p13 |
+| `vendor/an228-gd-isp-protocol-iic.md` | https://www.gd32mcu.com/data/documents/applicationNote/AN228%20GD%20ISP%20PROTOCOL-IIC.pdf | **AN228 Rev1.0（Oct. 2024）** | 11501 | `84c1649168c5f7579f419f58105d3422bd6ff906437cd7d1069e0bff718233e0` | 印刷 p7..p23 |
+
+**PDF 本身的 SHA-256（入库存的是抽取文本，PDF 不进仓库，只记指纹）**：
+
+| PDF | 字节 | SHA-256 |
+| --- | --- | --- |
+| GD32VF103_User_Manual_Rev1.5.pdf | 8128541 | `7605cbe335812d8310bd146da220ce2d57ca67fe4db5d6e3ed3590e3ca98f4f5` |
+| GD32VF103_Datasheet_Rev2.3.pdf | 1961459 | `974d9ebf07ac22524bc50d31b0c57ffff3c53d5e7c6fe3ecb352eebebe429a86` |
+| AN027_EN_Rev1.0.pdf | 672587 | `b3df2164442b277cc6844786509328c82fc0b3740ad16755e8c13d3001964b74` |
+| AN027_CN_Rev1.0.pdf | 747868 | `6bf066e641cab6a096eb2c5f2843b65bf19b1c6f40d6157af450eac63907d8e0` |
+| AN228 GD ISP PROTOCOL-IIC.pdf | 839829 | `14ad822a0cf5451809742507994b1b32c31117ff1f94fb916dd77ae656ecc1c4` |
+
+取法与抓取日期：`curl -L` 直取厂商站点，**2026-10-19**；抽取用 `pypdf 6.21.1` 的 `extract_text`
+逐页拼接（`vendor/*.md` 里每段前的 `## PDF 页 N（印刷页 M）` 就是这个来源）。
+数据手册的**印刷页码比 PDF 页序号小 1**（已对过页脚），用户手册与两份 AN 的印刷页码与 PDF 序号一致。
+**许可证**：厂商公开文档，仅作**事实核对**入库（不做构建依赖、不进任何二进制、`zl` 一个字节都不需要它）。
+
+## 2 逐条事实 → 出处（页）
+
+### 2.1 GD32VF103 的型号事实（写进芯片包 `[boot.uart]` 的那些）
+
+| 事实 | 值 | 出处 |
+| --- | --- | --- |
+| 引导源选择 | **Boot1 = 0 且 Boot0 = 1 ⇒ Boot loader**（Boot1 = x / Boot0 = 0 ⇒ 主 Flash；Boot1 = Boot0 = 1 ⇒ SRAM） | UM Rev1.5 **§1.4 Table 1-3，p.29** |
+| 采样时刻 | 两个引脚的电平在**复位后 CK_SYS 的第 4 个上升沿**被采样；采样后引脚即自由 | UM Rev1.5 **§1.4，p.28**（原文 `latched on the 4th rising edge of CK_SYS after a reset`） |
+| 引导走哪条串口 | `the boot loader can be activated through the USART0 (PA9 and PA10), USART1 (PD5 and PD6), USBFS in device mode (PA9, PA11 and PA12) interface` | UM Rev1.5 **§1.4，p.29** |
+| 引脚方向 | **PA9 = USART0_TX**（LQFP48 第 30 脚）、**PA10 = USART0_RX**（第 31 脚） | DS Rev2.3 **§2.6.3 Table 2-6，印刷 p.30** |
+| 主 Flash 基址/容量 | `0x0800 0000 - 0x0801 FFFF`（128KB） | UM Rev1.5 **Table 1-2 存储映射，p.28**；**§2.3.1 Table 2-1，p.32** |
+| **页大小** | `The flash page size is 1KB for all series`；**128 页 × 1KB**（Page 0 = `0x0800 0000-0x0800 03FF` … Page 127 = `0x0801 FC00-0x0801 FFFF`） | UM Rev1.5 **§2.2，p.32**；**Table 2-1，p.32** |
+| Boot loader 区 | 信息块 `0x1FFF B000 - 0x1FFF F7FF`（18KB），用户不可擦写 | UM Rev1.5 **Table 2-1，p.32** 与 **p.33 的 Note** |
+| 帧格式 | 8 位数据 + **偶校验** + 1 停止位：官方例程 `usart_parity_config(com, USART_PM_EVEN)` + `usart_word_length_set(com, USART_WL_9BIT)`（GD 的字长**含校验位** ⇒ 线上 8E1） | AN027 **§3.1 Table 3-1，p.7** |
+| 波特率 | 官方例程 `usart_baudrate_set(com, 57600U)` —— **这是 AN027 的做法，不是"该型号的范围"** | AN027 **§3.1 Table 3-1，p.7** |
+| 芯片 ID（PID） | **没有出处** —— 见下面 §4 的缺口 | UM Rev1.5 **§2.4.9 FMC_PID，p.45**（读到的只有寄存器定义，没有数值） |
+
+### 2.2 USART ISP 的协议事实（与 AN3155 逐条对照）
+
+| 帧/规则 | GD 的原文（出处） | ST AN3155 的原文（出处） | 异同 |
+| --- | --- | --- | --- |
+| 同步帧 | 发 `0x7F`，收到 `0x79` 即握手成功，最多重试 10 次（AN027 **§3.3 Table 3-4，p.9-10**） | 主机发 `0x7F`（8 位、偶校验、1 停止位），设备回 `0x79`（**§1 Figure 1，p.5**） | **同** |
+| 应答字节 | `ACK` = `0x79`；`NACK` = **`0x1F`**（AN228 **§3，p.7**） | `ACK=0x79` / `NACK=0x1F`（**§Protection，p.8**） | **同** |
+| 命令码 + 反码 | `buffer_cmd[0] = 0x44; buffer_cmd[1] = 0xFF - 0x44`（AN027 **Table 3-6，p.11**）、`0x31` 同法（**Table 3-7，p.12**） | 命令码 + 它的反码（XOR = 0xFF）（**§Protection 第 2 条，p.8**） | **同** |
+| 校验和 | `data_xor(buffer_cmd, len)`：**已发字节逐字节 XOR**，整体为 `0x00`；单字节数据"再补它的反码"（AN228 **§3，p.7**；AN027 **Table 3-6/3-7**） | 同上（**§Protection 第 1 条，p.8**） | **同** |
+| `Get` `0x00` | `00 FF` → ACK → `N`（**长度 - 1**）→ 版本 → 命令码…… → ACK（AN228 **§4，p.8-10**） | 同结构（**§3.1 Figure 3，p.9-10**） | **同**（但**命令码表不同**，见下） |
+| `Get ID` `0x02` / `Get Version` `0x01` | AN228 的示例应答只列 `00 11 21 31 44 63 73 82 92 06`（**p.10**）、AN027 全篇也不用它们；**但本机实测 GD32VF103 的表里有这两条**（见 §5） | 两条都有（**§3.3 p.14 / §3.2 p.12**） | **文档没保证、实测有** ⇒ 实现按设备声明的命令表发（没有就不发），两种都工作 |
+| `Read Memory` `0x11` | `11 EE` → ACK → 4 字节地址（MSB 先）+ 校验 → ACK → `N`（长度 - 1）**+ 它的反码** → ACK → 数据（AN228 **§5，p.11-13**） | 同（**§3.4 Figure 8/9，p.15-17**） | **同** |
+| `Write Memory`/`PROGRAM` `0x31` | `31 CE` → ACK → 4 字节地址 + 校验 → ACK → `N`（≤255）+ 数据 + 校验（AN027 **Table 3-7，p.12**；AN228 **§7，p.17**） | 同（**§3.6 Figure 12，p.20-21**） | **同** |
+| 写块上限与对齐 | `N` 取值 `0 ≤ N ≤ 255`（≤256 B）；官方分块 **252 B** 且注明 `4 bytes aligned`（AN027 **Table 3-8，p.13**；AN228 **§7，p.17**） | ≤256 B，且 `N+1` 必须是 **4 的倍数**（**§3.6 p.20** 与 **Figure 12 脚注 2，p.21**） | **同构**（我们的 `write_plan` 按 4 的倍数补齐，两边都满足） |
+| `Go`/`JUMP` `0x21` | `21 DE` → ACK → 4 字节地址 + 校验 → ACK → 跳转（AN228 **§6，p.14-16**） | `21 DE`（**§3.5 Figure 10/11，p.18-20**） | **同** |
+| 擦除 `0x44` | 两种形态：**特殊擦除** `FF Fx`（`x = D/E/F`，**F = 整片**；AN228 **§8，p.21**）；**按页擦** `N-1` + 每页 2 字节页号 + 校验（AN228 **§8，p.20-21**；AN027 **Table 3-6，p.11**） | `Extended Erase 44 BB`：`FF FF 00` = 整片；否则页数 + 页号（**§3.8 Figure 16，p.26-28**） | **同**（整片擦除都是 `44 BB FF FF 00`） |
+| 擦除命令互斥 | AN228 的表里只有 **`0x44`**；**本机实测这颗 `0x43` 与 `0x44` 都报**（见 §5），`erase_all` 按既有优先级走 `0x44` | `Erase 0x43` 与 `Extended Erase 0x44` **互斥**（**Table 2 脚注 4，p.7**） | 文档说互斥、实测两者都在 ⇒ 按命令表选，不猜（实际用的是 `0x44`） |
+| 收尾（跑应用） | **BOOT0 拉低 + 复位**（AN027 **§3.3 第 5 步，p.13**） | `Go`（**§3.5，p.18**） | **不同**：我们的 `reset` 走 `Go 0x08000000`；若设备 NACK，就按 AN027 的做法（BOOT0 拉低后复位） |
+
+## 3 结论（一句话）
+
+**帧这一层：GD 的 USART ISP 与 ST AN3155 同构**（同步 `7F`、命令码 + 反码、`79/1F`、
+XOR 校验和、`31` 写块、`44` 擦除、`21` 跳转 —— 逐条都有 GD 官方原文）；**差异只在三处**：
+① GD 的 `Get` 命令表没有 `0x01`/`0x02`（不保证有 Get ID / Get Version）；
+② 擦除只报 `0x44`；③ 官方收尾是"BOOT0 拉低 + 复位"而不是 `Go`。
+因此本包**复用同一个 `serial-bootloader` + `protocol = "an3155"` 实现**，不新造协议、不改内核；
+三处差异用「按设备声明的命令表走 + 报告里看得见 + 说明书里写明」来处理。
+
+## 4 来源缺口（拿不到就不写，绝不编）
+
+- **GD32VF103 的 USART ISP 逐帧原文（GD 自己为这颗写的）**：GigaDevice 的文档站上**没有**。
+  已逐个查过：应用笔记目录（`https://www.gd32mcu.com/en/download/10/p/1..6`）里只有
+  **AN228 GD ISP PROTOCOL-IIC**（IIC 传输）、AN126（GD32H7 BootLoader 注意事项）、
+  AN082/AN130/AN260（安全启动/固件升级，别的系列）；工具目录里只有 **GD32 ISP Console** 的安装包，
+  没有 USART 协议说明。⇒ 本包的同步帧与逐帧形态来自 **AN027（GD 的 USART ISP 做法）**
+  与 **AN228（GD 的命令表）**，型号事实来自 **UM/DS**；**"GD32VF103 的 ROM 引导是否逐帧等于
+  AN027 描述的这套" 只能由真板实测回答**（见 §5）。
+- **芯片 ID（`Get ID` 的 PID）**：没有任何 GigaDevice 文档给出这颗的 PID 数值。
+  UM p.45 的 `FMC_PID` 是 `Product reserved ID code register`、复位值写 `0xXXXX XXXX`，
+  **不是** ISP 的 PID（把它当 PID 就是编）⇒ 芯片包 `[boot.uart]` **不写 `id`** ⇒ 不校验
+  （`result.chipId` 会是 `null` 或设备真报的值，两者都不假装）。
+- **波特率可接受范围 / 是否自适配**：只有 AN027 的 `57600` 一个用法，没有范围表。
+  ⇒ 芯片包不写 `baud_min/baud_max`；内核缺省 115200。**115200 是否被这颗接受 = 未验证**
+  （真板若沉默，先试 `--baud 57600`）。
+- **按页擦除**：AN228/AN027 都写了页擦形态，我们的后端**没实现**（`erase --addr/--len` 会点名
+  `E9320` + `missing = flash_page_len`）：内核里没有"页大小"这个字段，而页大小 1KB 是本包
+  SOURCE 的说明书事实，不是机器读的配置。
+
+## 5 **本机实测**（2026-10-19，GD32VF103CBT6，`/dev/cu.usbserial-1110`，BOOT0 拉高 + RST）
+
+真板全链跑通，下面是**原始收发字节**（取自 `tools/gd32vf103-enter-boot.py --identify` 与
+`zl probe …` 的 `result.frames`）：
+
+| 帧 | 我方发出 | 设备回复 |
+| --- | --- | --- |
+| 同步 | `7F` | `79`（ACK）⇒ 进引导成功 |
+| `Get` | `00 FF` | `79 0D 30 00 01 02 11 21 31 43 44 63 73 82 92 06 79` |
+| `Get ID` | `02 FD` | `79 01 04 10 79` ⇒ **PID = 0x0410** |
+| `Get Version` | `01 FE` | `79 30 00 00 79` ⇒ 版本 **0x30** |
+| 整片擦除 | `44 BB FF FF 00` | ACK（`eraseCommand = extended-erase`） |
+| 写 10 块 | `31 CE <4 字节地址> <校验> FF <256 B> <校验>` …（末块 132 B） | 每块 3 个 ACK |
+| 读回 10 块 | `11 EE <地址> <校验> FF 00` … | 数据（与产物**逐字节相同**：`mismatches = 0`） |
+| 跳转 | `21 DE 08 00 00 00 08` | ACK ⇒ 之后**再也同步不上**（芯片已离开引导去跑 Flash 里的代码） |
+
+**实测到三条文档里没有的事实**（都写进了实现与说明）：
+
+1. **`Get` 的命令表是 13 条**（`00 01 02 11 21 31 43 44 63 73 82 92 06`）——
+   **`0x01`/`0x02` 有、`0x43` 与 `0x44` 也都有**（与 AN228 那张 10 条的示例表不同）；
+2. **`0x7F` 在一次复位周期里只认第一次**：已同步之后，`7F` 会回 `NACK(0x1F)`
+   （`7F → 1F`），或者干脆**被当成命令码的第一个字节存着等反码**（`7F` 单个发 → 静默；
+   紧接着再发一个 `7F` 凑成一对 → `1F`，之后命令正常）。实测 `00 FF` 在已同步状态下**直接可用**。
+   ⇒ 实现的 `sync()` 把这两种情况都判成**已同步**（NACK 本身是合法应答；AN228 §3 p.7 也说
+   表里没有的命令回 NACK，而 `0x7F` 不在表里），并在**超时后补发一个 `0x7F`** 把半帧冲掉；
+3. **8E1 + 115200 可用**（AN027 的例程用 57600，不是必须）。
+
+**全链证据**（`zl` 的真输出，本机实跑）：
+
+* `zl probe flash app.bin`（2436 B）⇒ `ok: true`、`eraseCommand: extended-erase`、
+  `written: 2436`、`sentBytes: 2539`、`receivedBytes: 60`、`frames` 共 14 条（含 `sync: 7F 7F`）；
+* `zl probe verify app.bin` ⇒ **`mismatches: 0`**（2436 字节逐字节相同）；
+* `zl probe reset` ⇒ `reset: "run"`、`go 0x08000000` 两个 ACK；之后 `0x7F` 与 `00 FF` 都**不再应答**
+  ⇒ 芯片确实离开了引导、去执行 Flash 里的代码。
+
+**未验证**：板子上 LED 是否真的在闪（我们的 `blink` 每 100 ms 翻转 PA1）——**没有人眼确认**，
+所以"应用真的在跑"这一条只到"CPU 已离开引导、在执行 Flash 代码"为止，**不写"看到灯闪"**。
+
+## 6 未验证（如实标注）
+
+* LED/外设行为：见 §5 末尾。
+* 厂商文档与这颗的差异（13 条命令表、`0x7F` 只认一次、115200 可用）**只有实测支撑，没有手册原文**
+  —— 已在 `[boot.uart]` 的 source 与本节里写明"出处是实测"。
+* 按页擦除：协议里有（AN228 §8），我们的后端没实现（`erase --addr/--len` ⇒ `E9320`）。
+* 芯片 ID 的**型号归属**：实测 PID `0x0410` 与 STM32F103 medium-density 报的值相同；
+  GigaDevice 没有公开这颗的 PID 表 ⇒ 这个数字只对"这台设备"是事实。

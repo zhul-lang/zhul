@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/ssd1306"
+version     = "0.1.0"
+kind        = "driver"
+description = "SSD1306 OLED 的协议侧驱动：命令表、显存布局与初始化序列（送字节由调用方负责）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ssd1306", "oled", "display", "driver"]

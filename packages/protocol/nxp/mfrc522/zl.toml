@@ -1,0 +1,10 @@
+# nxp/mfrc522 的包身份（spec/packages.md §3）
+[package]
+name        = "nxp/mfrc522"
+version     = "0.1.0"
+kind        = "protocol"
+description = "NXP MFRC522（ISO/IEC 14443 A / MIFARE 前端）的寄存器层与帧层：SPI 地址字节、寄存器表/复位值/位域、命令集、CRC-A（0x1021/0x6363）、REQA/WUPA/ANTICOLL/SELECT/HALT 帧、MIFARE Classic 认证 FIFO 与读写帧、PICC 状态机（纯计算、不碰硬件）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["nfc", "mfrc522", "mifare", "iso14443a", "crc-a"]

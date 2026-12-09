@@ -1,0 +1,19 @@
+// stall 监视：状态字段 900ms 不变就触发（看门狗式语义）。
+// 跑法： zl build --run --ticks 2000 examples/stall-watchdog/main.zy
+import "zhul/bluepill" as board
+
+periph led: Gpio.Output on board.led1
+
+state Watch = {
+  beat: u8 = 0
+  resets: u16 = 0
+}
+
+every 400ms {
+  if state.beat < 3 { state.beat = state.beat +% 1 }
+}
+
+on stall(state.beat, 900ms) {
+  state.resets = state.resets +% 1
+  led.set(true)
+}

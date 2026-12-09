@@ -1,0 +1,20 @@
+# GD32VF103CBT6 **纯 ZL 的 bit-bang SWD 主机**（`docs/23 §7.2`）。
+#
+# 只声明状态 + 芯片包：
+#   · `gigadevice/gd32vf103cbt6_core` —— 板级事实（`[clock]` 8 MHz 晶振 → HXTAL 直连 8 MHz）；
+#   · `gigadevice/gd32vf103cbt6` —— 芯片事实（引脚 caps / GPIO 寄存器 / USART0）。
+# 与 `examples/gd32vf103-hello` 同一套包图理由（板级包只进 `[dependencies]`，
+# 因为包图按 import 路径字符串判重，应用再 import 板级包会撞 E9132）。
+[package]
+name        = "examples/swd-master-gd32vf103"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6 纯 ZL bit-bang SWD 主机：line reset → 读 DPIDR → 串口打印（不依赖任何调试探针）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gd32vf103", "riscv", "swd", "bitbang", "debug"]
+
+[dependencies]
+"gigadevice/gd32vf103cbt6_core" = { path = "../../packages/board/gigadevice/gd32vf103cbt6_core" }
+"gigadevice/gd32vf103cbt6" = { path = "../../packages/chip/gigadevice/gd32vf103cbt6" }

@@ -1,0 +1,12 @@
+[package]
+name        = "servo-sweep"
+version     = "0.1.0"
+kind        = "app"
+description = "zhul/sg90 最小示例：50 Hz PWM 驱动 SG90 在 -90..+90 度间来回（真机档）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"zhul/bluepill" = { path = "../../packages/board/zhul/bluepill" }
+"zhul/sg90"     = { path = "../../packages/driver/zhul/sg90" }

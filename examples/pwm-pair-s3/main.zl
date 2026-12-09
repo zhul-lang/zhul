@@ -1,0 +1,46 @@
+// **ESP32-S3 互补 PWM 样本**：MCPWM0 的一对输出（GPIO4 = PWMxA 主输出、GPIO5 = PWMxB 互补输出），
+// 20 kHz、**硬件死区 500 ns**（上升/下降沿独立可配，由 TRM 第 36 章的死区发生器完成）。
+//
+// 语法（决策 6 的 B 路线：独立 `PwmPair` 族，不动 `Pwm`）：
+//   `on <主脚>` ＋ 体外配置 `pin_b = <互补脚>`；解析器本来就有 periph 体内的 `名字 = 路径` 设置，
+//   所以**没有为双引脚改语法**。`on (a, b)` 这种元组写法**当前不支持**（要支持得改 zl-syntax）。
+//
+// 出处（逐条 TRM 页号，`crates/zl-cgen-xtensa` 的 `McpwmFacts` 里有完整列表）：
+//
+//   1. MCPWM0 基址 `0x6001_E000`（TRM **p.408**）；章 = **第 36 章（p.1327 起）**；硬件死区特性
+//      **p.1327 §36.2 Features**「Configurable dead-time on rising and falling edges; each set up
+//      independently」＋ **Table 36.3-1 p.1331**。
+//   2. 时钟门：`SYSTEM_PERIP_CLK_EN0` 的 **bit18 `SYSTEM_PWM0_CLK_EN`（复位 0）**、`SYSTEM_PERIP_RST_EN0`
+//      的 **bit18 `SYSTEM_PWM0_RST`**（**p.831/p.833**）；`MCPWM_CLK_CFG.CLK_PRESCALE[7:0]`
+//      ⇒ **PWM_clk = 6.25 ns × (PRESCALE+1)**（**p.1364**），本后端取 PRESCALE=0 ⇒ 160 MHz。
+//   3. 频率：`TIMER0_CFG0` 的 `PRESCALE[7:0]`/`PERIOD[23:8]`、`TIMER0_CFG1` 的 `START`/`MOD`
+//      （**p.1364/1365**）；增计数 **fPWM = PT0_clk/(PERIOD+1)**（**p.1333 §36.3.2.2**）
+//      ⇒ 20 kHz 时 PERIOD=7999、PRESCALE=0。
+//   4. 占空比/动作：`GEN0_TSTMP_B`（**p.1375**）＋ Figure 36.3-15（**p.1344**）「PWMxA 的占空调制由 B 决定、
+//      高有效、与 B 成正比」；`GEN0_A/B` 在 UTEZ 置高、UTEB 置低（**p.1377/1378**）；端点用 `GEN0_FORCE`
+//      （**p.1376**）给恒定电平。`UPDATE_CFG.GLOBAL_UP_EN`（**p.1405**）打开影子寄存器（TEZ 生效、无毛刺）。
+//   5. 死区：`DT0_CFG`（**p.1379**，AHC 模式 = Table 36.3-6 **p.1352**；`RED/FED_OUTBYPASS=0`）＋
+//      `DT0_RED/FED_CFG` 16 位 tick（**p.1379/1380**），**RED = DT_RED × T_DT_clk**（**p.1355**）；
+//      T_DT_clk = PWM_clk ⇒ **死区量化 6.25 ns/tick** ⇒ 500 ns = **80 tick**。
+//   6. 引脚：GPIO 矩阵输出信号 **160 = `pwm0_out0a`、161 = `pwm0_out0b`**（TRM **p.489** Table 6.11-1 续；
+//      Direct via IO MUX = no ⇒ 必须走矩阵）；`GPIO_FUNCx_OUT_SEL_CFG = 0x0554 + 4x`（**p.508**）；
+//      IO_MUX `MCU_SEL=1`（**p.514/p.477**）；引脚 GPIO4/GPIO5（Datasheet **p.16** Pin 9/10）。
+//
+// **语义**：`set(percent)` 的 percent = **PWMxA（主输出）的高电平占比**；互补输出 = 反相再扣掉死区。
+// 中间档 `TSTMP_B = round(percent·N/100) + RED`（TEZ 生效）；0%/100% 用 `GEN0_FORCE` 给恒定电平；
+// 若「占空比 + 2×死区」超过一个周期 ⇒ 编译期 `E8002` / 运行期停机（**不夹取**，死区吃掉占空比是物理事实）。
+//
+// **未验证 ✗**：本机没有 S3 板/示波器 ⇒ **波形一次都没量过**；**PWM_clk=160 MHz 是 TRM 公式推论**（不是实测）；
+// 死区 500 ns 是否真的出现在两个上升沿之间、端点恒定电平、TEZ 生效时刻都只能上板量。
+// **未做 ✗**：多对（operator1/2、MCPWM1）、Fault/Carrier/Capture、timer 同步/相位、运行期改频率/死区。
+import "espressif/esp32s3" as chip
+
+// 主输出 GPIO4（PWMxA）、互补输出 GPIO5（PWMxB）；20 kHz、死区 500 ns。
+periph drv: PwmPair(hz = 20_000, dead_time_ns = 500) on chip.gpio4 {
+  pin_b = chip.gpio5
+}
+
+fn main() {
+  // 50% 占空比（主输出高 50% 周期，互补输出 = 剩下的部分扣掉死区）。
+  drv.set(50u8)
+}

@@ -1,0 +1,25 @@
+// maxim/ds3231 的最小示例：每秒从 0x68 块读 7 字节时间，解码出时分秒。
+// 真机档：`zl build --target thumbv7m-none-eabi examples/ds3231-clock/src/main.zl`
+import "maxim/ds3231" as rtc
+import "st/stm32f103c8t6" as chip
+
+periph bus: I2c.Master(speed = Fast) on chip.pb6   // PB6 = I2C1 的 SCL（SDA 由芯片包按 SCL 配对）
+
+state S = {
+  reg: u8[1] = [0x00u8],
+  t: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+  sec: u8 = 0,
+  min: u8 = 0,
+  hour: u8 = 0,
+  code: u8 = 0
+}
+
+every 1s {
+  state.reg[0] = rtc.REG_SEC
+  state.code = rtc.read_time(bus, rtc.ADDR, state.reg, state.t)
+  if state.code == rtc.OK {
+    state.sec = rtc.bcd_to_dec(state.t[0])
+    state.min = rtc.bcd_to_dec(state.t[1])
+    state.hour = rtc.hour_24(state.t[2])
+  } else { }
+}

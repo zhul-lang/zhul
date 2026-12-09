@@ -1,0 +1,45 @@
+# 板级包：GD32VF103CBT6 通用核心板 / 最小系统板（spec/packages.md §3、§4.4、§7.6）
+#
+# 本包只写**有来源的板级事实**（逐条见 SOURCE）；缺来源的一条都不写：
+#   [clock]  **8 MHz 晶振 → HXTAL 直连 8 MHz**。这一条的**取值**有厂商固件库原文，
+#            但"这块板子上真的焊了 8 MHz 晶振"**尚未验证**（没有原理图）——
+#            它是本包**正在被测的配置**，判读与证伪办法写在
+#            `examples/gd32vf103-gpio-sweep/README.md`（扫描固件全灭 ⇒ 首查这一条）。
+#   LED      **一个都没写**：D1/D2 接在哪两根脚上还没有实测结论（唯一写者正拿扫描固件测，
+#            见 docs/15 §S59）。拿到用户实测结论之前，一个 `periph` 都不绑。
+#
+# 命名空间为什么是芯片厂商：`spec/packages.md` 的规则是"命名空间 = 板子厂商"，而这块板
+# **没有可考的板厂型号**（用户只报了"GD32VF103CBT6 真板"）。在板厂未知时用芯片厂商 +
+# `_core`（核心板）后缀，并在 SOURCE 里把"板厂未知"写成事实，而不是编一个牌子。
+[package]
+name        = "gigadevice/gd32vf103cbt6_core"
+version     = "0.1.0"
+kind        = "board"
+description = "GD32VF103CBT6 通用核心板（8 MHz 晶振 → HXTAL 直连 8 MHz；LED 引脚待实测）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gigadevice", "gd32vf103", "core", "riscv", "board"]
+target      = "zhul/rv32imac"
+
+# 板子的时钟事实（来源与原文见 SOURCE）：
+#   • `hse_hz = 8_000_000`：厂商固件库 `Template/Makefile` 的 `SYSTEM_CLOCK := 8000000U`
+#     ＋ `gd32vf103.h` 的 `HXTAL_VALUE ((uint32_t)8000000)`（xB 那一支）；
+#   • `sysclk_hz = 8_000_000`：**HXTAL 直连**（本仓库的选择：芯片包只实现直连，
+#     PLL 序列未提供 —— 见芯片包 SOURCE）。
+#
+# 这两个值不是装饰：GD32VF103 的系统时基是核内 SysTimer（`0xD1000000`），
+# 计数频率 = 核心时钟 / 4（厂商 `RISCV/drivers/n200_timer.h` 的 `TIMER_FREQ`），
+# 没有 `[clock]` 算不出 `MTIMECMP` 重装值 ⇒ 芯片包的 `drivers.h` 用
+# `ZL_CHIP_REQUIRES_BOARD_CLOCK` 声明了这一点，`zl build` 会在**构建期**点名报错（E9104）。
+#
+# **未验证（如实标注）**：`hse_hz` 是"这块板用的是 8 MHz 晶振"这一条的**假设值**
+# （取值本身有厂商原文，但"板上真的焊了它"没有原理图可证）。换晶振或补上 HSI(IRC8M)
+# 路径之后改这一行；写错会在运行期被芯片包的时钟自检**点名停机**
+# （`GD32VF103 时钟：HXTAL 未起振（检查板级 [clock] 与板载晶振）`）。
+[clock]
+hse_hz    = 8_000_000
+sysclk_hz = 8_000_000
+
+[dependencies]
+"gigadevice/gd32vf103cbt6" = { path = "../../../chip/gigadevice/gd32vf103cbt6" }

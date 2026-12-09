@@ -1,0 +1,333 @@
+// elecfreaks/hc_sr04 —— HC-SR04 超声波测距（触发 ≥10µs 高电平 + 量 ECHO 高电平宽度）
+//
+// 协议（器件事实，逐条来自同目录 vendor/ 的两份公开数据手册；页码与 SHA-256 见 SOURCE）：
+//   · 主机给 TRIG 一个 **≥10µs 的高电平**（Rapid Online《HC-SR504 Ultrasonic Ranging
+//     Module》74-1109 p.1/p.2；ElecFreaks《Ultrasonic Ranging Module HC-SR04》p.1/p.2）；
+//   · 模块自动发 **8 个 40 kHz 周期**的超声波（ElecFreaks p.1；Rapid p.1）；
+//   · 收到回波时 ECHO 拉高，**高电平宽度 = 声波往返时间**（Rapid p.1「width …
+//     proportion to distance」；ElecFreaks p.1「time of high output IO duration is the
+//     time from sending ultrasonic to returning」）；
+//   · 距离换算：**cm = ECHO 高电平 µs / 58**（Rapid p.2 原文「Distance in centimeters =
+//     Time / 58」；ElecFreaks p.2 原文「uS / 58 = centimeters or uS / 148 =inch」）。
+//     58 的来源也写在手册里：**声速 340 m/s**、往返 ⇒ 1 cm 对应
+//     `2 × 0.01 m / 340 m/s = 58.82 µs`（Rapid p.2「Or you can utilize the speed of
+//     sound, which is 340m/s」；ElecFreaks p.1 公式 `high level time × 340M/S / 2`）。
+//     本包取**整数 58**（与两份手册的 58 一致；58.82 的截断误差 = 1.4%，
+//     400 cm 处约 5.7 cm —— 见 README「精度」一节，不假装是 ±3 mm）。
+//   · 量程 **2 cm – 400 cm**（Rapid p.1「Ranging Distance: 2cm – 400 cm」；
+//     ElecFreaks p.1「2cm - 400cm」+ p.1 表「Max Range 4m / Min Range 2cm」）。
+//   · **无回波**时 ECHO 给一个 **38 ms 的高电平**（Rapid p.2「about 150uS-25ms,
+//     38ms if no obstacle」）⇒ 本包把它判成 `NO_ECHO`，不是"0 cm"、也不是夹到 400 cm。
+//   · 建议测量周期 **≥60 ms**（ElecFreaks p.2「suggest to use over 60ms measurement
+//     cycle, in order to prevent trigger signal to the echo signal」）。
+//     Rapid 那份没有这句 ⇒ 取有出处的 60 ms，作为常量 `MEASURE_CYCLE_US` 导出；
+//     驱动**不阻塞**着等它（周期由调用方用 `every 60ms` 或自己的节拍保证）。
+//
+// 本包的选择（都点名，不夹取）：
+//   · 距离用**毫米整数**表达（`out_mm[OUT_MM]`），换算 `mm = µs × 10 / 58`（整数除法，
+//     截断误差 ≤1 mm）。不用浮点。
+//   · **FAIL 不写 out**：`NO_ECHO` / `OUT_OF_RANGE` / `BAD_ARG` 时 `out_mm` 一个字节都不改。
+//   · `NO_ECHO` 判据是 `宽度 ≥ 38000µs`（手册的 38 ms）；`23206..37999µs` 是
+//     `OUT_OF_RANGE`（超过 400 cm 但还没到"无回波"的 38 ms），`<116µs` 也是
+//     `OUT_OF_RANGE`（<2 cm）。判据作用在**毫米结果**上，边界逐条在测试里断言。
+//   · **超时具名且可配置**：`st[ST_TIMEOUT_US] = 0` 用默认 `FALL_TIMEOUT_US = 45000µs`；
+//     非 0 时必须在 `[40000, 100000]` 内，否则 `BAD_ARG`（**不碰触发脚、不等待**）。
+//     下限 40000 的理由：必须大于手册的 38 ms 无回波高电平，否则那个下降沿还没到
+//     `capture_edge` 就先点名超时了。
+//   · `RISE_TIMEOUT_US = 10000` 是**本包的选择**：两份手册都没给"触发到 ECHO 上升"的
+//     延迟数值（只给了 8 个 40 kHz 周期 = 200µs 的发射窗口）；10 ms 远大于它。
+//
+// ⚠️ **真器件一律未验证**：本机没有 HC-SR04、没有示波器/逻辑分析仪。宿主档用
+//   「假微秒时钟 + 假波形回放（FakeGpio.onewire_wave）」把触发等待与 ECHO 宽度逐微秒
+//   断言；真机档只证明能编进固件（`llvm-nm -u` 空、包静态 RAM 0）。真板上的回波
+//   幅度、温度对声速的影响（340 m/s 是手册的常温值）、多径/串扰都没有硅上数据。
+//
+// 语言层限制（如实登记）：`inout` 只支持**数组**（E3001）⇒ `out_mm` 用
+// `u16[1]` 包一层、下标 `OUT_MM`；`St` 是调用方持有的 `u32[2]`，**包静态 RAM = 0**。
+
+// ── 状态码（具名；不是布尔，也不猜一个距离值）──────────────────────────────
+pub const OK: u8 = 0
+/// ECHO 高电平 ≥ 38 ms（手册的"无回波/无障碍物"波形）⇒ 没有可用的回波。
+pub const NO_ECHO: u8 = 1
+/// 回波宽度落在量程外（<2 cm 或 >400 cm），但还没到 38 ms。
+pub const OUT_OF_RANGE: u8 = 2
+/// `st[ST_TIMEOUT_US]` 非法（非 0 且不在 `[MIN_TIMEOUT_US, MAX_TIMEOUT_US]`）。
+pub const BAD_ARG: u8 = 3
+
+// ── `St` / `Out` 的下标 ────────────────────────────────────────────────────
+/// `St[ST_TIMEOUT_US]`：等下一下降沿的超时（µs）。0 = 用 `FALL_TIMEOUT_US`。
+pub const ST_TIMEOUT_US: u8 = 0
+/// `St[ST_WIDTH_US]`：最近一次量到的 ECHO 高电平宽度（µs；失败也写，便于诊断）。
+pub const ST_WIDTH_US: u8 = 1
+/// `Out[OUT_MM]`：距离，**毫米整数**（成功时才写）。
+pub const OUT_MM: u8 = 0
+
+/// 驱动状态仓（调用方持有；2 × u32 = 8 字节，包静态 RAM 0）。
+pub type St = u32[2]
+/// 距离输出（毫米；成功时才写）。
+pub type Out = u16[1]
+
+// 仅本文件末尾 `test` 块 `bind` 用（不被应用继承）：TRIG 是推挽输出，ECHO 是
+// Timer.Capture 输入脚。测试里 `bind trig = FakeGpio()` / `bind echo = FakeGpio()`
+// 换掉它们，所以这两条声明不会进生产代码；真正的引脚由**应用**绑（见 examples/）。
+periph trig: Gpio.Output
+periph echo: Timer.Capture
+
+// ── 时序常量（出处见文件头；数值都有页码）──────────────────────────────────
+/// TRIG 高电平 ≥10µs（Rapid p.1/p.2；ElecFreaks p.1/p.2）。
+pub const TRIGGER_US: u32 = 10
+/// 换算系数：ECHO 高电平 µs / 58 = cm（Rapid p.2；ElecFreaks p.2）。
+/// 声速 340 m/s 往返推导 = 58.82µs/cm，手册取整数 58（偏差见 README）。
+pub const US_PER_CM: u32 = 58
+/// 量程下限 20 mm（2 cm；Rapid p.1；ElecFreaks p.1）。
+pub const MIN_RANGE_MM: u16 = 20
+/// 量程上限 4000 mm（400 cm = 4 m；Rapid p.1；ElecFreaks p.1 表 Max Range 4m）。
+pub const MAX_RANGE_MM: u16 = 4_000
+/// 无回波高电平 38 ms（Rapid p.2「38ms if no obstacle」）。
+pub const NO_ECHO_US: u32 = 38_000
+/// 等 ECHO 上升沿的超时：10 ms（**本包的选择**，手册没给这个延迟；见文件头）。
+pub const RISE_TIMEOUT_US: u32 = 10_000
+/// 等 ECHO 下降沿的默认超时：45 ms（>38 ms 的无回波宽度，留 7 ms 余量）。
+pub const FALL_TIMEOUT_US: u32 = 45_000
+/// 可配置超时的下限：必须 > 38000µs 才能看到无回波的下降沿。
+pub const MIN_TIMEOUT_US: u32 = 40_000
+/// 可配置超时的上限：100 ms（再大只会让"线被拉死"的故障等更久）。
+pub const MAX_TIMEOUT_US: u32 = 100_000
+/// 建议测量周期 ≥60 ms（ElecFreaks p.2）；驱动不阻塞等待，由调用方保证。
+pub const MEASURE_CYCLE_US: u32 = 60_000
+
+/// 只做**纯换算**：µs → mm（截断到整数毫米；58µs/cm 见文件头）。
+pub fn us_to_mm(width_us: u32) -> u16 {
+  ((width_us * 10u32) / US_PER_CM) as u16
+}
+
+/// 只判不改：宽度 ⇒ 具名状态（`OK` / `OUT_OF_RANGE` / `NO_ECHO`）。
+/// 顺序很重要：先判 38 ms 的无回波，再把"毫米结果"与量程比 —— 否则 38000µs
+/// 会先被当成 6551 mm 的"超量程"，把"没有回波"和"有回波但太远"混为一谈。
+pub fn width_to_status(width_us: u32) -> u8 {
+  let status: u8 = OK
+  if width_us >= NO_ECHO_US {
+    status = NO_ECHO
+  } else {
+    let mm: u16 = us_to_mm(width_us)
+    if mm < MIN_RANGE_MM or mm > MAX_RANGE_MM {
+      status = OUT_OF_RANGE
+    }
+  }
+  status
+}
+
+/// 配置的超时是否合法（0 = 默认值；否则必须在具名区间内）。
+pub fn timeout_ok(t: u32) -> bool {
+  t == 0u32 or (t >= MIN_TIMEOUT_US and t <= MAX_TIMEOUT_US)
+}
+
+/// 实际使用的下降沿超时（`st[ST_TIMEOUT_US]` 已经在 `read` 里先校验过）。
+pub fn timeout_us(st: St) -> u32 {
+  let t: u32 = st[ST_TIMEOUT_US]
+  if t == 0u32 {
+    FALL_TIMEOUT_US
+  } else {
+    t
+  }
+}
+
+/// 测一次距离：触发（高 10µs）→ 等 ECHO 上升沿 → 等下降沿 → 宽度 ⇒ 毫米。
+///
+/// 返回 `OK` 时 `out_mm[OUT_MM]` 是毫米；`NO_ECHO` / `OUT_OF_RANGE` / `BAD_ARG`
+/// **不写 out**。`st[ST_WIDTH_US]` 在两次捕获都成功之后写（失败诊断用）。
+///
+/// 依赖：`echo.capture_edge` 在超时内没有边沿时**点名停机**（语言契约，
+/// 不返回哨兵值）—— 所以"ECHO 一直被拉低/拉高"是运行时故障，不是本包的状态码；
+/// 本包的 `NO_ECHO` 对应的是手册的 **38 ms 高电平**（模块正常输出但没收到回波）。
+pub fn read(trig: Gpio.Output, echo: Timer.Capture, inout st: St, inout out_mm: Out) -> u8 {
+  let status: u8 = OK
+  if not timeout_ok(st[ST_TIMEOUT_US]) {
+    status = BAD_ARG
+  } else {
+    trig.high()
+    busy_wait_us(TRIGGER_US)
+    trig.low()
+    // ① ECHO 的上升沿（任意电平变化；此刻线是低 ⇒ 第一个变化就是上升）。
+    let rise: u32 = echo.capture_edge(RISE_TIMEOUT_US)
+    // ② ECHO 的下降沿 ⇒ 两个时刻相减 = 高电平宽度。
+    let fall: u32 = echo.capture_edge(timeout_us(st))
+    // 两个 `us_since` 都到"现在"，先后关系保证差为正（也避开语言层 `-` 的下溢检查）。
+    let width_us: u32 = us_since(rise) - us_since(fall)
+    st[ST_WIDTH_US] = width_us
+    status = width_to_status(width_us)
+    if status == OK {
+      out_mm[OUT_MM] = us_to_mm(width_us)
+    }
+  }
+  status
+}
+
+// ── 语言级单元测试（`zl test`；全部无硬件）─────────────────────────────────
+// 假从机的给法（`FakeGpio.onewire_wave` 的电平从**高**开始逐段交替）：
+//   `[1, 2000, W, 1000]` = 高 1µs（开机占位）→ 低 2000µs（ECHO 上升前的延迟）
+//   → 高 W（要测的回波）→ 低 1000µs（回空闲）。
+// 测试在释放后**立刻**调 `read`：触发等 10µs 之后才进第一次捕获，此时已经在第 1 段
+// （低），所以第一次捕获到的是 ECHO 的上升沿、第二次是下降沿，宽度恰好是 W。
+
+test "触发脉宽 = 10µs（fake_wait_us 断言）；ECHO 高 580µs ⇒ 10cm = 100mm" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  fake_clock_reset()
+  echo.onewire_wave([1u16, 2_000u16, 580u16, 1_000u16])
+  echo.low()
+  fake_clock_advance_us(1_000u32)
+  echo.high()
+  let st: St = [0u32, 0u32]
+  let out: Out = [7u16]
+  let rc: u8 = read(trig, echo, inout st, inout out)
+  assert rc == OK
+  // ① 触发脉宽就是那一次 busy_wait_us(10)；整次读没有别的等待。
+  assert fake_wait_us(0u32) == 10u32
+  assert fake_waited_us() == 10u32
+  // 触发脚：高→低两次写入、两次切换、最后回到低。
+  assert trig.writes() == 2u32
+  assert trig.transitions() == 2u32
+  assert trig.last() == false
+  // ② 580µs 的高电平 ⇒ 10 cm = 100 mm。
+  assert st[ST_WIDTH_US] == 580u32
+  assert out[OUT_MM] == 100u16
+}
+
+test "多组回波：116/5800/23200µs ⇒ 2/100/400cm = 20/1000/4000mm（含 400cm 上界）" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  let widths: u16[3] = [116u16, 5_800u16, 23_200u16]
+  let wants: u16[3] = [20u16, 1_000u16, 4_000u16]
+  let st: St = [0u32, 0u32]
+  let out: Out = [9u16]
+  let i: u8 = 0u8
+  while i < 3u8 {
+    fake_clock_reset()
+    echo.onewire_wave([1u16, 2_000u16, widths[i], 1_000u16])
+    echo.low()
+    fake_clock_advance_us(1_000u32)
+    echo.high()
+    let rc: u8 = read(trig, echo, inout st, inout out)
+    assert rc == OK
+    assert st[ST_WIDTH_US] == widths[i] as u32
+    assert out[OUT_MM] == wants[i]
+    assert fake_wait_us(0u32) == 10u32
+    i = i + 1u8
+  }
+}
+
+test "无回波：ECHO 高 38000µs（手册 38ms）⇒ NO_ECHO；out 不写、st 记宽度" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  fake_clock_reset()
+  echo.onewire_wave([1u16, 2_000u16, 38_000u16, 1_000u16])
+  echo.low()
+  fake_clock_advance_us(1_000u32)
+  echo.high()
+  let st: St = [0u32, 0u32]
+  let out: Out = [7u16]
+  let rc: u8 = read(trig, echo, inout st, inout out)
+  assert rc == NO_ECHO
+  assert st[ST_WIDTH_US] == 38_000u32
+  assert out[OUT_MM] == 7u16 // 失败不改写
+  assert fake_wait_us(0u32) == 10u32
+}
+
+test "超量程两条：25000µs（>400cm）与 50µs（<2cm）⇒ OUT_OF_RANGE，out 不写" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  let st: St = [0u32, 0u32]
+  let out: Out = [7u16]
+
+  fake_clock_reset()
+  echo.onewire_wave([1u16, 2_000u16, 25_000u16, 1_000u16])
+  echo.low()
+  fake_clock_advance_us(1_000u32)
+  echo.high()
+  let rc: u8 = read(trig, echo, inout st, inout out)
+  assert rc == OUT_OF_RANGE
+  assert st[ST_WIDTH_US] == 25_000u32
+  assert out[OUT_MM] == 7u16
+
+  fake_clock_reset()
+  echo.onewire_wave([1u16, 2_000u16, 50u16, 1_000u16])
+  echo.low()
+  fake_clock_advance_us(1_000u32)
+  echo.high()
+  let rc2: u8 = read(trig, echo, inout st, inout out)
+  assert rc2 == OUT_OF_RANGE
+  assert st[ST_WIDTH_US] == 50u32
+  assert out[OUT_MM] == 7u16
+}
+
+test "BAD_ARG：超时配置 39999 / 100001µs ⇒ BAD_ARG，不碰触发脚、不等待、out 不写" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  fake_clock_reset()
+  let st: St = [39_999u32, 123u32]
+  let out: Out = [7u16]
+  let rc: u8 = read(trig, echo, inout st, inout out)
+  assert rc == BAD_ARG
+  assert trig.writes() == 0u32
+  assert fake_waited_us() == 0u32
+  assert out[OUT_MM] == 7u16
+  assert st[ST_WIDTH_US] == 123u32 // 失败也不写诊断宽度
+
+  st[ST_TIMEOUT_US] = 100_001u32
+  let rc2: u8 = read(trig, echo, inout st, inout out)
+  assert rc2 == BAD_ARG
+  assert trig.writes() == 0u32
+  assert fake_waited_us() == 0u32
+}
+
+test "换算与边界：58µs/cm；115/116/23205/23206 与 37999/38000 的判据" {
+  assert TRIGGER_US == 10u32
+  assert US_PER_CM == 58u32
+  assert MIN_RANGE_MM == 20u16
+  assert MAX_RANGE_MM == 4_000u16
+  assert NO_ECHO_US == 38_000u32
+  assert RISE_TIMEOUT_US == 10_000u32
+  assert FALL_TIMEOUT_US == 45_000u32
+  assert MEASURE_CYCLE_US == 60_000u32
+
+  assert us_to_mm(58u32) == 10u16
+  assert us_to_mm(116u32) == 20u16
+  assert us_to_mm(580u32) == 100u16
+  assert us_to_mm(5_800u32) == 1_000u16
+  assert us_to_mm(23_200u32) == 4_000u16
+  assert us_to_mm(38_000u32) == 6_551u16
+
+  assert width_to_status(58u32) == OUT_OF_RANGE
+  assert width_to_status(115u32) == OUT_OF_RANGE
+  assert width_to_status(116u32) == OK
+  assert width_to_status(23_205u32) == OK
+  assert width_to_status(23_206u32) == OUT_OF_RANGE
+  assert width_to_status(37_999u32) == OUT_OF_RANGE
+  assert width_to_status(38_000u32) == NO_ECHO
+
+  assert timeout_ok(0u32) == true
+  assert timeout_ok(40_000u32) == true
+  assert timeout_ok(39_999u32) == false
+  assert timeout_ok(100_000u32) == true
+  assert timeout_ok(100_001u32) == false
+  assert timeout_us([0u32, 0u32]) == 45_000u32
+  assert timeout_us([40_000u32, 0u32]) == 40_000u32
+}
+
+test "可配置超时生效：st 设 40000µs 时 38000µs 的回波仍测到 ⇒ NO_ECHO" {
+  bind trig = FakeGpio()
+  bind echo = FakeGpio()
+  fake_clock_reset()
+  echo.onewire_wave([1u16, 2_000u16, 38_000u16, 1_000u16])
+  echo.low()
+  fake_clock_advance_us(1_000u32)
+  echo.high()
+  let st: St = [40_000u32, 0u32]
+  let out: Out = [7u16]
+  let rc: u8 = read(trig, echo, inout st, inout out)
+  assert rc == NO_ECHO
+  assert st[ST_WIDTH_US] == 38_000u32
+  assert out[OUT_MM] == 7u16
+  assert fake_wait_us(0u32) == 10u32
+}

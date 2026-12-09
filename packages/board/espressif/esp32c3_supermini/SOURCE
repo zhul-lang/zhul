@@ -1,0 +1,45 @@
+板级包：ESP32-C3 SuperMini 袖珍开发板
+来源：① Espressif ESP32-C3 家族文档（GPIO8 = 板载 LED 的约定）与芯片数据手册的
+        strapping 说明（GPIO9 = BOOT，见 ESP32-C3 datasheet 的 Strapping Pins 一节）；
+      ② 用户实测（他手上就是这块板子：USB-C 直连芯片内置 USB Serial/JTAG、BOOT = GPIO9、
+        板载 LED 在 GPIO8 —— 用户在任务里明确说明，以他的板子为准）；
+      ③ 社区原理图（"ESP32-C3 SuperMini" 的常见版本）供交叉核对。
+      SuperMini 的**官方**原理图与用户指南：**未取得**（Espressif 官方文档里没有
+      "SuperMini" 这个型号 —— 它是第三方板）。这是本包最大的来源缺口。
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用厂商文档与用户实测，见上一行
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处（逐条）
+
+- **USB-C 直连芯片内置 USB Serial/JTAG**：ESP32-C3 内置 USB Serial/JTAG 控制器；
+  这块板上 USB-C 的 D+/D- 直接接芯片的 GPIO18/GPIO19（USB 脚）。所以**一根线**既能供电、
+  又能烧写/看串口（用 `esptool`/`idf.py monitor` 的 USB Serial/JTAG 模式）。
+  来源：用户实测 + ESP32-C3 数据手册的 USB Serial/JTAG 章节。
+- **BOOT = GPIO9**：ESP32-C3 的 strapping 脚之一（数据手册 Strapping Pins 一节）；
+  SuperMini 的 "按住 BOOT → 点 RESET → 松 BOOT" 进入下载模式就是把它拉低。
+  来源：用户实测 + 数据手册。**权威原理图未取得**。
+- **板载 LED 在 GPIO8**：ESP32-C3 家族文档把 GPIO8 列为板载 LED 的常用脚；SuperMini
+  各版本原理图都画在这一脚。**极性**：多数版本低电平点亮（本包按 active_low = true 声明）。
+  来源：厂商文档 + 社区原理图 + 用户实测（若他的板子是高电平点亮，改一行即可）。
+  **未核实**：具体版本的限流电阻与上下拉（要看原理图）。
+- **模组自带 4MB Flash**：SuperMini 各版本均标 4MB；ESP32-C3 裸片无内置 Flash，
+  Flash 在模组封装内。来源：卖家/社区资料（**厂商文档未覆盖这个第三方板**）。
+- **CPU 主频 / 时钟树**：芯片包 `cpu_hz = 160 MHz` 来自厂商产品页，但**切到 160 MHz 的
+  寄存器序列没有来源**（要 TRM 的 SYSTEM/RTC_CNTL 章节）⇒ 本包**不声明 `[clock]`**，
+  芯片包也不实现 `zl_chip_clock_init`。系统时基走 SYSTIMER（XTAL÷2.5），与 CPU 档位无关。
+
+## 本包**故意没有**写的（缺来源，不猜）
+
+- **`[clock]`**：见上（缺 TRM 的时钟章节）。
+- **WS2812 / 彩色 LED**：不确定这块板是不是 WS2812（有些版本是单色 LED）⇒ 不声明协议驱动。
+- **PWM / SPI / I2C 的引脚**：SuperMini 的排针引出 IO0..IO10、IO20、IO21 等，但"哪一脚接了什么"
+  是板级事实；没有原理图就不绑（用户接的是外设，不是板载器件）。
+- **完整的排针引脚表与丝印**：需要这块板的原理图/丝印照片。
+- **板上 LDO / 电源域**：与软件无关，未写。
+
+## 与 ESP32-C3-DevKitM-1 包的差别
+
+DevKitM-1 是 **Espressif 官方板**（有官方用户指南，见 `../esp32c3_devkitm_1/SOURCE`），
+它的板载 RGB LED 是 **WS2812**（GPIO8 数据线），所以那边**不能**按普通 `Gpio.Output` 去点；
+SuperMini 多数版本是普通 LED，所以这边可以声明 `active_low` 的 `Gpio.Output`。
+**两块板的 GPIO8 都引到 LED，但器件种类不同** —— 这正是"板级事实按板写、不能按芯片推"的例子。

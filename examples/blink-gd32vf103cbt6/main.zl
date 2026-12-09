@@ -1,0 +1,25 @@
+// gigadevice/gd32vf103cbt6 的最小真机档示例：把板载 RGB LED 的绿脚按输出用起来
+//（周期任务 + 引脚链路）。
+//
+// 跑法（RISC-V，本机需要带 riscv32 后端的 clang）：
+//   zl build --target zhul/rv32imac --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-gd32vf103cbt6/main.zl
+//
+// 走**板级包** `sipeed/longan_nano`（就像 Arm 那边走 `zhul/bluepill`）：
+//   • 板级 `[clock]`：板载 8MHz 晶振 → 目标主频 8MHz（HXTAL 直连）—— 这颗核的系统时基是
+//     核内 SysTimer（`0xD1000000`），**计数频率 = 核心时钟 / 4**（厂商 `n200_timer.h` 的
+//     `TIMER_FREQ`），没有板级 `[clock]` 就算不出重装值，`zl build` 会在**构建期**点名报错
+//     （E9104）；芯片包用 `ZL_CHIP_REQUIRES_BOARD_CLOCK` 声明了这一点；
+//   • 板级引脚名：绿灯在 **PA1**（板级包的事实，来源见它自己的 SOURCE）。
+// 只 import 板级包：芯片包由它传递依赖进来（一次构建至多一个 chip 包 —— 见 E9132）。
+import "sipeed/longan_nano" as board
+
+periph led: Gpio.Output on board.led_g // 板载 RGB LED 的绿（高电平点亮）
+
+state Beat = {
+  n: u32 = 1
+}
+
+every 100ms {
+  state.n = state.n +% 1
+  led.set(state.n % 2u32 == 0u32)
+}

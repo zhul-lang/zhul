@@ -1,0 +1,265 @@
+# Raspberry Pi RP2350 —— 芯片事实（**每个数字都有出处**，见 SOURCE）
+#
+# 与 `zl svd` 生成的芯片包不同：RP 系列**没有公开的 CMSIS-SVD**，所以这里不能由 SVD 生成。
+# 寄存器表另有一份 `registers.h`（由 `tools/gen-rp-registers.py` 从 pico-sdk 原文机械取名）；
+# 本文件的地址/容量/时钟逐条注在 `source` 与 SOURCE 里。
+
+[chip]
+name          = "raspberrypi/rp2350"
+# 双核 Cortex-M33（RP2350A）与 Hazard3 RISC-V 二选一由镜像里的 IMAGE_DEF 决定；
+# 本包只声明 Arm 侧（`[chip.boot] layout = "rp2350-image-def"` 的块也标了 CPU=ARM）。
+target        = "zhul/cortex-m33"
+cpu           = "cortex-m33"
+has_thumb2    = true
+has_hw_divide = true
+has_fpu       = true
+has_bitband   = false
+
+# XIP：外部 QSPI Flash 的镜像基址（pico-sdk addressmap.h 的 XIP_BASE）。
+flash_origin  = 0x10000000
+# 芯片支持的外部 Flash 上限：数据手册 §1 概览 `Up to 16 MB of external QSPI flash or PSRAM`。
+# **板上焊了多大是板级事实**（Pico 2 = 4 MB，见 packages/board/raspberrypi/pico2）。
+flash_len     = 0x1000000
+
+# SRAM：数据手册 §2.2.3/§5.2 与 pico-sdk addressmap.h 的 SRAM_BASE..SRAM_END。
+# 数据手册说的 520 kB = 512 kB 主区 + 8 kB 的 SRAM8/9（0x20080000..0x20082000）；
+# 这里给的是**连续可用的主区** 512 kB（链接脚本与栈顶都用它）。
+ram_origin    = 0x20000000
+ram_len       = 0x80000
+
+# 出厂额定最高主频（数据手册 §1：`Dual Cortex-M33 or Hazard3 processors at 150 MHz`）。
+# **注意**：`cpu_hz`/`max_sysclk_hz` 是"不许超过"的上限；本次实际跑多少由板级 `[clock]` 决定，
+# 而 Pico 2 的 12 MHz 晶振拿不到正好 150 MHz（12 × 12.5，不是整数倍）—— 见 SOURCE 的「点名缺口」。
+cpu_hz        = 150000000
+max_sysclk_hz = 150000000
+
+# ── 引导契约（RP2350 与 STM32 完全不同，缺了它镜像起不来）────────────────────
+# RP2350 的引导 ROM 自己做一次 best-effort XIP 初始化 ⇒ **不需要**二级引导，
+# 但它要求镜像**前 4 KiB 内有一个合法的 IMAGE_DEF 块**，否则会掉回 BOOTSEL。
+# 出处：RP2350 数据手册 §5.9.5（`Unlike RP2040, there is no requirement for flash binaries
+# to have a checksummed "boot2"...` / `must appear within the first 4 kB`）与 §5.9.5.1 的
+# 20 字节最小 Arm IMAGE_DEF。zl 在链接时按这个布局放 `.zl_image_def` 并在收尾核对。
+[chip.boot]
+layout = "rp2350-image-def"
+source = "RP2350 数据手册 §5.9.5 / §5.9.5.1（前 4 KiB 内需有 IMAGE_DEF；无 boot2 要求）"
+
+# ── 引导 ROM 的**数值契约**（`zl build` 收尾补镜像时读这一段）──────────────────
+# 内核只按这些数干活（`zl_rt` 的 `FlashImageRules`）：以前那 20 字节 IMAGE_DEF 是
+# 写死在 `zl_rt::RP2350_IMAGE_DEF` 里的常量、窗口写死成 4096 —— 换一颗芯片就得改内核。
+#
+# `image_def` 逐字节照抄 **RP2350 数据手册 §5.9.5.1 "Minimum Arm IMAGE_DEF"（Table 503）**：
+#   0..4   d3 de ff ff = PICOBIN_BLOCK_MARKER_START（LE 的 0xffffded3）
+#   4..8   42 01 21 10 = item IMAGE_TYPE、1 字、值 0x1021（EXE + Secure + Arm + RP2350）
+#   8..12  ff 01 ff 01 = item LAST、2 字节大小 0x0001
+#   12..16 0 0 0 0     = 下一个块的相对偏移 = 0（自己成环）
+#   16..20 79 35 12 ab = PICOBIN_BLOCK_MARKER_END（LE 的 0xab123579）
+# **没有显式入口点** ⇒ 引导 ROM 按"镜像起始是一张 Cortex-M 向量表"进入（§5.9.5.1 末段），
+# 这正是本包的镜像布局（向量表在 Flash 起始）。
+[boot.rp]
+boot2_offset     = 0x0
+# 0 = 这颗芯片不需要二级引导（没有 checksummed boot2）
+boot2_len        = 0x0
+vector_offset    = 0x0
+# IMAGE_DEF 必须落在镜像的**前 4 KiB** 内（数据手册 §5.9.5 原文 "within the first 4 kB"）
+image_def_window = 0x1000
+image_def = [0xd3, 0xde, 0xff, 0xff, 0x42, 0x01, 0x21, 0x10, 0xff, 0x01, 0xff, 0x01, 0x00, 0x00, 0x00, 0x00, 0x79, 0x35, 0x12, 0xab]
+checksum         = "none"
+source           = "RP2350 数据手册 §5.9.5（前 4 KiB 内需有 IMAGE_DEF、无 boot2 要求）与 §5.9.5.1 Table 503（20 字节最小 Arm IMAGE_DEF 的逐字节内容）"
+
+# ── ADC 事实（硬件能力；2026-11-02 逐条取证，出处见 SOURCE「## ADC 事实（2026-11-02）」）──
+# 键的语义（C 后端消费约定）：
+#   resolution_bits = 硬件满分辨率（原始码有效位数）；用户要更少时按“取高位、不缩放”处理
+#   raw_align       = 原始码对齐："right" = 有效位在寄存器低位（掩码即可）、"left" = 有效位在高位
+#   continuous      = 硬件是否支持连续转换（CONT / START_MANY / 数字控制器+DMA）；**不表示驱动已实现**
+#   max_clock_hz    = 手册给出的 ADC 时钟上限/固定值
+#   resolution_programmable = 硬件是否有分辨率字段（true = 可编程；false = 固定位宽）
+#   resolution_driver       = 本包驱动已实现按 `resolution_bits` 返回 N 位原始码（`zl_adc_init_pin_ex`）
+#   continuous_driver       = 本包驱动已实现连续转换（缺/false = cgen 必须点名，不许假装支持）
+# **硬件事实缺键 = 未取证**：消费方必须点名 E8002，不许拿别的型号的数值顶上；
+# **驱动能力缺键/false = 本包驱动没实现**：同样点名，不许静默降级成单次/满分辨率。
+[adc]
+resolution_bits = 12      # pico-sdk adc.h L114-118：ADC_RESULT_BITS=_u(0xfff)、RESULT MSB=11/LSB=0
+resolution_programmable = false  # 本芯片 ADC 无分辨率字段（固定位宽）；见 SOURCE「ADC 事实」
+resolution_driver = true        # 驱动已实现 `zl_adc_init_pin_ex`：N<硬件位数时右移取高位
+raw_align = "right"       # 同上 L118（ADC_RESULT_LSB=0）：有效码占 bits[11:0]
+continuous = true         # 同上 L77-84（CS.START_MANY「Continuously perform conversions whilst this bit is 1」）
+continuous_driver = true        # 驱动已实现连续转换（见 SOURCE「ADC 可配分辨率/连续转换」）
+max_clock_hz = 48000000   # RP2350 数据手册 §2.15.3.1 Table 205（p.183）：clk_adc「must run at 48 MHz」
+
+# ── 引脚能力（RP2350A：GPIO0..29）───────────────
+# **`port` 字段是「端口编号」的载体，不是端口名**：代码生成只认 A..H → 0..7
+# （crates/zl/src/main.rs 的那张映射表），其它字母一律当成「没有端口」(0xFF) 并让
+# **所有引脚 glue 都变成空操作**。RP 只有一个 GPIO 端口、编号 0
+# （drivers.h 的 `ZL_PORT_GPIO = 0u`）⇒ 这里写 `port = "A"` 表示编号 0。
+# 修前这两份 chip.toml 写的是 `port = "GPIO"`（'G' → 0xFF）⇒ `led.set()`、
+# `bus.write()` 这些调用在真机档**从来没有被生成过**（编得过、上板不动）。
+#
+# **caps 记的是「语言层能绑定」的用法**，不是"该脚在功能表里出现过某个信号"：
+# 语言层一个外设只写一个脚（`I2c.Master on chip.gpioN` = **SCL**、
+# `Spi.Master on chip.gpioN` = **SCK**），SDA / MOSI / MISO 由芯片包按功能表推导。
+# 推导不成立的脚**不给**这个能力（否则用户按 caps 选脚、驱动在编译期点名停机）。
+#
+# 出处：RP2350 数据手册 §1.2.3 Table 3「General Purpose Input/Output (GPIO) Bank 0 Functions」（PDF p.18–20（页脚 17–19））
+#   · I2C0/I2C1：SDA 在**偶数**脚、SCL 在**奇数**脚，相邻两脚同实例
+#     ⇒ 传 SCL 时 SDA = SCL−1（GPIO1/3/5/…/29 共 15 个脚能做 I2C 主机）；
+#     ESP32-C3 的"SDA = SCL+1"在 RP 上会跨到另一个实例，**不成立**。
+#   · SPI0/SPI1：每个实例的 RX/CSn/SCK/TX 是四脚一组；传 SCK 时要求
+#     SCK+1 = 同实例 TX（MOSI）、SCK+2 = 同实例 RX（MISO）⇒ 只有
+#     GPIO2 / 10 / 18 / 26 满足（GPIO6/14/22 的 SCK+2 落到另一实例的 RX）。
+#   · ADC：只有 GPIO26..29（AINSEL 0..3）。
+#   · **保留脚**：RP 的 QSPI（Flash）与 USB 是**独立引脚**，不在 GPIO0..29 里
+#     ⇒ 这 30 个脚里没有"保留脚"，不需要排除谁。
+#
+# QFN-80（RP2350B）的 GPIO30..47 / AINSEL 0..7 / 温度 = 8 **不在本包范围内**（本包只做
+# RP2350A 的 30 根脚）⇒ 这里没有 gpio30..47 的条目，也没有它们的 caps。
+[pin.gpio0]
+port = "A"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart"]
+
+[pin.gpio1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "I2c.Master"]
+
+[pin.gpio2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+
+[pin.gpio3]
+port = "A"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+
+[pin.gpio4]
+port = "A"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.gpio5]
+port = "A"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+
+[pin.gpio6]
+port = "A"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio7]
+port = "A"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio8]
+port = "A"
+bit = 8
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio9]
+port = "A"
+bit = 9
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio10]
+port = "A"
+bit = 10
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Spi.Master"]
+
+[pin.gpio11]
+port = "A"
+bit = 11
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio12]
+port = "A"
+bit = 12
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio13]
+port = "A"
+bit = 13
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio14]
+port = "A"
+bit = 14
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio15]
+port = "A"
+bit = 15
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio16]
+port = "A"
+bit = 16
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio17]
+port = "A"
+bit = 17
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+# GPIO18 是 Pico 2 的默认 SPI0 SCK（pico-sdk boards/pico2.h 的 PICO_DEFAULT_SPI_SCK_PIN）
+[pin.gpio18]
+port = "A"
+bit = 18
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Spi.Master"]
+
+[pin.gpio19]
+port = "A"
+bit = 19
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio20]
+port = "A"
+bit = 20
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio21]
+port = "A"
+bit = 21
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio22]
+port = "A"
+bit = 22
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.gpio23]
+port = "A"
+bit = 23
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio24]
+port = "A"
+bit = 24
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+# GPIO25：Pico / Pico 2 的板载 LED（pico-sdk 的 PICO_DEFAULT_LED_PIN = 25）
+[pin.gpio25]
+port = "A"
+bit = 25
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master"]
+
+[pin.gpio26]
+port = "A"
+bit = 26
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Spi.Master", "Adc"]
+
+[pin.gpio27]
+port = "A"
+bit = 27
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Adc"]
+
+[pin.gpio28]
+port = "A"
+bit = 28
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Adc"]
+
+[pin.gpio29]
+port = "A"
+bit = 29
+caps = ["Gpio.InputPullDown", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "I2c.Master", "Adc"]

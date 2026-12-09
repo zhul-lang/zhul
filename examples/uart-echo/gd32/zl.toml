@@ -1,0 +1,15 @@
+# GD32VF103CBT6 版串口自检固件的清单（与上层 UNO 版分开放：两份固件的芯片包不同，
+# 合在一个清单里会让 `zl build` 提示“声明了芯片包但没被 import”）。
+[package]
+name        = "examples/uart-echo-gd32"
+version     = "0.1.0"
+kind        = "app"
+description = "GD32VF103CBT6 串口自检固件：USART0 逐字节回显（RX 中断 + 128 B 环）+ TICK 节拍（H9）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["gd32vf103", "riscv", "uart", "usart0", "selftest"]
+
+[dependencies]
+"gigadevice/gd32vf103cbt6_core" = { path = "../../../packages/board/gigadevice/gd32vf103cbt6_core" }
+"gigadevice/gd32vf103cbt6" = { path = "../../../packages/chip/gigadevice/gd32vf103cbt6" }

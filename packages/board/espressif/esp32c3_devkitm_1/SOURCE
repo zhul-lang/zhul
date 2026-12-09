@@ -1,0 +1,39 @@
+板级包：Espressif ESP32-C3-DevKitM-1 开发板
+来源：Espressif 官方用户指南
+      https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c3/esp32-c3-devkitm-1/user_guide.html
+      （模组：ESP32-C3-MINI-1 / MINI-1U，片上封装内 4MB Flash；文档许可：Espressif Documentation License）
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用厂商文档，见上一行
+生成：手写（板级事实不能从 SVD 生成）
+
+## 板级事实与出处
+
+- **GPIO8 = 板载 RGB LED**：用户指南 Key Components 一节原文
+  "RGB LED — Addressable RGB LED, driven by GPIO8."；J3 排针表第 6 脚写
+  "IO8 I/O/T GPIO8 [2] , RGB LED"（[2] 指该脚还用于其他功能）。
+- **GPIO9 = BOOT 按键**：用户指南 Key Components 的 "Boot Button — Download button.
+  Holding down Boot and then pressing Reset initiates Firmware Download mode…"；
+  J3 排针表第 5 脚为 "IO9"。**这一条的"按键与 GPIO9 的对应"来自该板原理图的常见接法，
+  我拿到的是用户指南（未含原理图 PDF）** —— 若要与 GPIO9 之外的引脚区分，需要
+  ESP32-C3-DevKitM-1 原理图原文。
+- **模组自带 4MB Flash**：用户指南原文 "They both have a flash of 4 MB, integrated
+  inside the chip's package."（影响 §4.4 的"物理容量"层；芯片包不固定它，本包也不写容量）。
+
+## 本包**故意没有**写的（缺来源，不猜）
+
+- **`[clock]`（CPU 主频 / 时钟树）**：芯片包里 `cpu_hz = 160 MHz` 来自厂商产品页，但
+  **把 CPU 从复位默认时钟切到 160 MHz 的寄存器序列**（SYSTEM / RTC_CNTL 的 PLL 配置）没有来源
+  —— 需要 TRM 的时钟章节。非 Arm 目标一旦声明 `[clock]`，`zl build` 就要求芯片包实现
+  `zl_chip_clock_init`（否则构建期报 E8001）；与其写一个"配了但其实没配"的假实现，
+  本包不声明它。系统时基（SYSTIMER）走 XTAL 40MHz ÷ 固定 2.5 分频 = 16MHz，**与 CPU 主频无关**，
+  所以节拍不受影响（见芯片包 `drivers.h` 的 `ZL_SYSTIMER_CLK_HZ`）。
+- **RGB LED 的驱动**：WS2812 是单总线协议器件，需要时序精确的驱动（未实现）。
+  本包只声明引脚能力；用普通 GPIO 电平 toggle 它不会得到可控颜色。
+- **外设复用（IO_MUX 把 UART/SPI/I2C/PWM 映射到哪些 GPIO）**：芯片包 `caps` 只写数字 GPIO；
+  本包也不绑这些外设（绑了会在链接期报缺驱动符号，点名不静默）。
+- ~~**U0TXD/U0RXD（GPIO21/GPIO20）**：串口驱动未实现 ⇒ 不声明 `Uart` 外设。~~
+  **已过时（2026-10-17）**：芯片包的 UART0 驱动已落地（来源：esp-idf `io_mux_reg.h` 的
+  `FUNC_U0TXD_U0TXD = 0` / `uart_reg.h` 的位号），所以本包**已经**声明
+  `pub periph uart1: Uart on chip.gpio21`。
+- **PWM 的引脚（IO2）**：官方用户指南的 J1/J3 排针表里有 IO2；它**没有**接板载器件，
+  是留给用户外接的（板载 RGB LED 是 WS2812，普通 PWM 点不出可控颜色）⇒ 本包声明
+  `pub periph pwm1: Pwm(hz = 1_000) on chip.gpio2`。

@@ -1,0 +1,20 @@
+# zhul → Wokwi 交付物（主路）：STM32F103C8T6 / Blue Pill 的**裸镜像**。
+#
+# 字段名与取值按官方文档 https://docs.wokwi.com/vscode/project-config ：
+#   [wokwi]  version = 1 ｜ firmware = '<路径>' ｜ elf = '<可选，加速仿真用>'
+# 官方表「STM32 Family」支持的固件类型是 .hex / .bin / .elf（三种我们都产）。
+# 路径相对**本文件所在目录**（不是相对工作区），所以要先生成 fw/：
+#   ./build.sh          # = zl build --release --target thumbv7m-none-eabi + 拷产物
+#
+# Wokwi for VS Code：把 **仓库根目录**（zhul/）作为工作区打开，
+#   F1 → "Wokwi: Select Config File" → 选本文件；或 F1 → "Wokwi: Start Simulator"。
+# wokwi-cli：WOKWI_CLI_TOKEN=... wokwi-cli wokwi/stm32f103c8-bluepill
+#
+# 为什么这里用 .hex 而不是 .bin：HEX 自带地址（类型 04 记录给出 0x0800 段），
+# 装载地址不可能被猜错；.bin 要靠"从 Flash 起始"的约定。
+# 引号用双引号：TOML 里两种写法等价，而仓库自带的 TOML 子集解析器（zl_pkg::parse_toml）
+# 只认双引号 —— 这样这份配置同时能被我们自己的工具与 cargo 测试核到。
+[wokwi]
+version = 1
+firmware = "fw/app.hex"
+elf = "fw/app.elf"

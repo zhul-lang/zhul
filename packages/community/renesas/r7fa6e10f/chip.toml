@@ -1,0 +1,22 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "renesas/r7fa6e10f"
+target = "zhul/cortex-m33"
+cpu = "cortex-m33"
+has_thumb2 = true
+has_hw_divide = true
+has_fpu = true
+has_bitband = false
+
+[community]
+# 社区支持包：只填有出处的字段；缺的一律点名写缺，绝不猜（见 spec/community-packages.json）
+# missing = 本 chip.toml 里**缺出处**的键；unverified = 有值但上游来源不可靠的键
+missing = ["cpu_hz", "flash_len", "flash_origin", "max_sysclk_hz", "pin.*", "ram_len", "ram_origin"]
+importer = "tools/import-cmsis-svd.py"
+svd_url = "https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/Renesas/R7FA6E10F.svd"
+svd_ref = "c65f8551e57c770344d229dcaa0bf838fa29aff4"
+svd_sha256 = "1113f977b22abcf5a98074b7b49a9a3c7c4580b19efb9a4e43413dace62e078e"
+license = "SVD 文件内 <licenseText>：This software is supplied by Renesas Electronics Corporation and is only intended for use with Renesas products."
+unverified = []
+unparsed = []

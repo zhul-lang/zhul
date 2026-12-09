@@ -1,0 +1,23 @@
+// ESP32-C3 **SuperMini** 的最小示例（真机档）。
+//
+// 跑法（RISC-V 需要带 riscv32 后端的 clang）：
+//   zl build --release --target zhul/rv32imc \
+//     --cc /opt/homebrew/opt/llvm/bin/clang examples/blink-supermini/main.zl
+//
+// 与 `blink-c3`（DevKitM-1）的区别在于**板级事实**：SuperMini 的板载 LED 是普通 LED
+// （GPIO8，**低电平点亮**），所以这里用 `active_low = true` 的 `Gpio.Output`；
+// DevKitM-1 的 GPIO8 是 WS2812 的数据线，不能这样点。两块板的差异写在各自包的 SOURCE 里。
+import "espressif/esp32c3_supermini" as board
+
+periph led: Gpio.Output(active_low = true) on board.led1
+
+state Blink = {
+  n: u32 = 0
+  lit: bool = false
+}
+
+every 500ms {
+  state.n = state.n +% 1
+  state.lit = state.lit == false
+  led.set(state.lit)
+}

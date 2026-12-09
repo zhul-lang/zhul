@@ -1,0 +1,22 @@
+[package]
+name = "zl-cgen-avr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "AVR 自研后端（骨架）：把 ZL 的 MIR 最小子集直接编成 AVR 机器码 + 自算 Intel HEX，不依赖 avr-gcc / avr-objcopy"
+
+[dependencies]
+zl-diag.workspace = true
+zl-mir.workspace = true
+zl-pkg.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# 语义测试用：把后端生成的机器码**真跑**一遍（`crates/zl-cgen-avr/tests/semantics.rs`）。
+# 只用 dev-dependency ⇒ 生产构建不引入仿真代码。
+zl-avr-sim = { path = "../zl-avr-sim" }
+# `zl_mir::compile(FileId, src)` 的 spec 级真跑测试要 `FileId`（task-140）。
+zl-text.workspace = true

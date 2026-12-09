@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 版本必须与 rust-toolchain.toml 一致：fmt/clippy 结果依赖工具链版本，
+      # 用浮动的 `stable` 会出现「同一份代码今天绿、换一版 stable 就红」（不可复现门禁）。
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      # 以下门禁需要 target/debug/zl（上一步的 cargo test 会构建它）
+      - run: python3 tools/check-stdlib-methods.py --quiet
+      - run: python3 tools/check-assertions.py
+      - run: python3 tools/check-packages.py --quiet
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验设计文档与规范一致性
+        run: |
+          python3 tools/check-docs.py docs
+          python3 tools/gen-diagnostics.py --check
+          python3 tools/gen-readme-numbers.py --check

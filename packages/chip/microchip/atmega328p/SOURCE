@@ -1,0 +1,737 @@
+# 事实来源（`microchip/atmega328p`）
+
+这个芯片包是**手写**的（AVR 没有 CMSIS-SVD，本仓库也不引 avr-gcc/avr-libc 当构建依赖），
+所以"每个数字从哪来"必须逐条写清。三条规矩与其它芯片包一致：
+
+1. **不猜**：拿不到的（数据手册的几条官方路径回 403）在 §4 点名；
+2. **不套用别的型号**：页大小 / 签名 / 波特率都是本型号的；
+3. **不入库大文件**：数据手册 8.5 MB、指令集手册 1.2 MB，只记 URL + SHA-256 + 页码；
+   小文件（`iom328p.h`、`avrdude.conf.in` 的 m328p 切片）入库在
+   `packages/probe/zhul/avr-stk500/vendor/`（那边 `SOURCE` 有逐文件 SHA-256）。
+
+## 1 硬件事实（chip.toml 里的每个数字）
+
+| 事实 | 值 | 出处 |
+| --- | --- | --- |
+| Flash 容量 | 32768 B（16K words） | 数据手册 **p.1 Features**："32K bytes of in-system self-programmable flash program memory"；§27.5 p.245 同一张表写 "16K words(32K bytes)" |
+| **Flash 页大小** | **128 B（64 words）**，共 **256 页** | 数据手册 **§27.5 Page Size，p.245**：`ATmega328P 16K words(32K bytes) 64 words PC[5:0] 256 PC[13:6] 13` |
+| Flash 起始 | `0x00000000`（哈佛结构，CPU 侧从 0 起算） | 数据手册 §7 Program Memory（复位向量在 0x0000）；`chip.toml` 的 `[boot.stk500] flash_origin` 也写 0 |
+| SRAM | 2048 B @ `0x0100` | 数据手册 **§7.3 p.18**："The first 32 locations address the register file, the next 64 location the standard I/O memory, then 160 locations of extended I/O memory, and the next 1792…" ⇒ 32+64+160 = 256 = **0x0100**；容量 p.1 Features："2Kbytes internal SRAM" |
+| EEPROM | 1024 B | 数据手册 p.1 Features："1Kbytes EEPROM" |
+| 最高主频 | 20 MHz | 数据手册 p.1 Features + `variants` 表（"Fmax=20 MHz"） |
+| 无硬件除法 | `has_hw_divide = false` | 数据手册 p.1 Features："On-chip 2-cycle multiplier"（只有乘法器） |
+| **签名** | `0x1E 0x95 0x0F` | 数据手册 **p.244 Table 27-8**；`avrdude.conf.in` 的 `m328p` 块（`vendor/avrdude-conf-m328p-excerpt.txt`）同样是 `0x1e 0x95 0x0f` |
+| 引脚 PD2 = INT0 | `PD2 (INT0/PCINT18)`（Arduino UNO 的 D2） | 数据手册 **p.3 Figure 1-1 引脚表**；**§13.3.3 p.70 Table 13-9**："PD2 INT0 (external interrupt 0 input) PCINT18 (pin change interrupt 18)"；外部中断总述 **§12 p.53**（"The INT0 and INT1 interrupts can be triggered by a falling or rising edge or a low level"） |
+| 外部中断 INT0 向量 | 向量号 **No.2**（程序地址 0x0002；0 起算向量号 1） | 数据手册 **Table 11-1 p.49**："2 0x0002 INT0 External interrupt request 0"；avr-libc `iom328p.h` 的 `INT0_vect_num 1` 一致 |
+| `EICRA` | 数据地址 **0x69**；`ISC01`=bit1、`ISC00`=bit0（INT0 边沿/电平选择）；**`ISC11`=bit3、`ISC10`=bit2（INT1 边沿/电平选择）**；bit7..4 保留 | 数据手册 **§12.2.1 p.54** 的位表（`(0x69) – – – – ISC11 ISC10 ISC01 ISC00`）+ **Register Summary p.278** |
+| INT0 触发方式 | `ISC01:0` = `00` 低电平 / `01` 任意逻辑变化 / `10` 下降沿 / `11` 上升沿（Table 12-2 p.54；INT0 行在 **p.54**：低电平/任意变化/下降沿/上升沿，边沿检测要求 I/O 时钟；低电平异步） | 数据手册 **§12.2.1 p.54**（"The value on the INT0 pin is sampled before detecting edges. If edge or toggle interrupt is selected, pulses that last longer than one clock period will generate an interrupt…"）+ Table 12-2 p.54 |
+| 外部中断 INT1 向量 | 向量号 **No.3**（程序地址 0x0004；0 起算向量号 2） | 数据手册 **Table 11-1 p.49**："3 0x0004 INT1 External interrupt request 1"；avr-libc `iom328p.h` 的 `INT1_vect_num 2` 一致 |
+| 引脚 PD3 = INT1 | `PD3 (PCINT19/OC2B/INT1)`（Arduino UNO 的 D3） | 数据手册 **p.3 Figure 1-1 引脚表**；**§13.3.3 p.70 Table 13-9**："PD3 INT1 (external interrupt 1 input) OC2B … PCINT19" |
+| INT1 触发方式 | `ISC11:10` = `00` 低电平 / `01` 任意逻辑变化 / `10` 下降沿 / `11` 上升沿 | 数据手册 **§12.2.1 p.54**（"Bit 3, 2 – ISC11, ISC10: Interrupt Sense Control 1 Bit 1 and Bit 0"）+ Table 12-1 p.54 |
+| `EIMSK` | 数据地址 **0x3D**（I/O **0x1D**）；`INT0`=bit0、`INT1`=bit1（写 1 使能；**INT1 见 §12.2.2 p.55 "Bit 1 – INT1"**） | 数据手册 **§12.2.2 p.55**（"Bit 0 – INT0: External Interrupt Request 0 Enable"）+ **Register Summary p.280**（`0x1D (0x3D) EIMSK – – – – – – INT1 INT0`） |
+| `EIFR` | 数据地址 **0x3C**（I/O **0x1C**）；`INTF0`=bit0、**`INTF1`=bit1**；**写 1 清**，执行中断向量时也清；配成低电平中断时恒清 | 数据手册 **§12.2.3 p.55**（"INTF0 becomes set when an edge or logic change on the INT0 pin triggers an interrupt request… The flag is cleared when the interrupt routine is executed. Alternatively, the flag can be cleared by writing a logical one to it. This flag is always cleared when INT0 is configured as a level interrupt."）+ **Register Summary p.280** |
+| PCINT0/1/2 向量 | 向量号 **No.4/5/6**（程序地址 0x0006/0x0008/0x000A；0 起算 3/4/5） | 数据手册 **Table 11-1 p.49**："4 0x0006 PCINT0 Pin change interrupt request 0" / "5 0x0008 PCINT1 …" / "6 0x000A PCINT2 …"；avr-libc `iom328p.h` 的 `PCINT0_vect_num 3` / `PCINT1_vect_num 4` / `PCINT2_vect_num 5` 一致 |
+| `PCICR` | 数据地址 **0x68**（扩展 I/O ⇒ LDS/STS）；bit2..0 = PCIE2..PCIE0（分别使能 PCINT23..16 / PCINT14..8 / PCINT7..0 组） | 数据手册 **§12.2.4 p.56**（"Bit 2 – PCIE2 … Bit 1 – PCIE1 … Bit 0 – PCIE0"）+ **Register Summary p.279**（`(0x68) PCICR – – – – – PCIE2 PCIE1 PCIE0`） |
+| `PCIFR` | 数据地址 **0x3B**（I/O **0x1B**）；bit2..0 = PCIF2..PCIF0；**写 1 清**，执行对应向量时也清 | 数据手册 **§12.2.5 p.56**（"When a logic change on any PCINT23..16 pin triggers an interrupt request, PCIF2 becomes set … The flag is cleared when the interrupt routine is executed. Alternatively, the flag can be cleared by writing a logical one to it."）+ **Register Summary p.280**（`0x1B (0x3B) PCIFR … PCIF2 PCIF1 PCIF0`） |
+| `PCMSK0` | 数据地址 **0x6B**；bit7..0 = PCINT7..0（对应 PB7..PB0） | 数据手册 **§12.2.8 p.57** 位表（`(0x6B) PCINT7 … PCINT0`）+ **Register Summary p.278** |
+| `PCMSK1` | 数据地址 **0x6C**；bit6..0 = PCINT14..8（对应 PC6..PC0），bit7 保留 | 数据手册 **§12.2.7 p.57** 位表（`(0x6C) – PCINT14 … PCINT8`）+ **Register Summary p.278** |
+| `PCMSK2` | 数据地址 **0x6D**；bit7..0 = PCINT23..16（对应 PD7..PD0） | 数据手册 **§12.2.6 p.57** 位表（`(0x6D) PCINT23 … PCINT16`）+ **Register Summary p.278** |
+| PCINT 引脚映射 | PB0..PB7 = PCINT0..7（组 0）、PC0..PC5 = PCINT8..13、PC6 = PCINT14（组 1；PC6 是 RESET 脚，见下）、PD0..PD7 = PCINT16..23（组 2） | 数据手册 **§13.3.1 p.65 Table 13-3**（PB 引脚 PCINT0..7）、**§13.3.2 p.68 Table 13-6**（PC 引脚 PCINT8..14；PC6 = `PC6/RESET/PCINT14`，见 p.69 Table 13-7）、**§13.3.3 p.70-71 Table 13-9**（PD 引脚 PCINT16..23）；p.3 Figure 1-1 引脚表同 |
+| PCINT 语义 | **任意逻辑变化触发、没有极性选择**（`PCMSK` 只选脚、`PCICR` 只使能组）；即使引脚配成输出也会触发；边沿异步检测 | 数据手册 **§12 p.53**（"The pin change interrupt PCI2 will trigger if any enabled PCINT23..16 pin toggles…"；"if enabled, the interrupts will trigger even if the INT0 and INT1 or PCINT23..0 pins are configured as outputs"；"Pin change interrupts on PCINT23..0 are detected asynchronously"）+ **§12.1 p.53**（Figure 12-1 时序） |
+| 完整中断向量表（No.1..26） | `RESET`0x0000 / `INT0`0x0002 / `INT1`0x0004 / `PCINT0`0x0006 / `PCINT1`0x0008 / `PCINT2`0x000A / `WDT`0x000C / `TIMER2_COMPA`0x000E / `TIMER2_COMPB`0x0010 / `TIMER2_OVF`0x0012 / `TIMER1_CAPT`0x0014 / `TIMER1_COMPA`0x0016 / `TIMER1_COMPB`0x0018 / `TIMER1_OVF`0x001A / `TIMER0_COMPA`0x001C / `TIMER0_COMPB`0x001E / `TIMER0_OVF`0x0020 / `SPI_STC`0x0022 / `USART_RX`0x0024 / `USART_UDRE`0x0026 / `USART_TX`0x0028 / `ADC`0x002A / `EE_READY`0x002C / `ANALOG_COMP`0x002E / `TWI`0x0030 / `SPM_READY`0x0032（0 起算向量号 = No.−1） | 数据手册 **Table 11-1 p.49** 逐行抄录（"Vector No. / Program Address / Source / Interrupt Definition"）；avr-libc `iom328p.h` 的 `*_vect_num` 与之一致 |
+| `TIMSK0/1/2`、`TIFR0/1/2` | `TIMSK0=0x6E`（TOIE0=bit0 / OCIE0A=bit1 / OCIE0B=bit2，§14.9.6 p.88）、`TIFR0=0x35`（TOV0=bit0 / OCF0A=bit1 / OCF0B=bit2，§14.9.7 p.88）；`TIMSK1=0x6F` / `TIFR1=0x36`（§15.11.8 p.112 / §15.11.9 **p.113**）；`TIMSK2=0x70` / `TIFR2=0x37`（§17.11.6 p.132 / §17.11.7 p.132）；Register Summary p.278/280 | 数据手册章节页号见左；`TIMSK` 是中断使能、`TIFR` 是标志（写 1 清；执行向量时硬件清对应 flag） |
+| `SREG.I` / `RETI` | SREG 数据地址 0x5F、`I`=bit7（Register Summary p.279）；`RETI` 指令（指令集手册 DS40002198 **p.112**："RETI … sets the I-bit"）；中断响应时硬件清 `I`（数据手册 §6.7 p.15/p.16） | 见左 |
+| 全局中断使能 `SREG.I` | SREG 数据地址 0x5F、`I`=bit7 | 数据手册 **Register Summary p.279**（`0x3F (0x5F) SREG I T H S V N Z C`）；`SEI` 指令见指令集手册 p.127 |
+| 引脚 PD0 / PD1 | `PD0 = RXD`（引脚 2）、`PD1 = TXD`（引脚 3） | 数据手册 **p.3 Figure 1-1 引脚表**："PD0 (RXD/PCINT16)" / "PD1 (TXD/PCINT17)"；UNO 原理图同一行（`(RXD)PD0 2` / `(TXD)PD1 3`） |
+| 引脚 PB5 | `PB5 (SCK/PCINT5)`，Arduino 的 **D13** | 数据手册 p.3；`ArduinoCore-avr/variants/standard/pins_arduino.h:99`（`PB5 (D 13)`）与 `:54`（`LED_BUILTIN 13`） |
+| 引导波特率 | 115200 8N1 | `optiboot.c:397`（`BAUD_RATE 115200L`，入库副本）+ `ArduinoCore-avr/boards.txt:91`（`uno.upload.speed=115200`）；8N1 见 `avrdude-stk500.c:876`（`SERIAL_8N1`） |
+| 引导超时 | 约 1 s（看门狗） | `optiboot.c:108-110`（`WDTTIME`: "Bootloader timeout period, in seconds."） |
+
+**引脚只写十条**（PB5 / PD0 / PD1 / PD2 / PC0 / PC1 / PC2 / PC3 / PC4 / PC5）：其余 I/O 的复用功能要逐条抄数据手册的
+引脚表，本包**不批量编造**；需要时按 §2 的页码补一条写一条。
+
+### 1.1 SPI 的引脚复用（2026-10-30，§6 详述）
+
+`PB5` 的 `Spi.Master` 能力 = 这颗芯片的 **SCK**（语言层一个 `Spi.Master` 只绑一个脚，
+口径见 `packages/chip/raspberrypi/rp2040/chip.toml` 的引脚段注释）。SPI 的另外三条是
+**PB3 = MOSI、PB4 = MISO、PB2 = SS**（数据手册 **p.3 Figure 1-1 引脚表** 与
+**§13.3.1 p.65 Table 13-3**）——它们不在 `chip.toml` 里另开 `[pin.*]`：
+自研 AVR 后端（`crates/zl-cgen-avr` 的 `AvrSpi::atmega328p()`）按本包的
+`vendor/ATmega328P-datasheet.pdf` 逐条给出，页号见 §6。
+
+### 1.2 I²C（TWI）的引脚复用（2026-10-30，§7 详述）
+
+| 引脚 | 复用 | 出处 |
+| --- | --- | --- |
+| **PC5** | `SCL`（2-wire serial bus clock line） | 数据手册 **p.3 Figure 1-1 引脚表**（`PC5 (ADC5/SCL/PCINT13)`）；**§13.3.2 p.68 Table 13-6**（`PC5 … SCL (2-wire serial bus clock line)`） |
+| **PC4** | `SDA`（2-wire serial bus data input/output line） | p.3（`PC4 (ADC4/SDA/PCINT12)`）；**§13.3.2 p.68 Table 13-6**（`PC4 … SDA (2-wire serial bus data input/output line)`） |
+
+语言层一个 `I2c.Master` 只写一个脚、绑的是 **SCL**（PC5）；SDA（PC4）由自研 AVR 后端
+（`crates/zl-cgen-avr` 的 `AvrI2c::atmega328p()`）按本包数据手册推导 —— 两条都在
+`chip.toml` 里标了 `I2c.Master`（`caps` 是**引脚硬件事实**：这两条都是 I²C 引脚），
+但后端只认"绑到 SCL"这一种写法，绑到 PC4 会编译期点名（见 §7.4）。
+
+### 1.3 ADC 通道 → 引脚（2026-10-31，§8 详述）
+
+| 引脚 | ADC 通道 | 出处 |
+| --- | --- | --- |
+| **PC0** | `ADC0` | 数据手册 **p.3 Figure 1-1 引脚表**（`PC0 (ADC0/PCINT8)`）；**§13.3.2 p.68 Table 13-6**（`PC0 ADC0 (ADC input channel 0)`） |
+| **PC1** | `ADC1` | p.3（`PC1 (ADC1/PCINT9)`）；p.68 Table 13-6（`PC1 ADC1`） |
+| **PC2** | `ADC2` | p.3（`PC2 (ADC2/PCINT10)`）；p.68 Table 13-6（`PC2 ADC2`） |
+| **PC3** | `ADC3` | p.3（`PC3 (ADC3/PCINT11)`）；p.68 Table 13-6（`PC3 ADC3`） |
+| **PC4** | `ADC4` | p.3（`PC4 (ADC4/SDA/PCINT12)`）；p.68 Table 13-6（`PC4 ADC4`） |
+| **PC5** | `ADC5` | p.3（`PC5 (ADC5/SCL/PCINT13)`）；p.68 Table 13-6（`PC5 ADC5`） |
+
+### 1.4 PD2（数字 I/O，2026-11-01 补，§9 详述）
+
+| 引脚 | 复用 | 出处 |
+| --- | --- | --- |
+| **PD2** | `INT0` / `PCINT18`；**普通数字 I/O，可配内部上拉** | 数据手册 **p.3 Figure 1-1 引脚表**（`PD2 (INT0/PCINT18)`）；**§13.3.3 p.70 Table 13-9**（`PD2 INT0 (external interrupt 0 input)` / `PCINT18`）；内部上拉见 §9.1 |
+
+`PC6` **不是** ADC 脚：p.68 Table 13-6 写的是 `PC6 RESET (reset pin)`（且当 RESET 用时
+`DDC6/PORTC6/PINC6` 全读 0）。**`ADC6`/`ADC7` 是 32 脚封装上的独立引脚**（p.3 引脚表里
+与 `AVCC`/`AREF` 并列的 `ADC6`/`ADC7`；§23.6.2 p.213 Figure 23-9 的引脚标注）——
+它们不是 `PXn` 端口位，本包的 `[pin.*]`（`port` + `bit`）**表达不了** ⇒ 后端遇到这两条
+通道只能点名（见 §8.5 的未做项）。
+
+## 2 寄存器地址（`[avr.reg]`）
+
+全部取自数据手册的 **Register Summary（p.276-280）**，原表的格式是 `0xIO (0xDATA) NAME`
+（例如 p.280：`0x05 (0x25) PORTB …`）。`chip.toml` 里写的是**数据地址（0xDATA）**：
+
+| 名字 | 数据地址 | 出处 |
+| --- | --- | --- |
+| `PINB` / `DDRB` / `PORTB` | 0x23 / 0x24 / 0x25 | p.280（`0x03/0x04/0x05 (0x23/0x24/0x25)`） |
+| `PIND` / `DDRD` / `PORTD` | 0x29 / 0x2A / 0x2B | p.280（`0x09/0x0A/0x0B`） |
+| `PINC` / `DDRC` / `PORTC` | 0x26 / 0x27 / 0x28 | **§13.4.5-13.4.7 p.73** 的位表（`0x08 (0x28) PORTC` / `0x07 (0x27) DDRC` / `0x06 (0x26) PINC`）；Register Summary **p.280** 同（`0x06/0x07/0x08 (0x26/0x27/0x28)`）——2026-11-01 补（`Gpio.Input*` 要 `PINx`/`DDRx`/`PORTx` 三件套） |
+| `TIFR0` | 0x35 | p.280（`0x15 (0x35) TIFR0`） |
+| `TCCR0A` / `TCCR0B` / `TCNT0` / `OCR0A` / `OCR0B` | 0x44 / 0x45 / 0x46 / 0x47 / 0x48 | p.279（`0x24..0x22 (0x44..0x42)`） |
+| `MCUSR` / `MCUCR` | 0x54 / 0x55 | p.279（`0x34/0x35 (0x54/0x55)`） |
+| `SPL` / `SPH` / `SREG` | 0x5D / 0x5E / 0x5F | p.279（`0x3D/0x3E/0x3F`） |
+| `WDTCSR` | 0x60 | p.279 |
+| `TIMSK0` | 0x6E | p.278（`(0x6E) TIMSK0 … OCIE0B OCIE0A TOIE0`） |
+| `UCSR0A` / `UCSR0B` / `UCSR0C` | 0xC0 / 0xC1 / 0xC2 | p.276（`(0xC0) UCSR0A …`） |
+| `UBRR0L` / `UBRR0H` / `UDR0` | 0xC4 / 0xC5 / 0xC6 | p.276（`(0xC4) UBRR0L` / `(0xC5) UBRR0H` / `(0xC6) UDR0`） |
+| `SPCR` / `SPSR` / `SPDR` | 0x4C / 0x4D / 0x4E | **p.279**（`0x2C (0x4C) SPCR` / `0x2D (0x4D) SPSR` / `0x2E (0x4E) SPDR`）；寄存器章在 §18.5.1-18.5.3 p.140-142 |
+| `TWBR` / `TWSR` / `TWDR` / `TWCR` | **0xB8 / 0xB9 / 0xBB / 0xBC**（数据地址）| **avr-libc `iom328p.h`** 的 `_SFR_MEM8(0xB8/0xB9/0xBB/0xBC)`（仓库内副本 `packages/probe/zhul/avr-stk500/vendor/avr-libc-iom328p.h:678/688/707/717`）；数据手册 **p.276** Register Summary 的 `0xB8 (0xD8) TWBR` 一行里 `0xB8` 才是数据地址；寄存器章 §21.9.1-21.9.4 p.198-200 |
+| `ADCL` / `ADCH` | 0x78 / 0x79 | **p.278**（`(0x78) ADCL` / `(0x79) ADCH`）；寄存器章 **§23.9.3 p.219** |
+| `ADCSRA` | 0x7A | **p.278**（`(0x7A) ADCSRA ADEN ADSC ADATE ADIF ADIE ADPS2 ADPS1 ADPS0`）；寄存器章 **§23.9.2 p.218** |
+| `ADCSRB` | 0x7B | **p.278**（`(0x7B) ADCSRB … ADTS2 ADTS1 ADTS0`）；寄存器章 **§23.9.4 p.220** |
+| `ADMUX` | 0x7C | **p.278**（`(0x7C) ADMUX REFS1 REFS0 ADLAR – MUX3 MUX2 MUX1 MUX0`）；寄存器章 **§23.9.1 p.217** |
+| `DIDR0` | 0x7E | **p.278**（`(0x7E) DIDR0 – – ADC5D ADC4D ADC3D ADC2D ADC1D ADC0D`）；寄存器章 **§23.9.5 p.220** |
+
+**独立第二份对照**：`avr-libc/include/avr/iom328p.h`（入库副本
+`packages/probe/zhul/avr-stk500/vendor/avr-libc-iom328p.h`）——`_SFR_IO8(0x05)` 的
+`PORTB`（:72）、`_SFR_MEM8(0x6E)` 的 `TIMSK0`（:436）、`_SFR_MEM8(0xC6)` 的 `UDR0`（:785），
+与数据手册逐条一致（`_SFR_IO8(n)` 的数据地址 = n + 0x20）。
+
+## 3 中断向量号（`[avr.vec]`）
+
+| 名字 | 向量号 | 出处 |
+| --- | --- | --- |
+| `RESET` | 0 | AVR 的复位向量固定在 0x0000（数据手册 §7 Program Memory） |
+| `TIMER0_OVF` | 16 | `avr-libc/include/avr/iom328p.h:845`（`TIMER0_OVF_vect_num 16`，入库副本） |
+| `USART_RX` | 18 | 同上 `:851`（`USART_RX_vect_num 18`） |
+| `USART_UDRE` | 19 | 同上 `:854`（`USART_UDRE_vect_num 19`） |
+
+## 4 **拿不到的资料（2026-10-20 实测）**
+
+| 想要 | URL | 结果 |
+| --- | --- | --- |
+| ATmega328P 数据手册（官方"产品页"直链） | `https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega328P_Datasheet.pdf` | **403** |
+| 同上（aemDocuments 新路径 DS40002061B） | `https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATmega328P-Data-Sheet-DS40002061B.pdf` | **403** |
+| **AVR061**（STK500 v1 协议原文） | `https://ww1.microchip.com/downloads/en/Appnotes/avr061.pdf` | **403**（详见探针包 `SOURCE` §3） |
+
+⇒ 本包用的是**同内容、可下载**的那份：Atmel **7810D-AVR-01/15**
+`Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf`（8585103 B，
+SHA-256 `fb84858d0b12c695a12b13f0c74b962d81210247d440c7a24c0ed23dfabfdfaf`，
+URL 见探针包 `SOURCE` §2）。**页号引用一律指这份**。
+
+## 5 未取到的许可证声明
+
+`ArduinoCore-avr` 在 `11b9130…` 这个 commit 下**没有** `LICENSE` / `license.txt`（两条 404）
+⇒ 本包**没有入库**它的任何文件，只记 URL + SHA-256 + 行号（§1 表格里那两行），
+且同一事实在数据手册 p.3 引脚表里能独立复核（PB5 / PD0 / PD1 三条）。
+
+## 6 SPI 主机（2026-10-30）
+
+语言层：`spec/stdlib.json` 的 `Spi` 族（`Spi.Master`，方法只有 `transfer` / `write`）。
+实现：`crates/zl-cgen-avr`（`AvrSpi` + `spi_stmt` + `init_hardware` 里的 SPI 段）。
+**真板未验证 ✗**（本包没有接 SPI 从机；下列时序只对过数据手册与机器码形状）。
+
+### 6.1 引脚复用（每型号事实）
+
+| 信号 | 引脚 | 出处 |
+| --- | --- | --- |
+| `SCK` | **PB5** | 数据手册 **p.3 Figure 1-1 引脚表**（`PB5 (SCK/PCINT5)`）；**§13.3.1 p.65 Table 13-3**（`PB5 SCK`）；p.66（"SCK: Master clock output … when the SPI is enabled as a master, the data direction of this pin is controlled by DDB5"） |
+| `MOSI` | **PB3** | p.3（`PB3 (PCINT3/OC2A/MOSI)`）；p.65 Table 13-3（`PB3 MOSI`）；p.66（主机模式下方向由 `DDB3` 控制） |
+| `MISO` | **PB4** | p.3（`PB4 (PCINT4/MISO)`）；p.65 Table 13-3（`PB4 MISO`）；p.66（**主机模式下无论 `DDB4` 如何都固定为输入** ⇒ 不用配） |
+| `SS` | **PB2** | p.3（`PB2 (PCINT2/SS/OC1B)`）；p.65 Table 13-3（`PB2 SS`）；主机模式下方向由 `DDB2` 控制（p.66） |
+
+语言层把 `Spi.Master` 绑在 **SCK** 脚上（`periph spi: Spi.Master(mode = 0, hz = 1_000_000)
+on chip.pb5`）；另外三条由后端按上表推导 —— 所以本包**没有**给 PB2/PB3/PB4 另开 `[pin.*]`
+（§1.1 已说明）：它们的复用事实在上表的页号里，不靠 `[pin.*]` 表达。
+
+### 6.2 寄存器与位（`[avr.reg]` 只放地址，位号在 `crates/zl-cgen-avr`）
+
+| 寄存器 | 数据地址 | 位 | 出处 |
+| --- | --- | --- | --- |
+| `SPCR` | 0x4C | bit7 `SPIE`、bit6 `SPE`、bit5 `DORD`、bit4 `MSTR`、bit3 `CPOL`、bit2 `CPHA`、bit1 `SPR1`、bit0 `SPR0` | **§18.5.1 p.140**（位表 `0x2C (0x4C) SPIE SPE DORD MSTR CPOL CPHA SPR1 SPR0`） |
+| `SPSR` | 0x4D | bit7 `SPIF`、bit6 `WCOL`、bit0 `SPI2X`（bit5..1 保留） | **§18.5.2 p.141**（位表 `0x2D (0x4D) SPIF WCOL – – – – – SPI2X`）；p.142 说明 bit5..1 恒读 0 |
+| `SPDR` | 0x4E | 8 位数据（写 = 启动一次传输；读 = 取接收缓冲） | **§18.5.3 p.142**（"Writing to the register initiates data transmission. Reading the register causes the shift register Receive buffer to be read."） |
+
+**地址**同时见 §2 表；`SPCR/SPSR/SPDR` 都在 0x20..0x60 ⇒ 机器码可用更短的 `IN`/`OUT`。
+
+### 6.3 主机初始化序列（后端发的顺序）
+
+1. `DDRB` 的 `DDB3`（MOSI）与 `DDB5`（SCK）置 1 —— 数据手册 **§18 p.137 的 `SPI_MasterInit`
+   示例**：`DDR_SPI = (1<<DD_MOSI)|(1<<DD_SCK)`，再写 `SPCR`；MISO 不配（p.66：主机模式固定输入，
+   与 `DDB4` 无关）；**SS 不配**（见 §6.6 的未做项）。
+2. `SPSR`：只写 `SPI2X`（bit0）—— 需要 `fosc/2` 这一档时才写；bit7/6 是只读标志（p.141）。
+3. `SPCR` = `SPE(0x40) | MSTR(0x10) | CPOL/CPHA | SPR1:SPR0`；`SPIE=0`（后端**轮询** `SPIF`，
+   不开 SPI 中断）、`DORD=0`（MSB first；p.140："When the DORD bit is written to zero, the MSB
+   of the data word is transmitted first"，而 `spec/stdlib.json` 的 `Spi` 配置没有位序项）。
+
+SPI 模式 0..3 ↔ `CPOL`/`CPHA`（**§18.4 p.139 Table 18-2**）：
+
+| mode | CPOL | CPHA | `SPCR` 里 |
+| --- | --- | --- | --- |
+| 0 | 0 | 0 | 都不置 |
+| 1 | 0 | 1 | `CPHA`（bit2） |
+| 2 | 1 | 0 | `CPOL`（bit3） |
+| 3 | 1 | 1 | `CPOL|CPHA` |
+
+### 6.4 SCLK 分频（**§18.5.1 p.141 Table 18-5**）
+
+| `SPI2X` | `SPR1 SPR0` | SCK |
+| --- | --- | --- |
+| 0 | `00` / `01` / `10` / `11` | `fosc/4` / `/16` / `/64` / `/128` |
+| 1 | `00` / `01` / `10` / `11` | `fosc/2` / `/8` / `/32` / `/64` |
+
+后端取**不超过声明 `hz` 的最快一档**（宁可慢一档，不可超频）；连 `fosc/128` 都比 `hz` 快
+⇒ 编译期 `E8002` 点名，**不静默夹取**。UNO 的 16 MHz 下最慢一档是 125 kHz。
+（`F_CPU` 是**板级**事实，来自板级包 `[clock]`；本芯片包不替板子定。）
+
+### 6.5 单字节传输时序（**§18 p.137 `SPI_MasterTransmit`** + p.136/p.141）
+
+1. 写 `SPDR` = 要发的字节 ⇒ 启动时钟发生（p.136："writing a byte to the SPI data register starts
+   the SPI clock generator"）；
+2. 轮询 `SPSR.SPIF`（bit7）直到置位 —— `SPSR` 的 I/O 地址 0x2D **超出 `SBIS` 的 5 位 A**，
+   所以用 p.137 主机示例的 `in r16,SPSR` + `sbrs r16,SPIF`；
+3. 读 `SPDR` 取 MISO 字节。**这一步不能省**：`SPIF` 只由「先读 `SPSR`（`SPIF` 置位时）
+   再访问 `SPDR`」清掉（**p.141** §18.5.2 原文）；不读 DR 的话下一字节会看到旧标志
+   ⇒ MOSI/MISO 全错位。
+
+长度规则跟语言层一致：`transfer` 取两个缓冲**较短**的那个；长度必须是编译期常量
+（定长 `u8[N]` / 数组字面量 / 字符串字面量）⇒ 逐字节展开，没有指针与运行期循环。
+
+### 6.6 **未做 ✗ / 未验证 ✗**
+
+* **未验证 ✗**：真板（没有接 SPI 从机；MISO 回读、模式/分频的实际波形都没测）——
+  本包与 `crates/zl-cgen-avr` 只保证"寄存器序列与机器码形状对得上数据手册"；
+* **`SS`（PB2）不配**：主机模式下若 `SS` 是输入且被外部拉低，硬件会清 `MSTR`
+  （**§18.3.2 p.139**）。片选/从机选择由应用自己管（本包与后端都没有"片选脚"的
+  语言层表达）；这与数据手册 p.137 的示例一致（示例也只配 MOSI/SCK）；
+* **不做 SPI 中断**（`SPIE`）与从机模式（`SPI.Slave` 不在 `spec/stdlib.json` 里）；
+* **不做任意位序**（`DORD=1`，LSB first）：语言层 `Spi` 配置没有这一项，后端只发 MSB first；
+* **不做运行期长度**（`Buf` / 切片）：AVR 后端还没有通用指针循环。
+
+## 7 I²C（TWI）主机（2026-10-30）
+
+语言层：`spec/stdlib.json` 的 `I2c` 族（`I2c.Master`：`write` / `write_read` / `read` / `probe`，
+配置 `speed = Standard | Fast`）。
+实现：`crates/zl-cgen-avr`（`AvrI2c` 事实 + `i2c_stmt` 状态机 + `init_hardware` 里的 TWI 段）。
+**真板未验证 ✗**（本包没有接 I²C 从机；下面的时序只对过数据手册与机器码形状）。
+
+### 7.1 引脚与上拉（每型号事实）
+
+| 信号 | 引脚 | 出处 |
+| --- | --- | --- |
+| `SCL` | **PC5** | 数据手册 **p.3 Figure 1-1 引脚表**（`PC5 (ADC5/SCL/PCINT13)`）；**§13.3.2 p.68 Table 13-6**（`PC5 … SCL (2-wire serial bus clock line)`） |
+| `SDA` | **PC4** | p.3（`PC4 (ADC4/SDA/PCINT12)`）；**§13.3.2 p.68 Table 13-6**（`PC4 … SDA (2-wire serial bus data input/output line)`） |
+
+* **使能后引脚归 TWI 管**：**§13.3.2 p.68**（"When the TWEN bit in TWCR is set (one) to enable
+  the 2-wire serial interface, pin PC5 is disconnected from the port and becomes the serial clock
+  I/O pin … the pin is driven by an open drain driver with slew-rate limitation"）＋
+  **p.69 Table 13-7**（`PC5/SCL` 与 `PC4/SDA` 的 `PUOE = TWEN`、`PUOV = PORTC5/PORTC4 · PUD`、
+  `DDOE = TWEN`、`DDOV = SCL_OUT/SDA_OUT`）⇒ **`DDRC` 不用配**（方向由 TWI 硬件接管），
+  内部上拉由 `PORTC5/PORTC4` 控制。
+* **上拉是外部硬件**：**§21.2 p.173**（"The only external hardware needed to implement the bus is
+  a single pull-up resistor for each of the TWI bus lines"）＋ **§21.2.2 p.174**（两条线经上拉电阻
+  接正电源；所有 TWI 器件的总线驱动都是开漏/集电极开路 ⇒ wired-AND）。
+* **内部上拉可开，但不保证够**：**§21.5.1 p.179**（"the internal pull-ups in the AVR pads can be
+  enabled by setting the PORT bits corresponding to the SCL and SDA pins … The internal pull-ups
+  can in some systems eliminate the need for external ones"）。上拉阻值随速率/容性负载选，
+  见 **Table 28-7 p.264**（2-wire Serial Bus Requirements，`Rp` 一行按 `fSCL ≤ 100kHz` /
+  `> 100kHz` 分两档）。
+* **后端的选择：不打开内部上拉**（`PORTC5/PORTC4` 保持复位值 0）。理由：手册把每线一个上拉电阻
+  写成**外部硬件要求**（p.173-174），内部上拉只是"某些系统里够用"（p.179）；而语言层
+  `I2c.Master(speed = …)` **没有上拉配置项** ⇒ 后端不替应用静默选一条规范不保证的路。
+* **速率上限**：**p.173 Features**（"Up to 400kHz data transfer speed"）；**Table 28-7 p.264**
+  （`fSCL` 0..400 kHz）。语言层的 `speed` 只有 `Standard`(100 kHz)/`Fast`(400 kHz) 两档
+  （`spec/stdlib.json` 的 `I2c` 配置；两档的 Hz 折算在 MIR：`crates/zl-mir/src/lib.rs` 的
+  `speed = Standard|Fast` ⇒ 100 000/400 000）。
+
+### 7.2 寄存器与位（`[avr.reg]` 只放地址，位号在 `crates/zl-cgen-avr`）
+
+| 寄存器 | 数据地址 | 位 | 出处 |
+| --- | --- | --- | --- |
+| `TWBR` | **0xB8** | `TWBR7..TWBR0`（8 位 SCL 分频值） | **§21.9.1 p.198**（位表 `(0xB8) TWBR7 … TWBR0`；数据地址亦见 avr-libc `_SFR_MEM8(0xB8)`） |
+| `TWSR` | 0xD9 | bit7..3 `TWS7..TWS3`（状态）、bit2 保留、bit1..0 `TWPS1:TWPS0`（预分频） | **§21.9.3 p.200**（位表 `(0xB9) TWS7 … – TWPS1 TWPS0`）；预分频表 **Table 21-8 p.200**（`00`=1、`01`=4、`10`=16、`11`=64） |
+| `TWDR` | 0xDB | `TWD7..TWD0`（发/收的数据字节） | **§21.9.4 p.200**（"In transmit mode, TWDR contains the next byte to be transmitted. In receive mode, the TWDR contains the last byte received."） |
+| `TWCR` | 0xDC | bit7 `TWINT`、bit6 `TWEA`、bit5 `TWSTA`、bit4 `TWSTO`、bit3 `TWWC`、bit2 `TWEN`、bit1 保留、bit0 `TWIE` | **§21.9.2 p.199**（位表 `(0xBC) TWINT TWEA TWSTA TWSTO TWWC TWEN – TWIE`） |
+
+**地址**同时见 §2 表；四个寄存器的数据地址都 **≥ 0x60**（扩展 I/O）⇒ 后端一律用
+`LDS`/`STS`（`IN`/`OUT`/`SBIS`/`SBIC` 都够不到；数据手册 **p.276 Notes 2/4**：
+"When using the I/O specific commands IN and OUT, the I/O addresses 0x00-0x3F must be used" /
+"For the extended I/O space from 0x60-0xFF in SRAM, only the ST/STS/STD and LD/LDS/LDD
+instructions can be used"）。
+
+**没有进 `[avr.reg]` 的两个 TWI 寄存器**：`TWAR`（0xDA，从机地址 + 通用呼叫使能）与
+`TWAMR`（0xDD，从机地址掩码）—— **§21.9.5-21.9.6 p.201** 写明它们"not needed in the master
+modes"；本包与后端只做主机 ⇒ 不加（加一个用不到的地址只会让人以为支持从机）。
+
+### 7.3 SCL 频率与 `TWBR`（**§21.5.2 p.180**）
+
+手册公式（预分频 = `PrescalerValue`，`TWBR` 见上）：
+
+```
+SCL frequency = F_CPU / (16 + 2 · TWBR · PrescalerValue)
+```
+
+后端**固定预分频 = 1**（`TWSR.TWPS1:0 = 00`，Table 21-8 p.200）：4/16/64 只是把 `TWBR`
+的分辨率变粗。然后取**不超过声明速率的最快一档**（实际 SCL 绝不高于声明值，与 SPI 的
+`spi_clock_div` 同一条约定）：
+
+* `TWBR` = 满足 `F_CPU/(16 + 2·TWBR) ≤ hz` 的最小整数，必须 ≤ 255；
+* `F_CPU` 相对 `hz` 太高（连 `TWBR = 255` 的 `F_CPU/526` 都比 `hz` 快）⇒ 编译期 `E8002`
+  点名，**不静默夹取**（夹取会让总线超过额定速率）；
+* UNO 的 16 MHz：`Standard`(100 kHz) ⇒ `TWBR = 72`（16 MHz/160 = 100 kHz）；
+  `Fast`(400 kHz) ⇒ `TWBR = 12`（16 MHz/40 = 400 kHz）。
+
+`F_CPU` 是**板级**事实（来自板级包 `[clock]`，UNO = 16 MHz）；本芯片包不替板子定。
+
+### 7.4 初始化与主机事务时序
+
+初始化（后端发的顺序）：
+
+1. `TWSR` ← `0x00`（只写预分频 `TWPS1:0 = 00` ⇒ 1；`TWS7..TWS3` 是只读状态、bit2 保留，
+   §21.9.3 p.200）；
+2. `TWBR` ← 按 §7.3 算出的值；
+3. `TWCR` ← `TWEN`（bit2，§21.9.2 p.199）。**不开 `TWIE`**（后端轮询 `TWINT`）、
+   `TWSTA/TWSTO` 不置；`TWINT` 写 1 是"清标志并启动"（p.199），这里还没开始事务。
+   **不动 `DDRC`/`PORTC`**（见 §7.1）。
+
+事务时序（**Table 21-2 p.183** 的汇编示例 ＋ §21.7.1 p.184-185 的 7 步）：
+
+| 步骤 | 写什么 | 期望 `TWSR & 0xF8`（预分频已掩掉） | 出处 |
+| --- | --- | --- | --- |
+| 起始 | `TWCR` ← `TWINT\|TWSTA\|TWEN` = **0xA4** | `0x08` START 已发 | p.182（"writing a one to TWINT clears the flag … Immediately after the application has cleared TWINT, the TWI will initiate transmission of the START condition"）；Table 21-3 p.186 |
+| 重复起始 | `TWCR` ← `TWINT\|TWSTA\|TWEN` = 0xA4 | `0x10` | Table 21-3 p.186 / Table 21-4 p.189 |
+| `SLA+W` | `TWDR` ← `(addr7 << 1) \| 0`；`TWCR` ← `TWINT\|TWEN` = **0x84** | `0x18`（ACK）/ `0x20`（NACK ⇒ 停机） | Table 21-3 p.186 |
+| 写数据 | `TWDR` ← 字节；`TWCR` ← 0x84 | `0x28`（ACK）/ `0x30`（NACK ⇒ 停机） | Table 21-3 p.186 |
+| `SLA+R` | `TWDR` ← `(addr7 << 1) \| 1`；`TWCR` ← 0x84 | `0x40`（ACK）/ `0x48`（NACK ⇒ 停机） | Table 21-4 p.189 |
+| 收数据（非最后） | `TWCR` ← `TWINT\|TWEN\|TWEA` = **0xC4**（回 ACK） | `0x50` | Table 21-4 p.189（"Data byte will be received and ACK will be returned"） |
+| 收数据（最后一字节） | `TWCR` ← 0x84（**不带 `TWEA`** ⇒ 回 NACK） | `0x58` | Table 21-4 p.189 ＋ §21.7.2 p.188（"After the last byte has been received, the MR should inform the ST by sending a NACK after the last received data byte"） |
+| 停止 | `TWCR` ← `TWINT\|TWEN\|TWSTO` = **0x94** | ——（**STOP 之后 `TWINT` 不置位**） | **p.182 Step 7 的注**（"Note that TWINT is NOT set after a STOP condition has been sent"）；`TWSTO` 由硬件自动清零（§21.9.2 p.199） |
+
+补充两条手册要求：
+
+* **`TWDR` 只能在 `TWINT` 为高时写**：**p.185 §21.7.1**（"TWDR must only be written when TWINT
+  is high. If not, the access will be discarded, and the write collision bit (TWWC) will be set
+  in the TWCR register."）—— 后端每个写点都在等过 `TWINT` 之后；
+* **核对状态要把预分频位掩掉**：**§21.9.3 p.200**（"The application designer should mask the
+  prescaler bits to zero when checking the status bits"）—— 后端用 `AND 0xF8`。
+
+**状态码不对怎么办**：AVR 骨架没有联合值的寄存器表示，`I2c` 的
+`Ok | Nack | Timeout | ArbitrationLost` **交不回程序** ⇒ 后端在状态码不等于期望值时跳到
+`__i2c_halt__` **停机**（`RJMP .` 自环），**绝不静默当成功继续**。NACK（`0x20`/`0x30`/`0x48`）、
+仲裁丢失（`0x38`）、总线错误（`0x00`）都走这条。
+
+### 7.5 **未做 ✗ / 未验证 ✗**
+
+* **未验证 ✗**：真板（没有接 I²C 从机；波形、时钟拉伸、上拉阻值全没实测）—— 本包与
+  `crates/zl-cgen-avr` 只保证"寄存器序列与机器码形状对得上数据手册"；
+* **`probe` 未做 ✗**：返回 `bool`，而 AVR 骨架的 `if` 只认 `==`/`!=` 比较（没有 bool 值表达式）
+  ⇒ 用到就 `E8002` 点名，不假装支持；
+* **`match bus.write(…) { Ok => … }` 未做 ✗**：4 变体联合要运行期 tag + 分派（联合值的表示），
+  本轮只做**语句位置**（结果丢弃），失败即停机；
+* **`Timeout` 未做 ✗**：手册没有给 `TWINT` 的超时值，后端等 `TWINT` **没有上界**
+  ⇒ 总线被卡住时 CPU 停在等待环里。不编一个假超时（那会把"卡死"伪装成"按时失败"）；
+* **从机模式未做 ✗**：`TWAR`/`TWAMR`（0xDA/0xDD）不进 `[avr.reg]`（§21.9.5 p.201 写明主机模式不需要）；
+* **TWI 中断未用 ✗**：`TWIE` 不开、轮询 `TWINT`；所以 `[avr.vec]` 不加 TWI 向量；
+* **内部上拉未打开 ✗**：见 §7.1（外部上拉由硬件负责；语言层没有上拉配置项）；
+* **运行期地址未做 ✗**：7 位地址必须是 `0x00..0x7F` 的**编译期常量**（运行期地址要 `<<1`
+  加越界检查，AVR 骨架还没有那条路径）；
+* **多主机只做"检测到仲裁丢失就停机"**：不实现重试/总线恢复（`TWCR.TWSTO` 的从机错误恢复路径
+  是 §21.9.2 p.199 的从机用法，本轮不涉及）。
+
+## 8 ADC 单通道轮询读（2026-10-31）
+
+语言层：`spec/stdlib.json` 的 `AnalogIn` 族（`paths: ["AnalogIn", "Adc"]`，即 `Adc` 与
+`AnalogIn` 同一族；方法只有 `read()`，返回 `ctx` 由上下文定型；配置项是
+`resolution_bits: u32` 与 `continuous: bool`）。
+实现：`crates/zl-cgen-avr`（`AvrAdc` 每型号事实 + `adc_read` 的 lowering +
+`init_hardware` 里的 ADC 段）。
+**真板未验证 ✗**（本包没有接模拟信号源，也没用万用表/逻辑分析仪核对读数与波形；
+下列事实只对过数据手册与机器码形状）。
+
+### 8.1 每型号事实（引脚、通道、参考、预分频）
+
+| 事实 | 取值 | 出处 |
+| --- | --- | --- |
+| 通道 → 引脚 | `PC0..PC5` = `ADC0..ADC5` | 数据手册 **p.3 Figure 1-1 引脚表**＋**§13.3.2 p.68 Table 13-6**（逐条见 §1.3） |
+| 分辨率 / 结果位宽 | **10 位**，`0x000..0x3FF`；右对齐（`ADLAR = 0`）时 `ADCH` 只有 bit1:0 有效 | **§23.1 p.205**（"10-bit resolution"）＋**§23.9.3 p.219**（`ADLAR = 0` 的位图表：`(0x79) – – – – – – ADC9 ADC8` / `(0x78) ADC7 … ADC0`） |
+| 参考电压 | 后端固定 **`AVCC`**（`REFS1:0 = 01`），即 **Table 23-3 p.217** 的 "AVCC with external capacitor at AREF pin" | **Table 23-3 p.217**；§23.2 p.205（"Internal reference voltages of nominally 1.1V or AVCC are provided on-chip"） |
+| `AREF` 外部电容 / `AVCC` 滤波 | **外部硬件要求**：`AVCC` 与 `VCC` 之差不得超 ±0.3V（p.205）；`AVCC` 经 LC（100 nF + 10 µH）接 `VCC`、`AREF` 对地接 100 nF（**§23.6.2 p.212-213 ＋ Figure 23-9 p.213**） | 同上 |
+| ADC 时钟 | **50 kHz .. 200 kHz**（要满分辨率）；从 `F_CPU` 用 `ADPS2:0` 分频得到 | **§23.4 p.208**（"requires an input clock frequency between 50kHz and 200kHz … prescaler … from any CPU frequency above 100kHz"）＋ **Table 23-5 p.219**（`ADPS2:0` = 000/001→2、010→4、011→8、100→16、101→32、110→64、111→128） |
+| 转换时间 | 普通 13 个 ADC 时钟；**上电后第一次 25 个** | **Table 23-1 p.210**（First conversion 25 / Normal single ended 13） |
+| 启动转换 | 写 `ADCSRA.ADSC = 1`；转换中 `ADSC` 读回 1，完成后硬件清零 | **§23.3 p.207**（"writing a logical one to the ADC start conversion bit, ADSC. This bit stays high as long as the conversion is in progress and will be cleared by hardware"）＋ **§23.9.2 p.218** |
+| 读结果顺序 | **必须先读 `ADCL` 再读 `ADCH`**（左对齐且只要 8 位时才可以只读 `ADCH`） | **§23.2 p.206**（"Otherwise, ADCL must be read first, then ADCH, to ensure that the content of the data registers belongs to the same conversion"）＋ **§23.9.3 p.219** |
+| 换通道/参考 | 单次转换模式下**先写 `ADMUX` 再启动**；启动后一个 ADC 时钟内不要再改 `ADMUX` | **§23.5 p.211**（"In single conversion mode, always select the channel before starting the conversion"）＋ §23.5.1 p.211 |
+| 第一次转换结果 | 上电/切换参考后的**第一个结果可能不准，手册建议丢弃** | **§23.4 p.208**（"If not stabilized, the first value read after the first conversion may be wrong"）＋ **§23.5.2 p.211**（"The first ADC conversion result after switching reference voltage source may be inaccurate, and the user is advised to discard this result"） |
+| `PRADC` | 复位值是 0（ADC **不在**省电关断态）；§23.2 p.205 要求"写 0 使能" | **§23.2 p.205**；`PRR` 的复位值 0 见 **p.279 Register Summary**（`(0x64) PRR PRTWI PRTIM2 … PRADC`） |
+| 数字输入缓冲 | 该 ADC 脚不用数字输入时，`DIDR0.ADCnD = 1` 可关掉数字输入缓冲省电；`ADC6`/`ADC7` **没有**数字输入缓冲 | **§23.9.5 p.220** |
+
+### 8.2 寄存器与位（`[avr.reg]` 只放地址，位号在 `crates/zl-cgen-avr`）
+
+| 寄存器 | 数据地址 | 位 | 出处 |
+| --- | --- | --- | --- |
+| `ADMUX` | 0x7C | bit7:6 `REFS1:0`、bit5 `ADLAR`、bit4 保留、bit3:0 `MUX3:0` | **§23.9.1 p.217**（`(0x7C) REFS1 REFS0 ADLAR – MUX3 MUX2 MUX1 MUX0`） |
+| `ADCSRA` | 0x7A | bit7 `ADEN`、bit6 `ADSC`、bit5 `ADATE`、bit4 `ADIF`、bit3 `ADIE`、bit2:0 `ADPS2:0` | **§23.9.2 p.218** |
+| `ADCSRB` | 0x7B | bit6 `ACME`、bit2:0 `ADTS2:0`（本后端**不写**它：ADATE = 0，单次转换） | **§23.9.4 p.220** |
+| `ADCL` / `ADCH` | 0x78 / 0x79 | 10 位结果（右对齐：`ADCL` = ADC7..ADC0，`ADCH` = ADC9..ADC8） | **§23.9.3 p.219** |
+| `DIDR0` | 0x7E | bit5:0 `ADC5D..ADC0D` | **§23.9.5 p.220** |
+
+**地址**同时见 §2 表；六个的数据地址都 **≥ 0x60**（扩展 I/O）⇒ 后端一律 `LDS`/`STS`
+（`IN`/`OUT`/`SBIS`/`SBIC` 都够不到；数据手册 **p.278 Notes 4**）。
+`ADCSRB` 虽然进了 `[avr.reg]`（地址是芯片事实，与 ADC 章一起登记），但本后端**不写它**：
+`ADATE = 0`（单次转换）；自动触发/自由运行没做，见 §8.5。
+
+**本包没有进 `[avr.reg]` 的模拟外设寄存器**：`DIDR1`（0x7F，模拟比较器的数字输入禁止）
+与 `ACSR`（0x50，模拟比较器控制/状态）—— 本后端不做模拟比较器，加一个用不到的地址
+只会让人以为支持它（与 §7.2 不加 `TWAR`/`TWAMR` 同一条规矩）。
+
+### 8.3 后端发的初始化序列（`crates/zl-cgen-avr` 的 `init_hardware`）
+
+1. `DIDR0` ← `Σ(1 << 通道)`（只对用到的 ADC 通道置 `ADCnD`，关掉数字输入缓冲；
+   **§23.9.5 p.220**："When an analog signal is applied to the ADC5..0 pin and the digital
+   input from this pin is not needed, this bit should be written logic one to reduce power
+   consumption in the digital input buffer"）；
+2. `ADMUX` ← `REFS1:0 = 01`（AVCC，Table 23-3 p.217）｜`ADLAR = 0`（右对齐）｜第一个句柄的 `MUX3:0`；
+3. `ADCSRA` ← `ADEN(0x80)`｜按 §8.4 算出的 `ADPS2:0`（`ADATE = 0`、`ADIE = 0` ⇒
+   **单次转换 + 轮询**，不开 ADC 中断）；
+4. **丢一次转换**（手册建议）：`ADCSRA` ← `ADEN|ADPS|ADSC(0x40)` → 轮询 `ADSC` 自清 →
+   `LDS ADCL` → `LDS ADCH`（两个都读，结果丢弃）。
+   `PRADC` 复位值就是 0（p.279 Register Summary 的 `(0x64) PRR`），所以**不写 `PRR`**：
+   读-改-写它会顺手动到别的外设的省电位。
+
+**为什么参考电压固定 `AVCC`**：语言层 `AnalogIn` 的配置只有 `resolution_bits` 与
+`continuous`（`spec/stdlib.json`），**没有**参考电压项；`AVCC` 是手册列出的、不需要外部
+精密源的那一档（1.1V 档要走 bandgap，第一次结果同样要丢）。这是一个**后端替应用做的
+选择**，写在这里而不是藏在代码里：要用 `AREF`/内部 1.1V 得先给语言层加配置项（见 §8.5）。
+
+### 8.4 ADC 时钟预分频（**§23.4 p.208 + Table 23-5 p.219**）
+
+取**满足 `F_CPU / 分频 ≤ 200 kHz` 的最小分频**（即最快的合规档；`ADPS2:0` 编码见
+Table 23-5 p.219，其中 `000`/`001` 都是 2 分频，后端用 `000`），并要求
+`F_CPU / 分频 ≥ 50 kHz`：
+
+* 16 MHz（UNO）：`/128 = 125 kHz` ⇒ `ADPS2:0 = 111`；
+* 8 MHz：`/64 = 125 kHz` ⇒ `ADPS2:0 = 110`；1 MHz：`/8 = 125 kHz` ⇒ `ADPS2:0 = 011`；
+* `F_CPU` 太高（`/128` 仍 > 200 kHz，即 > 25.6 MHz）或太低（`/2` 仍 < 50 kHz，即 < 100 kHz）
+  ⇒ **编译期 `E8002` 点名**，不静默夹到一个不合规的时钟（那会掉分辨率/超额定）。
+
+`F_CPU` 是**板级**事实（来自板级包 `[clock]`，UNO = 16 MHz）；本芯片包不替板子定。
+
+### 8.5 **未做 ✗ / 未验证 ✗**
+
+* **未验证 ✗**：真板（没有模拟信号源；读数、`ADCL/ADCH` 读序、参考电压档、预分频的
+  实际 ADC 时钟都没测）—— 本包与 `crates/zl-cgen-avr` 只保证"寄存器序列与机器码形状
+  对得上数据手册"；
+* **`resolution_bits` / `continuous` 配置读不到 ✗**：`spec/stdlib.json` 里 `AnalogIn` 有这两个
+  配置项，但 **MIR 的 `Periph` 结构没有对应字段**（`crates/zl-mir/src/ir.rs` 的 `Periph`
+  只有 `hz`/`baud`/`i2c_hz`/`spi_mode`/`debug_target`；`crates/zl-mir/src/lib.rs` 的
+  `lower_periph` 只映射前四个）⇒ **后端无从知道**应用写过它们。本后端因此固定
+  **10 位右对齐 + 单次转换**；要支持 `resolution_bits = 8`（`ADLAR = 1`）或
+  `continuous = true`（`ADATE/ADTS`）得先给 MIR 的 `Periph` 加字段（不在本后端的写入范围）；
+* **内部 1.1V / 外部 `AREF` 参考未做 ✗**：语言层没有参考电压配置项（见 §8.3）；
+* **温度传感器通道未做 ✗**：`MUX = 1000`（ADC8，Table 23-4 p.218）在语言层没有表达
+  （`AnalogIn on chip.<脚>` 只能绑 `PXn` 引脚，温度传感器不是引脚）；
+* **`ADC6`/`ADC7` 未做 ✗**：它们是 32 脚封装的独立引脚（p.3 引脚表 / p.213 Figure 23-9），
+  不是 `PXn` 端口位 ⇒ 本包 `[pin.*]` 与后端的 `(port, bit)` 绑定表达不了；
+* **`ADC` 中断未用 ✗**：`ADIE` 不开、轮询 `ADSC`；所以 `[avr.vec]` 不加 `ADC` 向量
+  （`ADC_vect` 在 `avr-libc/include/avr/iom328p.h` 是向量 21，本包不用它）；
+* **自动触发 / 自由运行未做 ✗**：`ADATE`/`ADTS`（Table 23-6 p.220）没有语言层表达
+  （`continuous = true` 也读不到，见上）；
+* **`main` 与 `every` 同时读 ADC 是危险的**：ADC 是单模块、寄存器共享，`every` 的 Timer0
+  ISR 会打断 `main` 的"启动→轮询→读结果"序列 ⇒ 两个上下文拿到的可能是同一次转换的结果。
+  后端**在做编译期点名**（`E8002`：`main` 与 `every` 都读同一个 ADC），不做互斥/重入保护；
+  把 ADC 读放在**一处**（全在 `main` 或全在 `every` 任务里）是当前契约，见 §8.6；
+* **超时未做 ✗**：手册没给 `ADSC` 的就绪超时值，后端等 `ADSC` 自清**没有上界**
+  ⇒ 模拟输入异常/参考未接时 CPU 会停在等待环里；不编一个假超时。
+
+### 8.6 单次读的时序（`crates/zl-cgen-avr` 的 `adc_read`）
+
+每条 `adc.read()`（只能出现在**值位置**，`let v: u16 = adc.read()`）：
+
+1. `STS ADMUX` ← `REFS1:0 = 01`｜`ADLAR = 0`｜该句柄的 `MUX3:0`（**先选通道再启动**，
+   §23.5 p.211）；
+2. `STS ADCSRA` ← `ADEN|ADPS|ADSC`（整寄存器写，不做读-改-写：`ADIE/ADATE` 本来就是 0，
+   避开 p.218-219 的 "read-modify-write 可能清掉 pending 中断" 那条坑）；
+3. 轮询 `ADCSRA.ADSC`（bit6）自清：`LDS r16,ADCSRA` + `SBRS r16,6` + `RJMP` 回读
+   （`ADCSRA` 数据地址 0x7A 是扩展 I/O，`SBIS` 的 5 位 I/O 地址够不到 ⇒ 与 SPI 等
+   `SPSR.SPIF` 同一写法）；
+4. `LDS r24,ADCL`（低字节）→ `LDS r25,ADCH`（高字节）—— **顺序不能反**（§23.2 p.206）；
+5. 存回目标（`let`/`state` 字段，小端）。
+
+允许的结果类型：**`u16`**（10 位结果的自然宽度）与 **`u32`**（零扩展）。
+`let v: u8 = adc.read()` 会截掉 10 位结果的高 2 位 ⇒ **编译期 `E8002` 点名**，不静默截断。
+语句位置的 `adc.read()`（结果丢弃）与 `match adc.read()`（把标量当联合）同样 `E8002` 点名。
+
+## 9 GPIO 输入：读引脚与内部上拉（2026-11-01）
+
+语言层：`spec/stdlib.json` 的 `Gpio` 族里的 `Gpio.Input`（浮空/三态输入）与
+`Gpio.InputPullUp`（输入 + 内部上拉）；方法 `is_high()` / `is_low()`（`ret: bool`），
+配置 `active_low`（低电平有效）。`Gpio.InputPullDown` 在本芯片上**不支持**（§9.5）。
+实现：`crates/zl-cgen-avr`（`GpioIn` 事实 + `gpio_input_init` + `gpio_read_level`，
+以及 `eval`/`if` 里的 bool 路径）。
+**真板未验证 ✗**（本包没有接按键/外部上拉，也没有示波器/万用表核对引脚电平与上拉电流；
+下列事实只对过数据手册与机器码形状）。
+
+### 9.1 每型号事实（方向、上拉、读引脚）
+
+| 事实 | 取值 | 出处 |
+| --- | --- | --- |
+| 方向位 | `DDxn = 0` ⇒ **输入**；`DDxn = 1` ⇒ 输出 | **§13.2.1 p.59**（"The DDxn bit in the DDRx register selects the direction of this pin. If DDxn is written logic one, Pxn is configured as an output pin. If DDxn is written logic zero, Pxn is configured as an input pin."）；初始化复位值 0 见 **§13.4.3 p.72**（`DDRB` Initial Value 00000000） |
+| **内部上拉** | 输入模式下 `PORTxn = 1` ⇒ **上拉激活**；`PORTxn = 0` ⇒ 三态（Hi-Z）。`{DDxn, PORTxn, PUD} = {0, 1, 0}` 才是"输入 + 上拉" | **§13.2.1 p.59**（"If PORTxn is written logic one when the pin is configured as an input pin, the pull-up resistor is activated. To switch the pull-up resistor off, PORTxn has to be written logic zero or the pin has to be configured as an output pin."）＋ **Table 13-1 p.60**（`0 0 X` ⇒ Input/No/ Tri-state；`0 1 0` ⇒ Input/Yes/"Pxn will source current if ext. pulled low"；`0 1 1` ⇒ Input/No（PUD=1 全局关断）） |
+| 上拉电阻值 | **20 kΩ .. 50 kΩ**（`RPU`） | **§28.2 p.259** DC Characteristics（`I/O pin pull-up resistor RPU 20 50 kΩ`） |
+| 每脚都有可选上拉 | 是（"individually selectable"） | **§13.1 p.58**（"All port pins have individually selectable pull-up resistors with a supply-voltage invariant resistance."） |
+| 全局上拉关断 | `MCUCR.PUD = 1` 会关掉**所有**端口的上拉（即使 `{DDxn, PORTxn} = 0b01`） | **§13.4.1 p.72**（"When this bit is written to one, the pull-ups in the I/O ports are disabled even if the DDxn and PORTxn registers are configured to enable the pull-ups."）；`MCUCR` 数据地址 0x55（§2 表） |
+| **读引脚** | 读 `PINxn` 得到引脚**真实电平**，与 `DDxn` 无关；`PINxn` 只读 | **§13.1 p.58**（"The port input pins I/O location is read only"）＋ **§13.2.4 p.60**（"Independent of the setting of data direction bit DDxn, the port pin can be read through the PINxn register bit."）；`PINxn` 是**同步器**后的值（延迟 ½..1½ 个系统时钟，见 Figure 13-3 p.60） |
+| 读回软件刚写的值 | 需插一条 `nop`（同步器延迟） | **§13.2.4 p.60**（"When reading back a software assigned pin value, a nop instruction must be inserted as indicated in Figure 13-4 on page 61."）——本后端不遇到这种形状（见 §9.6） |
+| 写 `PINxn` 的副作用 | 写 1 会**翻转** `PORTxn`（不依赖 `DDxn`） | **§13.1 p.58** / **§13.2.2 p.60**（"Writing a logic one to PINxn toggles the value of PORTxn, independent on the value of DDRxn."）⇒ 后端**只读** `PINx`、从不写它 |
+| 浮空输入 | 手册建议未用脚**给确定电平**（内部上拉或外部上下拉）；浮空会多耗电 | **§13.2.6 p.62**（"If some pins are unused, it is recommended to ensure that these pins have a defined level… The simplest method to ensure a defined level of an unused pin, is to enable the internal pull-up."） |
+| 休眠时的输入钳位 | 掉电/省电/待机模式下数字输入被 `SLEEP` 钳位（低功耗），外部中断脚除外 | **§13.2.5 p.62** —— 本后端不涉及休眠，登记备查 |
+
+**没有内部下拉**：Table 13-1 p.60 的端口配置表只有 `Pull-up` 一列（没有下拉位）；
+`§13.2.6 p.62` 对未用脚给的办法是"内部上拉"或"**外部**上拉/下拉"⇒ `Gpio.InputPullDown`
+不支持（见 §9.5）。
+
+### 9.2 寄存器与位（`[avr.reg]` 只放地址，位号就是 `n`）
+
+| 寄存器 | 数据地址 | 作用 | 出处 |
+| --- | --- | --- | --- |
+| `PINB` / `PINC` / `PIND` | 0x23 / 0x26 / 0x29 | **只读**：引脚电平（读引脚用它） | **§13.4.4 p.72** / **§13.4.7 p.73** / **§13.4.10 p.73**；Register Summary p.280 |
+| `DDRB` / `DDRC` / `DDRD` | 0x24 / 0x27 / 0x2A | 方向：`DDxn = 0` 输入、`1` 输出 | **§13.4.3 p.72** / **§13.4.6 p.73** / **§13.4.9 p.73** |
+| `PORTB` / `PORTC` / `PORTD` | 0x25 / 0x28 / 0x2B | 输入模式下 `PORTxn = 1` ⇒ 上拉；输出模式下就是驱动电平 | **§13.4.2 p.72** / **§13.4.5 p.73** / **§13.4.8 p.73** |
+| `MCUCR` | 0x55 | bit4 `PUD`（全局关断上拉；**复位值 0**，本后端不写） | **§13.4.1 p.72**（位表 `0x35 (0x55) – BODS BODSE PUD – – IVSEL IVCE MCUCR`） |
+
+`PINx`/`DDRx`/`PORTx` 的数据地址都在 0x23..0x2B（I/O 0x03..0x0B）⇒ `IN`/`OUT`/`SBI`/`CBI`/
+`SBIS`/`SBIC` 都能用（这些位操作指令的 A 只有 5 位，0..31，够到 I/O 0x00..0x1F；数据手册
+p.55/p.119/p.120）。后端用 `CBI DDRx` 配输入、`SBI PORTx` 开上拉、`SBIS/SBIC PINx` 读电平。
+
+### 9.3 后端发的初始化序列（`crates/zl-cgen-avr` 的 `init_hardware`）
+
+对每个输入类句柄（`Gpio.Input` / `Gpio.InputPullUp`）：
+
+1. `CBI DDRx, n`：把该位清 0 ⇒ 输入（**§13.2.1 p.59**）。复位值本来就 0（§13.4.3 p.72），
+   仍**显式写一次**：让"输入"意图与手册动作一一对应，也挡住将来 init 顺序变化时静默停在输出态；
+2. 仅 `Gpio.InputPullUp`：`SBI PORTx, n` ⇒ 上拉激活（**§13.2.1 p.59** + Table 13-1 p.60）。
+   `Gpio.Input` **不写** `PORTx` ⇒ 三态（Table 13-1 p.60 的 `0b00` 行）；
+3. **不写 `MCUCR.PUD`**：复位值 0（§13.4.1 p.72 Initial Value），本骨架从不开它；
+   读-改-写 `MCUCR` 反而会顺手动到 BODS/BODSE 等位。
+
+**为什么先 `CBI DDR` 再 `SBI PORT` 没有切换毛刺**：复位后 `DDRx` 全 0、`PORTx` 全 0
+（§13.4.2/13.4.3 p.72 的 Initial Value）⇒ 引脚本来就处在三态；先把方向保持输入、再开上拉，
+中间没有"输出驱动"状态。手册 §13.2.3 p.60 的切换注意事项针对的是**运行期**在
+输入（带/不带拉）与输出之间切换，本后端只在复位入口配置一次，不涉及。
+
+### 9.4 读引脚（`adc` 之后的第二个"值位置"外设读）
+
+`is_high()` / `is_low()`（`ret: bool`，`spec/stdlib.json` 的 Gpio 方法表）：
+
+1. 读 `PINx` 的对应位（同步器后的真实引脚电平，**§13.2.4 p.60**）；
+2. 出 **0/1**（本骨架的 `bool` 就是 1 字节的 0/1，见 `crates/zl-cgen-avr` 的 `width()`）：
+   ```text
+     LDI  r24, (0 ^ invert)     ; 先假设引脚物理电平 = 0
+     SBIS PINx, n               ; 物理电平 = 1 ⇒ 跳过下一条（RJMP）
+     RJMP Lend                  ; 物理电平 = 0 ⇒ 保持 0^invert
+     LDI  r24, (1 ^ invert)     ; 物理电平 = 1
+   Lend:
+   ```
+   `invert = active_low ^ !want_high`（逻辑电平 = 物理电平 XOR `active_low`；
+   `is_high()` 要逻辑高、`is_low()` 要逻辑低）⇒ **低有效在编译期用交换两个常量实现**，
+   运行期没有额外取反。
+3. `SBIS`/`SBIC` 的 5 位 A 够得到 `PINx` 的 I/O 地址 0x03/0x06/0x09（§9.2）；
+   为什么不用 `IN PINx` + 移位/掩码：位号大时 `IN`+多次移位更长，且 `SBIS` 方案固定 4 个字、
+   不占额外临时寄存器。
+
+`if btn.is_high() { … }` 的条件：先按上面出 0/1 到 `r24`，再 `CPI r24,0` + `BRNE` 判"非 0 即真"
+（本骨架的 `if` 从 2026-11-01 起接受 bool 表达式，不再只认 `==`/`!=`）。
+
+### 9.5 **未做 ✗ / 未验证 ✗**
+
+* **未验证 ✗**：真板（没有按键/外部上拉；引脚电平、上拉电流/阻值、`PINx` 同步器延迟、
+  低有效取反的实物行为都没测）—— 本包与 `crates/zl-cgen-avr` 只保证"寄存器序列与机器码
+  形状对得上数据手册"；
+* **`Gpio.InputPullDown` 未做 ✗**：ATmega328P **没有内部下拉**（Table 13-1 p.60 只有
+  `Pull-up` 一列；§13.2.6 p.62 说未用脚用"内部上拉"或"外部上拉/下拉"）⇒ 后端 `E8002`
+  点名，**不静默当成 `Gpio.Input`**。要用下拉请接外部电阻，语言层写 `Gpio.Input`；
+* **输出类句柄的 `is_high()`/`is_low()` 未做 ✗**：硬件上 `PINx` 与 `DDx` 无关、输出脚也能
+  读回真实电平（§13.2.4 p.60），但本后端把读引脚收敛在 `Gpio.Input*` 句柄上 ⇒
+  `Gpio.Output` 句柄上的读一律 `E8002` 点名（避免"读到的是引脚电平还是上次写的值"混淆）；
+* **`Gpio.Exti` / 边沿中断（task-138，2026-11-xx）**：**AVR 已实现 `Gpio.Exti.edge` 的
+  INT0/PD2 真 ISR**——`EICRA=0x69`（§12.2.1 p.54）、`EIMSK=0x3D`/I/O 0x1D（§12.2.2 p.55）、
+  `EIFR=0x3C`/I/O 0x1C（§12.2.3 p.55，写 1 清）、`[avr.vec] INT0=1`（Table 11-1 p.49 No.2）、
+  引脚 `PD2=INT0`（p.3 / §13.3.3 p.70）；**task-146 再扩 **INT1=PD3**：`[avr.vec] INT1=2`（Table 11-1
+  p.49 No.3，字地址 4）、`EICRA.ISC11:10`=bit3:2（§12.2.1 p.54）、`EIMSK.INT1`=bit1（§12.2.2 p.55）、
+  `EIFR.INTF1`=bit1（§12.2.3 p.55）；**task-150 再扩 PCINT0/1/2 组**：`PCICR=0x68`、
+  `PCIFR=0x3B`（写 1 清）、`PCMSK0/1/2=0x6B/0x6C/0x6D`（§12.2.4-12.2.8 p.56-57）、
+  `[avr.vec] PCINT0/1/2=3/4/5`（Table 11-1 p.49 No.4/5/6）；**仍**：PC6/RESET 未入引脚包（RSTDISBL）、PB6/PB7、PD7 等未入包的引脚（`PCICR`/`PCIFR`/`PCMSK*`
+  未入 `[avr.reg]`）、外部中断优先级/延迟真板验证。以下旧结论仅保留作历史：`PCINT`/`INT0`/`INT1`
+  的中断寄存器（`PCICR`/`PCMSK*` 等）不在 `[avr.reg]`，本后端不做外部中断（与 UART/Timer 之外的中断
+  一致：`[avr.vec]` 只有本后端用到的那几条）；
+* **`Gpio.OpenDrain` 未做 ✗**：ATmega328P 的引脚没有"开漏输出"配置位（推挽由 `DDxn/PORTxn`
+  决定；开漏要靠外部/软件切方向）⇒ 后端 `E8002` 点名（与 §7.5 的 I²C 内部上拉同一类问题）；
+* **`last_write()` 未做 ✗**：C 后端用它做 `toggle` 的历史电平；本后端的 `toggle()` 用
+  `SBIC PINx` 读**真实电平**再翻转（见模块头），没有"上次写入值"的影子寄存器；
+* **`PINx` 写 1 翻转 `PORTxn` 的特性未用**（§13.2.2 p.60）：本后端 `toggle()` 走 `SBIC`+`SBI`/`CBI`；
+* **bool 的 `||`（`BinOp::Or`）与 `~` 未做 ✗**：二元/一元运算表里没有它们（与整数一样点名）；
+  `&&` 走 `BinOp::And`（0/1 上就是逻辑与）；`!` 已做（`x ^ 1`）；
+* **读回刚写的值需要 `nop`（§13.2.4 p.60）未处理 ✗**：同一物理脚不能同时绑输出句柄与输入
+  句柄（HIR `E9011`），所以不会出现"刚 `led.high()` 就在同一指令流里 `btn.is_high()` 读同一脚"
+  的形状；如实登记。
+
+### 9.6 与其它特性的边界
+
+* 输入初始化在**复位入口**完成（`init_hardware`），在 `SEI` 之前 ⇒ 第一次 `is_high()` 之前
+  已经过很多指令周期，不需要 §13.2.4 p.60 的 `nop`（那条针对"刚写完就读"）；
+* `Gpio.Input*` 绑到**复用脚**（如 PD0=RXD、PC5=SCL/ADC5）时：只要没使能对应外设
+  （`RXEN0`/`TWEN`/ADC 的 `DIDR0`），引脚就是普通 GPIO 输入 —— 本包 `[pin.*]` 的 `caps`
+  是引脚硬件事实，一个程序里同一脚不能同时绑两种外设（HIR `E9011`）；
+* `AnalogIn` 的通道脚会置 `DIDR0.ADCnD = 1` 关掉数字输入缓冲（§23.9.5 p.220）——
+  那是 **ADC 句柄**的行为；纯 `Gpio.Input` 绑同一颗脚时本后端**不动** `DIDR0`。
+
+## 10 PWM（Timer1 / Timer0 / Timer2，2026-11-03；Timer0/Timer2 于 2026-11-03 task-46 补）
+
+语言层：`spec/stdlib.json` 的 `Pwm` 族（配置 `hz` / `invert` / `complementary` / `dead_time_ns`，
+方法 `set(percent: u8)`，0–100，`spec/stdlib.md:258`；`set_raw`/`hz`/`enable`/`disable` 仍是
+`pending` ⇒ 未实现）。实现：`crates/zl-cgen-avr`（`AvrPwm` 事实 + `pwm_hz_top`/`pwm8_prescaler`
+推演 + `pwm_set` 下译）。
+**本包给全部 6 个硬件 PWM 脚事实**：Timer1（16 位）PB1=OC1A / PB2=OC1B；
+Timer0（8 位）PD6=OC0A / PD5=OC0B；Timer2（8 位）PB3=OC2A / PD3=OC2B（p.3）。
+**能力（`caps = ["…","Pwm"]`）是"硬件能输出 PWM"的引脚事实**；**是否允许用**由后端按资源
+仲裁决定：Timer0 的 PWM 只有在程序**没有 `every`**（Timer0 溢出中断被当节拍源）时才允许（§10.3）。
+**真板未验证 ✗**（本包没有接示波器/逻辑分析仪核对波形与占空比；`zl-avr-sim` 未建模任何
+PWM 定时器的计数/OC 输出 ⇒ 只有**构建级/寄存器级**证据，没有时序真跑；下列事实只对过
+数据手册与机器码形状）。
+
+### 10.1 每型号事实（引脚 / 定时器）
+
+| 事实 | 取值 | 出处 |
+| --- | --- | --- |
+| Timer1 是 **16 位**定时器/计数器，带两个 PWM 通道 | `OC1A` / `OC1B` | **§15 p.89 起**（§15.1 Features p.89："Two independent Output Compare Units"）＋ **Table 15-5 p.109** 的 WGM 模式表 |
+| `OC1A` 脚 | **PB1**（引脚 15，UNO 的 D9） | **p.3 Figure 1-1 引脚表**：`(PCINT1/OC1A) PB1` |
+| `OC1B` 脚 | **PB2**（引脚 16，UNO 的 D10） | **p.3 Figure 1-1 引脚表**：`(PCINT2/SS/OC1B) PB2` |
+| 其它 PWM 脚 | `OC0A=PD6`、`OC0B=PD5`（Timer0）；`OC2A=PB3`、`OC2B=PD3`（Timer2，`PD3` 也是 `OC2B`） | **p.3 Figure 1-1 引脚表**（`(PCINT22/OC0A/AIN0) PD6`、`(PCINT21/OC0B/T1) PD5`、`(PCINT3/OC2A/MOSI) PB3`、`(PCINT19/OC2B/INT1) PD3`） |
+| OC 输出接管引脚 | 写 `COM1x1:0` 后 OC1x **覆盖**该脚的普通端口功能 | **§15.11.1 p.108**（"If one or both of the COM1A1:0 bits are written to one, the OC1A output overrides the normal port functionality of the I/O pin it is connected to."）；引脚仍要 `DDR=1`（输出，§13.2.1 p.59） |
+
+### 10.2 Fast PWM（WGM13:0 = 14，TOP = ICR1）
+
+* **模式**：Table 15-5 p.109 第 14 行 `1 1 1 0` ⇒ "Fast PWM, ICR1 as TOP, update at BOTTOM,
+  TOV1 set at TOP"；
+* **非反相输出**：OC1x **在 BOTTOM 置位、在比较匹配（TCNT1==OCR1x）时清零**
+  （§15.9.3 p.101："In non-inverting compare output mode, the output compare (OC1x) is cleared
+  on the compare match between TCNT1 and OCR1x, and set at BOTTOM."）；
+* **反相输出**：比较匹配时置位、BOTTOM 时清零（同页下一句）⇒ 就是 COM1x1:0 = `1 1`
+  （Table 15-3 p.108，"inverting mode"）；
+* **频率**：**§15.9.3 p.102 的公式** `fOCnxPWM = fclk_I/O / (N·(1+TOP))`；
+* **预分频 N**：**Table 15-6 p.110** 的 `CS12:0`：`001`=/1、`010`=/8、`011`=/64、`100`=/256、
+  `101`=/1024（`110/111` 是外部 T1 引脚时钟，本后端不用）；
+* **16 位寄存器写入顺序**：`ICR1`/`OCR1x` 高字节先写、低字节后写（共用 8 位 TEMP，
+  §15.3 p.91-93；§15.11.5 p.111 原句 "To ensure that both the high and low bytes are written
+  simultaneously… the access is performed using an 8-bit temporary high byte register (TEMP)"）；
+  本后端按 **H→L** 顺序写。
+* **占空比推演（本后端口径）**：非反相时高电平覆盖"BOTTOM 置位 → 比较匹配清零"，即
+  **高电平 = OCR1x+1 个定时器时钟、周期 = TOP+1 个定时器时钟**（§15.9.3 p.101 的行为 +
+  计数器 0..TOP 的计数范围）。⇒ `OCR = round(percent·(TOP+1)/100) − 1`；
+  **反相时高电平 = (TOP+1) − (OCR+1) = TOP − OCR** ⇒ `OCR = TOP − round(percent·(TOP+1)/100)`；
+* **0 % / 100 % 端点**：比较匹配在 `OCR1x == TOP` 时是特例（§15.11.1 p.108 Table 15-3 注 1：
+  "A special case occurs when OCR1A/OCR1B equals TOP and COM1A1/COM1B1 is set. In this case, the
+  compare match is ignored, but the set or clear is done at TOP."），而 `OCR1x == 0` 又会让
+  "BOTTOM 置位"和"比较匹配清零"撞在同一拍 ⇒ **端点用 OCR 表达会落在歧义区**。
+  本后端 **0 % / 100 % 不用 OCR**：把该通道的 `COM1x` 清 0（OC 断开、脚回到普通 GPIO 输出）、
+  `DDR=1`、`PORTx = 0/1` 直接给出确定电平（`invert` 时两个端点互换）—— 这样端点与中间值
+  都有确定含义（与 Xtensa 后端用 `SIG_OUT_EN=0`+`IDLE_LV` 表达端点同一思路）。
+
+### 10.3 与 `every`（Timer0）的关系
+
+`every` 的节拍源是 **Timer0 溢出中断**（本后端 `[avr.vec] TIMER0_OVF`，见 §3）；
+PWM 用 **Timer1**，两者是**不同定时器**，可以同时使用（Timer0/Timer1 各自独立，§15 p.89-113）。
+**Timer0 的 PWM 引脚（OC0A/OC0B）本后端不接**：Timer0 已被 `every` 用作节拍源（若拿来 PWM
+会和 `every` 抢同一个定时器），而且 Timer0 只有 **8 位**（Table 15-5 p.109 的 WGM 模式在
+Timer0 上只有 8 位 TOP）—— 后端 `E8002` 点名，不静默抢。
+
+### 10.4 `invert` / `complementary` / `dead_time_ns`
+
+| 配置 | 本后端 | 出处 / 口径 |
+| --- | --- | --- |
+| `invert = true` | **实现**：中间占空比用反相 COM 模式（Table 15-3 p.108 `1 1`），0/100 端点交换 `PORTx` 电平 | §15.9.3 p.101（反相模式行为）＋ §15.11.1 p.108 Table 15-3 |
+| `complementary = true` | **`E8002` 点名**（不静默当单路） | Timer1 的两个 OC 通道是**独立**通道（§15.1 p.89 "Two independent Output Compare Units"），不是带死区的互补对；手册 §15 没有死区寄存器（与 Xtensa/C 后端同一口径：没有硬件死区就点名） |
+| `dead_time_ns = …` | **`E8002` 点名**（死区只对互补有意义；硬件也没有死区控制） | 同上；不静默丢弃 |
+
+### 10.2b Timer0（8 位，PD6=OC0A / PD5=OC0B）
+
+| 事实 | 取值 | 出处 |
+| --- | --- | --- |
+| Timer0 是 **8 位**定时器，带两个 PWM 通道 | OC0A / OC0B | **§14 p.74 起**（§14.1 Features）；§14.7 p.78 |
+| `OC0A` 脚 / `OC0B` 脚 | **PD6 / PD5**（引脚 12/11，UNO 的 D6/D5） | **p.3 Figure 1-1**（`(PCINT22/OC0A/AIN0) PD6`、`(PCINT21/OC0B/T1) PD5`） |
+| Fast PWM 模式 | **WGM02:0 = 3**（TOP = 0xFF，BOTTOM→MAX）；非反相 = BOTTOM 置位、比较匹配清零 | **Table 14-8 p.86**；**§14.9.3 p.80**（"TOP is defined as 0xFF when WGM2:0 = 3…In non-inverting compare output mode, the output compare (OC0x) is cleared on the compare match…and set at BOTTOM."） |
+| 频率公式 | `fOCnxPWM = fclk_I/O/(N·256)` | **§14.9.3 p.80** |
+| COM 位（Fast PWM） | `10` = 非反相、`11` = 反相；`00` = 端口断开 | **Table 14-6 p.85**（注 1：OCR0x==TOP 时比较匹配被忽略的特例） |
+| 预分频 `CS02:0` | `001`=/1、`010`=/8、`011`=/64、`100`=/256、`101`=/1024（110/111 外部 T0） | **Table 14-9 p.87** |
+| 寄存器 | `TCCR0A=0x44`、`TCCR0B=0x45`、`TCNT0=0x46`、`OCR0A=0x47`、`OCR0B=0x48`、`TIMSK0=0x6E` | **Register Summary p.279**；位/初值 §14.9.1 p.84 / §14.9.2 p.86 |
+
+**Timer0 已被 `every` 占用**：本后端把 Timer0 溢出中断（`TIMER0_OVF`，芯片包 `[avr.vec]`）
+当 `every` 的节拍源（§3 与 `crates/zl-cgen-avr` 的 Timer0 分支）⇒ **有 `every` 的程序里
+Timer0 PWM 一律 `E8002` 点名**（写清"去用 Timer1/Timer2 或去掉 `every`"）；没有 `every` 时
+Timer0 PWM 允许（真实资源仲裁，见 §10.3）。
+
+### 10.2c Timer2（8 位，PB3=OC2A / PD3=OC2B）
+
+| 事实 | 取值 | 出处 |
+| --- | --- | --- |
+| Timer2 是 **8 位**定时器，带两个 PWM 通道 | OC2A / OC2B | **§17 p.116 起**；§17.7 p.120 |
+| `OC2A` 脚 / `OC2B` 脚 | **PB3 / PD3**（引脚 17/5，UNO 的 D11/D3） | **p.3 Figure 1-1**（`(PCINT3/OC2A/MOSI) PB3`、`(PCINT19/OC2B/INT1) PD3`） |
+| Fast PWM 模式 | **WGM22:0 = 3**（TOP = 0xFF）；非反相 = BOTTOM 置位、比较匹配清零 | **§17.7.3 p.122**（"TOP is defined as 0xFF when WGM2:0 = 3…In non-inverting compare output mode, the output compare (OC2x) is cleared on the compare match …and set at BOTTOM."）；Table 17-8 p.130 |
+| 频率公式 | `fOCnxPWM = fclk_I/O/(N·256)` | **§17.7.3 p.122** |
+| COM 位（Fast PWM） | `10` = 非反相、`11` = 反相；`00` = 端口断开 | **Table 17-3 p.128**（A）/ **Table 17-6 p.129**（B）；两张表注 1 都是 OCR2x==TOP 时比较匹配被忽略的特例 |
+| 预分频 `CS22:0` | `001`=/1、`010`=/8、`011`=/32、`100`=/64、`101`=/128、`110`=/256、`111`=/1024（**没有外部时钟档**） | **Table 17-9 p.131** |
+| 寄存器 | `TCCR2A=0xB0`、`TCCR2B=0xB1`、`TCNT2=0xB2`、`OCR2A=0xB3`、`OCR2B=0xB4`、`ASSR=0xB6`、`TIMSK2=0x70` | **Register Summary p.277 / p.276 / p.278**；位/初值 §17.11.1 p.127 / §17.11.2 p.130 |
+| 同步/异步 | `ASSR.AS2 = 0`（复位值）⇒ 同步 `clk_I/O`；异步模式（32 kHz TOSC）本后端**不用也不写 `ASSR`** | **§17.11.2 p.130-131**（WGM22/CS22:0 描述）、§17.11.6 p.133（TCN2UB 等）；`ASSR` 初值 0 见 p.276 |
+
+### 10.3 与 `every`（Timer0）的仲裁
+
+`every` 的节拍源是 **Timer0 溢出中断**（`TIMER0_OVF`，§3）；`Pwm` 用哪颗定时器由 **OC 脚**
+决定（p.3 引脚表）。仲裁规则（`crates/zl-cgen-avr` 的 `Pwm` 分支，逐条实现）：
+
+* **Timer1 / Timer2 的 PWM 与 `every` 无冲突**（不同定时器）；
+* **Timer0 的 PWM**：程序里**有 `every` 任务** ⇒ `E8002` 点名（"Timer0 已给 `every` 做节拍源；
+  要 PWM 请用 Timer1/Timer2 或去掉 `every`"）；**没有 `every`** ⇒ 允许（Timer0 的 TCCR0A/B
+  只被 PWM 初始化配置）；
+* 同一颗定时器的多个 PWM 通道必须**同频**（ICR1/CS 是整颗定时器共享；Timer0/Timer2 的
+  TOP 固定 0xFF、预分频 `CS` 共享）⇒ 异频 `E8002` 点名；
+* 同一颗定时器同一通道只能有一个 PWM 句柄。
+
+### 10.5 未做 ✗
+
+* **Timer0 PWM（OC0A=PD6 / OC0B=PD5）不做**：8 位 + 已给 `every` 当节拍源；
+* **Timer2 PWM（OC2A=PB3 / OC2B=PD3）不做**：本骨架未接 Timer2（寄存器/预分频/模式都没取证）；
+* **`set_raw` / `hz` / `enable` / `disable` 不做**：`spec/stdlib.json` 里它们是 `pending`
+  （语言层还没定语义）⇒ 点了名也编不过，本后端不猜；
+* **运行期 `percent > 100`**：不夹取，落成 `RJMP .` 自旋停机（AVR 无异常；trap 近似，
+  与 `zl-avr-sim` 的除零/越界同一处理方式）—— **真板未验证 ✗**；
+* **波形时序真跑未做 ✗**：`crates/zl-avr-sim` 只建模 Timer0 溢出中断（没有 Timer1 计数/
+  OC 输出）⇒ 只有构建级（HEX 形状）与寄存器级（sim 执行后读回 Timer1 寄存器）证据；
+* **死区/互补/多定时器 PWM 未做 ✗**。

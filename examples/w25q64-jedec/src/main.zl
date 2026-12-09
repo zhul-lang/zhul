@@ -1,0 +1,25 @@
+// winbond/w25q64 的最小示例：SPI1（PA5/PA6/PA7）+ PB12 作片选，读 JEDEC ID，再等 BUSY 落。
+import "winbond/w25q64" as flash
+import "st/stm32f103c8t6" as chip
+
+periph bus: Spi.Master(mode = 0, hz = 1_000_000) on chip.pa5   // PA5 = SPI1 SCK
+periph fcs: Gpio.Output on chip.pb12                           // PB12 = 片选（普通输出脚）
+// 片选为什么是 PB12 而不是 PA4：PA4 **不在**芯片包的 `[pin.*]` 表里
+// （`packages/chip/st/stm32f103c8t6/chip.toml` 只有 17 个脚），写 `on chip.pa4`
+// 会被点名 `E2001 芯片包没有该引脚`。PB12 是普通 GPIO 输出，接线时把模块的
+// /CS 接到 PB12 即可（SPI1 的 SCK/MISO/MOSI 仍是 PA5/PA6/PA7）。
+
+state S = {
+  id: u8[3] = [0u8, 0u8, 0u8],
+  sr: u8[1] = [0u8],
+  ok: bool = false,
+  code: u8 = 0
+}
+
+every 1s {
+  state.code = flash.verify_jedec(bus, fcs, state.id)
+  state.ok = state.code == flash.OK
+  if state.ok {
+    state.code = flash.wait_ready(bus, fcs, state.sr, flash.POLL_SECTOR)
+  } else { }
+}

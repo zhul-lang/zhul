@@ -1,0 +1,22 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "espressif/esp32c6-lp"
+target = "zhul/rv32imac"
+cpu = "rv32imac"
+has_thumb2 = false
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+
+[community]
+# 社区支持包：只填有出处的字段；缺的一律点名写缺，绝不猜（见 spec/community-packages.json）
+# missing = 本 chip.toml 里**缺出处**的键；unverified = 有值但上游来源不可靠的键
+missing = ["cpu_hz", "flash_len", "flash_origin", "max_sysclk_hz", "pin.*", "ram_len", "ram_origin"]
+importer = "tools/import-cmsis-svd.py"
+svd_url = "https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/c65f8551e57c770344d229dcaa0bf838fa29aff4/data/Espressif/esp32c6-lp.svd"
+svd_ref = "c65f8551e57c770344d229dcaa0bf838fa29aff4"
+svd_sha256 = "8c5081d29f2255d76c1797c79b477fae8a61a2e27183e75c79f1b3ded3cdf72e"
+license = "SVD 文件内 <licenseText>：Copyright 2023 Espressif Systems (Shanghai) PTE LTD Licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this fil"
+unverified = []
+unparsed = []

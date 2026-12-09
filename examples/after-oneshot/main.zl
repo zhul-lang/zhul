@@ -1,0 +1,17 @@
+// after：一次性延时任务（相对启动时刻，非阻塞）。
+// 跑法： zl build --run examples/after-oneshot/main.zy
+import "zhul/bluepill" as board
+
+periph led: Gpio.Output on board.led1
+
+state Boot = {
+  stage: u8 = 0
+}
+
+every 200ms {
+  state.stage = state.stage +% 1
+}
+
+after 500ms {
+  led.set(true)
+}

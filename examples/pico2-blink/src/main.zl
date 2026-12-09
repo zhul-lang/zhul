@@ -1,0 +1,25 @@
+// Pico 2 闪烁：板载 LED（GPIO25）每 500ms 翻转一次。
+//
+// 构建（在**本目录**下跑 —— 产物落在 `target/zl-build/…`）：
+//   zl build --release --target zhul/cortex-m33 src/main.zl
+// 产出 .uf2（只产文件，不复制、不复位）：
+//   zl flash target/zl-build/cortex-m33-release-src-main/app.bin \
+//     --probe ../../packages/probe/zhul/uf2 --chip rp2350
+// 烧录（真板，**未验证** —— 等插上 Pico）：按住 BOOTSEL 插 USB ⇒ 出现大容量盘 ⇒
+//   cp target/zl-build/cortex-m33-release-src-main/app.uf2 /Volumes/<盘名>/
+
+import "raspberrypi/pico2" as board
+
+// 板级名 `board.led` 给出引脚与接线事实（GPIO25、高电平点亮）；应用侧再声明自己的句柄
+periph led: Gpio.Output on board.led
+
+state Blink = {
+  lit: bool = false
+  ticks: u32 = 0
+}
+
+every 500ms {
+  state.lit = if state.lit { false } else { true }
+  state.ticks = state.ticks +% 1
+  led.set(state.lit)
+}

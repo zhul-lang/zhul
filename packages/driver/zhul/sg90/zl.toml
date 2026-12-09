@@ -1,0 +1,10 @@
+# zhul/sg90 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/sg90"
+version     = "0.1.0"
+kind        = "driver"
+description = "SG90（TowerPro 9g 模拟舵机）：角度↔脉宽（500/1500/2400 µs）、50Hz 占空比量化、具名越界错误"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["sg90", "servo", "pwm", "driver"]

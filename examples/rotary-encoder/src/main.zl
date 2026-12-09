@@ -1,0 +1,39 @@
+// examples/rotary-encoder —— alps/rotary_encoder 的最小示例（EC11 类，A=PA0，B=PA1）。
+//
+// 接线（EC11 的典型接法）：
+//   · 公共端 → GND
+//   · A → PA0（Gpio.Input）、B → PA1（Gpio.Input）
+//   · A/B 各经 **5kΩ 外部上拉**到 VCC —— ALPS 的 3ms 抖动规格就是在 R=5kΩ 下给的。
+//     驱动形参是 `Gpio.Input`（任务书要求的形状）；语言层 `Gpio.InputPullUp` 与
+//     `Gpio.Input` **类型不相容**（E3001），所以本示例用外部上拉、引脚声明为 Input。
+//     F103 只有 PA0/PC13 有 InputPullUp 能力，两脚都用内部上拉本来也做不到。
+//
+// 协议：A/B 两相正交，A 上升沿时 B 低 ⇒ delta +1（顺时针），B 高 ⇒ −1（逆时针）。
+// 3ms 去抖窗口：窗口内的 A 上升沿判 `BOUNCED`，delta 不变但计入 `st[ST_BOUNCED]`。
+// 轮询周期 1ms（窗口内 3 个采样点）。
+//
+// **未验证**：真器件 / 真板（本机没有 EC11，也没有逻辑分析仪）。宿主档 7 个测试用
+// 假 GPIO + 假时钟断言正反转、抖动与回绕；真机档只证明能编进固件。
+import "st/stm32f103c8t6" as chip
+import "alps/rotary_encoder" as enc
+
+periph a: Gpio.Input on chip.pa0
+periph b: Gpio.Input on chip.pa1
+
+state S = {
+  // 驱动状态仓（u32[7]；包静态 RAM 0）
+  st: enc.St = 0
+  // 累计步数（i32[1]；下标 DELTA）
+  delta: enc.Delta = [0i32]
+  // 最近一次具名状态 + 两个观测量
+  last: u8 = 0
+  pos: i32 = 0
+  bounces: u32 = 0
+}
+
+every 1ms {
+  let rc: u8 = enc.update(a, b, inout state.st, inout state.delta)
+  state.last = rc
+  state.pos = state.delta[enc.DELTA]
+  state.bounces = state.st[enc.ST_BOUNCED]
+}

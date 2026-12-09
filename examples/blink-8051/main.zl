@@ -1,0 +1,38 @@
+// **STC8H8K64U（8051）自研后端接进 `zl build` 的第一个 ZL 程序**（`docs/22` H3）。
+//
+// 以前 `zl build --target stc/mcs51` 只会收到一句"还没有 ZL→8051 的下译，请用
+// `cargo run -p zl-cgen-8051 --example blink8051`"；现在这条链是：
+//
+//   `.zl` → MIR → `zl_cgen_8051::lower`（8051 IR）→ 机器码 → **我们自己的 Intel HEX**
+//   （`target/zl-build/mcs51-release-blink-8051-main/app.{hex,bin,lst}`）
+//
+// 一个外部工具都不调：本机没有 sdcc，LLVM 也完全没有 8051 后端。
+//
+// 这个程序：P3.4 每约「一圈空转」翻转一次（`toggle()` = 一条 `CPL bit`，`B2 B4`；
+// P3.4 的位地址 = 0xB0 + 4 = 0xB4，STC8H 手册 §10.1 位寻址区 p.834）。
+// **没有精确周期**：本批不支持 `every` 的软件分频（16 位重装上限 2.73 ms），所以用
+// 软件空转做延时；而且工程里没有板级 `[clock]` ⇒ 连"空转一圈多久"都不该声称。
+// 想要精确闪烁要等 8051 的 Timer0 分频下译（H3 的下一批）。
+//
+// 引脚：芯片包 `[pin.p3_4]`（`port = "3"` / `bit = 4`；`zl_pkg::port_index` 把数字端口
+// `"0".."5"` 映射成索引 0..5）。这块最小系统板的 P3.4 有没有 LED **未取证**（手册只给
+// 引脚功能；板子原理图不在库里）⇒ **极性/是否点亮都未验证 ✗**。
+//
+// **未验证 ✗**：本批只到"编译期 + 产物"。STC8H8K64U 的 USB-ISP 烧写链路在 2026-10-20
+// 用**手写的** `blink8051` 验过 INIT/ERASE/WRITE（`zl-stc-usb`），但**这份由 ZL 源码
+// 生成的产物一次都没烧过**，也没有读回能力。
+import "stc/stc8h8k64u" as chip
+
+// P3.4：芯片包 `[pin.p3_4]`（port = "3"、bit = 4）。
+periph led: Gpio.Output on chip.p3_4
+
+fn main() {
+  loop {
+    led.toggle()
+    // 软件空转（本批没有 `every` 分频/时基）：只要求"能编出来并真的在转"
+    let i: u16 = 0
+    while i < 20000u16 {
+      i = i + 1u16
+    }
+  }
+}

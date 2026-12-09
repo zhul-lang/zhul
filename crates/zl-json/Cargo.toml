@@ -1,0 +1,12 @@
+[package]
+name = "zl-json"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "极小 JSON 读写（LSP 协议与 zl.lock 共用）"
+
+[dependencies]
+
+[lints]
+workspace = true

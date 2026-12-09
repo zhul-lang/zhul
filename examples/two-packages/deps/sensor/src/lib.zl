@@ -1,0 +1,19 @@
+// 依赖包：导出常量与函数（`pub` 才对外可见）
+pub const SCALE: u16 = 2
+pub const OFFSET: u16 = 5
+
+fn clamp_hi(v: u16) -> u16 {
+  if v > 100u16 { 100u16 } else { v }
+}
+
+// 非 pub：应用包引用它会报 E2003
+fn hidden() -> u16 {
+  1u16
+}
+
+pub fn adjust(lux: u16) -> u16 {
+  clamp_hi(lux *% SCALE +% OFFSET)
+}
+
+// 导出类型：应用可以用 `sensor.Level`（跨模块类型）
+pub type Level = Dim | Normal | Bright

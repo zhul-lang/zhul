@@ -1,0 +1,12 @@
+[package]
+name        = "ws2812-rgb"
+version     = "0.1.0"
+kind        = "app"
+description = "zhul/ws2812 最小示例：SPI 3 位编码驱动 1 颗 WS2812B（真机档）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"zhul/ws2812"  = { path = "../../packages/driver/zhul/ws2812" }

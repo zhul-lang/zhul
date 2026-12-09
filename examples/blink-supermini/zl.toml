@@ -1,0 +1,12 @@
+# ESP32-C3 SuperMini 示例的清单：板级包以 path 依赖提供（真实项目里来自包平台）。
+[package]
+name        = "examples/blink-supermini"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C3 SuperMini（RISC-V 真机档）示例：板载 LED（GPIO8，低电平点亮）闪 + 串口一行"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+[dependencies]
+"espressif/esp32c3_supermini" = { path = "../../packages/board/espressif/esp32c3_supermini" }

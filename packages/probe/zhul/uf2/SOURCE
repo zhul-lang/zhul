@@ -1,0 +1,180 @@
+# 事实来源
+
+> **当前口径（收尾实测，先看这一段）**：族号**已有权威出处**（第 50 轮）：`raspberrypi/pico-sdk` 的
+> `src/common/boot_uf2_headers/include/boot/uf2.h`（**入库副本** `vendor/pico-sdk-boot-uf2.h`，
+> SHA-256 `51843536e7ae3f05…`）—— `RP2040_FAMILY_ID 0xe48bff56u`（L33）、
+> `RP2350_ARM_S_FAMILY_ID 0xe48bff59u`（L36）、`RP2350_RISCV_FAMILY_ID 0xe48bff5au`（L37）、
+> `RP2350_ARM_NS_FAMILY_ID 0xe48bff5bu`（L38），与 Microsoft UF2 的 `utils/uf2families.json`
+> **逐值一致**；实现里的表 `crates/zl-uf2/src/lib.rs::FAMILIES` 每项都带"文件 + 行号 + 宏名"，
+> 并有一条单测**从上面那份入库原文里解 `#define` 逐项比**（改了哪边都对不上）。
+> **下面按轮次记的过程（第 32/33/34 轮那几段"未确证 / 不许写入常量"）是历史记录，已被第 50/55 轮
+> 与本次收尾取代**；第 34 轮"familyID 按显式输入处理、缺则点名报错、绝不猜默认值"这条纪律**仍然有效**。
+
+## 已确证（Lead 第 32 轮 `curl` 取回并算 SHA-256）
+
+- **UF2 文件格式**：Microsoft UF2 规范 —— `microsoft/uf2` 仓库根 `README.md`
+  - 获取：`https://cdn.jsdelivr.net/gh/microsoft/uf2@master/README.md`（ref = `master`）
+  - 大小 15287 字节；SHA-256 前缀 `61dda8a7a1b8ff6a…`
+  - 已核对要点：块 **512 字节**；`magicStart0 = 0x0A324655`、`magicStart1 = 0x9E5D5157`、`magicEnd = 0x0AB16F30`；
+    `familyID` 位于**偏移 28**（与 `fileSize` 共用该 4 字节，靠 `flags` 的 0x2000 位区分）；payload 上限 476 字节。
+- **交叉验证工具**：官方 `microsoft/uf2` 的 `utils/uf2conv.py`
+  - 获取：`https://cdn.jsdelivr.net/gh/microsoft/uf2@master/utils/uf2conv.py`（ref = `master`）
+  - 大小 12665 字节；SHA-256 前缀 `ad36ba2d61fb2ea3…`
+  - 用法：它**不内置** familyID 表 ⇒ 校验我们生成的 `.uf2` 时要显式传 `-f <familyID>`（见 `familyid = 0x0` 默认值与 `-f` 选项）。
+
+## 未确证（**不许猜，实现前必须补**）
+
+- **RP2040 / RP2350 的 familyID 权威出处**：本轮已排除两条路，均**无匹配**：
+  1. `raspberrypi/pico-sdk@master` 的 `src/rp2350/hardware_regs/include/hardware/regs/addressmap.h`（`grep -i '0xe48bff|family'` 无结果）；
+  2. `microsoft/uf2` 的 `uf2conv.py`（familyID 由命令行传入，文件内无内置表）。
+  - **下一步候选**（未验证）：`raspberrypi/picotool` 仓库里的 family 定义文件（本轮试 `@master/src/main.cpp` 得 **404**，路径待查）；或 pico-sdk 的 picobin 头（`src/common/boot_picobin_headers/…`）。
+  - **在拿到出处之前，UF2 后端不得写入任何 familyID 常量** ✗ —— 要么点名报"缺 familyID 来源"，要么要求调用方显式传入。
+
+## 诚实边界
+
+- **"拖进 BOOTSEL 盘真的能烧"需要一块 Pico/Pico 2**：没有硬件时一律写「未验证：无硬件」。
+- 我们**只产 UF2 文件**，不负责板子的 BOOTSEL 挂载流程。
+
+## 第 33 轮进展：familyID 的线索已收窄（**仍未取到数值定义** ✗）
+
+已确证（`curl` 实测 + SHA-256）：
+- `raspberrypi/pico-sdk@master` 的 **`src/common/boot_picobin_headers/include/boot/picobin.h`**（HTTP 200 ✓ 9192 字节 ✓ SHA-256 前缀 `b9ec52a82d5c1345…`）里有**分区族标志名**：
+  `PICOBIN_PARTITION_FLAGS_ACCEPTS_DEFAULT_FAMILY_RP2040_BITS 0x00004000`、
+  `…_RP2350_ARM_S_BITS 0x00020000`、`…_RP2350_RISCV_BITS 0x00040000`、`…_RP2350_ARM_NS_BITS 0x00080000`
+  ⇒ **族名与数量对得上**（RP2040 / RP2350 三变体）✓ 但这只是**分区标志位**，**不是 familyID 数值** ✗。
+- `raspberrypi/picotool@master` 的 **`main.cpp`**（**仓库根** ✓ 450535 字节 ✓ SHA-256 前缀 `10f28c2e60057d30…`）里有**权威的族名表**：
+  `static const std::map<uint32_t, std::string> family_id_to_name = { {DATA_FAMILY_ID, …}, {ABSOLUTE_FAMILY_ID, …}, {RP2040_FAMILY_ID, …}, … }`（第 151 行起 ✓）
+  且可见 `#define CYW43_FIRMWARE_FAMILY_ID 0xe48bff55u`（第 97 行 ✓）⇒ **ID 属于 `0xe48bff5x` 段** ✓ 但 `RP2040_FAMILY_ID` / `RP2350_*_FAMILY_ID` 的**数值 `#define` 不在 `main.cpp`** ✗（在它 include 的头文件里 ✗ —— 本轮未取到 ✗）。
+- 已排除：`pico-sdk` 的 `…/rp2350/…/addressmap.h`（无匹配 ✗）、`…/regs/bootrom.h`（该路径无匹配 ✗）、`uf2conv.py`（无内置表 ✗）。
+
+**下一步（未验证）**：取 `picotool` 仓库里 `main.cpp` 所 include 的族定义头（候选名未验证 ✗ 不要猜文件名 ✗；可用 jsDelivr 目录列表 ✓ 已实测该仓库可列：`/main.cpp`、`/bootrom.end.bin` 等）✓ 或 pico-sdk 的 `picobin` 相关头 ✓。
+**规则不变** ✗：**在拿到数值出处之前不得写入任何 familyID 常量** —— 要么点名"缺 familyID 来源"，要么要求调用方显式传入（`uf2conv.py` 也是这么做的 ✓）。
+
+## 第 34 轮：familyID 的**设计决定**（不阻塞实现 ✓）
+
+- 本轮用 jsDelivr **目录列表**列出 `raspberrypi/picotool@master` 的头文件 ✓（列表可用 ✓ 例如 `/bintool/metadata.h`、`/data_locs.h`、`/elf2uf2/elf2uf2.h`、`/otp.h` …），并抽查其中 **12 个**：**均无** `0xe48bff` ✗ ⇒ 数值定义**不在这些头里**（可能在 pico-sdk 侧的头 ✓ 或经 `main.cpp` 间接引入 ✓ **未定位** ✗）。
+- **决定（照官方工具的做法 ✓）**：UF2 后端的 **familyID 按"显式输入"处理** ——
+  1. 命令行可给（例如 `--family 0xe48bff56` 或清单里声明 ✓ 由实现者按仓库风格定 ✓）；
+  2. **不给则点名报错**（"缺 familyID：请显式提供，或在 `SOURCE` 补上权威出处后写入默认表" ✓），**绝不猜默认值** ✗；
+  3. `SOURCE` 里保留"待补：RP2040 / RP2350 的权威数值出处"一节 ✓ 谁拿到了就把默认表补上 ✓。
+- 依据：官方 `uf2conv.py` 自己**也不内置**表 ✓（`familyid = 0x0` 默认 + `-f` 传入 ✓）⇒ 我们这样做**与官方一致** ✓ 且**不违反"不许猜"** ✓。
+
+## familyID **已确证**（第 50 轮 ✓ 由此前"待补"转为"权威出处已取得" ✓）
+
+- **出处**：`raspberrypi/pico-sdk@master` 的 **`src/common/boot_uf2_headers/include/boot/uf2.h`**
+  - 获取：`https://cdn.jsdelivr.net/gh/raspberrypi/pico-sdk@master/src/common/boot_uf2_headers/include/boot/uf2.h`
+  - HTTP **200** ✓ 2673 字节 ✓ **SHA-256 `51843536e7ae3f0577b7c78150d30c33c2a478b52082a8858b119d54acfe4ccd`** ✓
+  - 该文件中的四条定义（逐字值）：
+    - `RP2040_FAMILY_ID      0xe48bff56u`
+    - `RP2350_ARM_S_FAMILY_ID 0xe48bff59u`
+    - `RP2350_RISCV_FAMILY_ID 0xe48bff5au`
+    - `RP2350_ARM_NS_FAMILY_ID 0xe48bff5bu`
+- **据此裁决（Lead 第 50 轮）**：**内置默认表合法** ✓ —— 之前"在拿到出处前不得写入任何 familyID 常量"的限制**到此解除** ✓（因为出处已取得且可复核 ✓）。
+- **仍然保留的纪律** ✗：①调用方可以**显式覆盖** `--family <0x…>` ✓；②**未知目标一律点名报错** ✗（**绝不猜** ✗）；③上表数值若与官方 `microsoft/uf2` 的 `utils/uf2families.json` 不一致，**以两个来源的交叉核对为准并在此记录** ✓。
+
+## 第 55 轮（R5 实现线）：原文入库 + 行号 + 交叉核对（**由实现者补齐，供复核**）
+
+第 50 轮已取到权威出处；本轮把它**原文入库**并补上行号，让"实现里的数字"能被**离线复核**：
+
+- **`vendor/pico-sdk-boot-uf2.h`** —— 第 50 轮那个文件（`src/common/boot_uf2_headers/include/boot/uf2.h`）
+  的**逐字节副本**，2673 字节，SHA-256
+  `51843536e7ae3f0577b7c78150d30c33c2a478b52082a8858b119d54acfe4ccd`（与第 50 轮 curl 到的一致 ✓）。
+  **行号**（拿它当"文件路径 + 行"的唯一依据，实现注释里引用的就是这些）：
+
+  | 事实 | 行号 | 值 |
+  | --- | --- | --- |
+  | `RP2040_FAMILY_ID` | **L33** | `0xe48bff56u` |
+  | `RP2350_ARM_S_FAMILY_ID` | **L36** | `0xe48bff59u` |
+  | `RP2350_RISCV_FAMILY_ID` | **L37** | `0xe48bff5au` |
+  | `RP2350_ARM_NS_FAMILY_ID` | **L38** | `0xe48bff5bu` |
+  | `UF2_MAGIC_START0` / `UF2_MAGIC_START1` / `UF2_MAGIC_END` | **L19-21** | `0x0A324655u` / `0x9E5D5157u` / `0x0AB16F30u` |
+  | `UF2_FLAG_FAMILY_ID_PRESENT` | **L25** | `0x00002000u` |
+  | `struct uf2_block`（32 字节头 + `data[476]` + 尾魔数） | **L54-68** | `static_assert(sizeof == 512)` 在 **L68** |
+
+  **这一段的现状（如实写，不夸大）**：仓库里**当下**对得上的机器判据是
+  `crates/zl-uf2/src/lib.rs` 的单元测试 `family_ids_come_from_pico_sdk` —— 它拿**字面值**
+  （`0xe48bff56` 等）与实现的 `FAMILIES` 表比，并检查每项的 `source` 里写了正确的**宏名**；
+  **它不读这个 `vendor/` 文件**（⇒ 字面值本身仍是一次人工抄写）。
+  本轮审计用**仓库外的独立脚本**（`python3`：解 `vendor/pico-sdk-boot-uf2.h` 的
+  `#define <宏> 0x…u`，与 `FAMILIES` 的 `id` 逐项比）实测 **4/4 一致、不一致 0 条** ✓。
+  **更强的做法（尚未做，留给接手的人）**：把那条单元测试改成真的
+  `read_to_string(CARGO_MANIFEST_DIR/../../packages/probe/zhul/uf2/vendor/pico-sdk-boot-uf2.h)`
+  再解 `#define` 比 —— 那样"改了实现里的数字或换了来源文件"才会**在仓库内立刻红**。
+
+- **收进来的家族只有 4 个**：上面那四条宏对应的 `rp2040` / `rp2350-arm-s` / `rp2350-riscv` / `rp2350-arm-ns`。
+  **不收** `ABSOLUTE_FAMILY_ID`（L34 `0xe48bff57`）、`DATA_FAMILY_ID`（L35 `0xe48bff58`）、
+  `CYW43_FIRMWARE_FAMILY_ID`（L30 `0xe48bff55`）：前两个是引导程序内部的"绝对地址下载 / 数据分区下载"，
+  第三个是无线固件专用 —— **都不是拖一个应用固件用的家族号**（报错信息里会说明为什么不收）。
+- **交叉核对 ②**：`microsoft/uf2` 的官方族号表 `utils/uf2families.json`（同一 commit）也随包提供
+  `vendor/uf2families.json`，SHA-256
+  `9d8f561e050507c5909063005cd6f5b157e6fe6db1e8d25b5d9027d57064c194`；
+  其中 `RP2040` = `0xe48bff56`、`RP2350_ARM_S` = `0xe48bff59`、`RP2350_RISCV` = `0xe48bff5a`、
+  `RP2350_ARM_NS` = `0xe48bff5b` —— 与 pico-sdk 的宏**逐个对上** ✓（第 50 轮第 ③ 条现在有结果了：一致）。
+
+- **UF2 规范原文入库**：`vendor/uf2-README.md`（`microsoft/uf2` 根 `README.md`，342 行，15287 字节，
+  SHA-256 `61dda8a7a1b8ff6a576fd9d5df003356b0e71d2450e59a5823cf426c4378ff17`）。格式依据的行号：
+  块 512 字节 **L12/L32-33**；头 32 字节 **L32**；`magicStart0` 偏移 0 **L38**；`magicStart1` 偏移 4 **L39**；
+  `flags` 偏移 8 **L40**；`targetAddr` 偏移 12 **L41**；`payloadSize` 偏移 16 **L42**；`blockNo` 偏移 20 **L43**；
+  `numBlocks` 偏移 24 **L44**；**`familyID` 偏移 28 L45**（与 `fileSize` 共用，靠 flags 的 `0x2000` 区分）；
+  `data[476]` 偏移 32 **L46**；`magicEnd` 偏移 508 **L47**；`0x2000` = familyID-present **L75**；
+  载荷上限 476 **L16**、`256` 永远正确 **L147**、4 字节对齐建议 **L145**。
+
+- **目标地址（`targetAddr`）与 SRAM 的出处**（同样原文入库，同一 pico-sdk commit）：
+  `vendor/pico-sdk-addressmap-rp2040.h`（SHA-256
+  `cb20d3a0d31dbce8af4f36a75c3a26071240f952aaa22b447b2627023a3423fb`）：
+  `XIP_BASE` **L24** = `0x10000000`、`SRAM_BASE` **L33** / `SRAM_END` **L38**；
+  `vendor/pico-sdk-addressmap-rp2350.h`（SHA-256
+  `1cbb8830274b7db50e8da2780b67def9e3347135fc46ff1fb1784fa7941eecbb`）：
+  `XIP_BASE` **L24** = `0x10000000`、`SRAM_BASE` **L34** / `SRAM_END` **L41**。
+  **`addressmap.h` 里没有 Flash 容量** —— 板上焊多大的 Flash 是**板级**事实，
+  所以测试夹具里用到的 `flash_len` 一律标明是**夹具输入**（正式的 RP2040 / RP2350
+  芯片包与板级包排在本仓库 **R14**，不是本轮）。
+
+- **官方交叉验证工具**：`vendor/uf2conv.py`（`utils/uf2conv.py`，**MIT**，12665 字节，SHA-256
+  `ad36ba2d61fb2ea371832262392088281eee474c609df4142adbee4ea3c20f26`）。它**不内置**族号表
+  （`familyid = 0x0` 默认 + `-f` 传入），所以复核时显式传：
+
+  ```console
+  $ python3 vendor/uf2conv.py -i app.uf2                 # -i = 只打印每块的头部信息（不转换）
+  $ python3 vendor/uf2conv.py app.uf2 -o back.bin        # 认出是 UF2 ⇒ 自动转回 .bin
+  $ cmp back.bin app.bin                                 # 与输入逐字节相同
+  ```
+
+  这三条**在测试里真的跑**（`crates/zl/tests/probe_uf2.rs` 的
+  `official_uf2conv_agrees_byte_for_byte_if_available`，含脚本原文 SHA-256 的前后缀核对）；
+  另两个测试文件与本文件的分工：`crates/zl/tests/uf2_flash.rs`（`--family` 与 json/text 同源）、
+  `crates/zl/tests/uf2_rp_targets.rs`（**真实 RP2040 / RP2350 目标**的 `zl build` 产物 → `.uf2`）。
+  该脚本**不是**构建依赖，也不进 `zl` 二进制（我们不需要任何 host 工具）。
+
+- **家族从哪来（实现口径，`crates/zl/src/probe.rs` 的 `run_uf2`）**：
+  ①`--family <0x…>`（**十六进制族号**，最高优先；**必须在下面那张有出处的族表里**，
+  否则点名 `E9320`）→ ②`--chip <RP 型号>`（`rp2040` / `rp2350` / `rp2350-riscv` /
+  `rp2350-arm-ns`，或它们的别称；不认识的型号**点名 `E9320`**，**不退回芯片包**）→
+  ③清单里**直接依赖**的芯片包的包名（取末段比，如 `raspberrypi/rp2040`）；
+  ④都没有 / 都不认识 ⇒ 点名 `E9320` + `detail.missing = familyID`（退出码 5），
+  **绝不默认 `rp2040`**。`--family` 与 `--chip` 同时给且不是一家 ⇒ **用法错 `E9309`**（不静默二选一）。
+  数字只有一个来源：下面第 2 节的 pico-sdk 原文 + `crates/zl-uf2/src/lib.rs` 的 `FAMILIES` 表
+  （表里每项都带 `source`：文件 + 行号 + 宏名），并且有一条单测**从入库原文里解 `#define` 逐项比**。
+
+
+
+## 第 63 轮（R14 的 RP 部分）：pico-sdk 的**子树入库**（RP2040 / RP2350 芯片包与二级引导用）
+
+这一节记的是**新入库的 pico-sdk 子树** `vendor/pico-sdk/`：RP2040 / RP2350 的芯片包
+（`packages/chip/raspberrypi/*`）与二级引导的生成都从它取名 —— 两包**共用同一份副本**
+（避免两处各抄一份、日后漂移）。
+
+- **ref**：`079c6f39023649b154152db30f1d781e884879bc`（`raspberrypi/pico-sdk` 的 `master`，
+  出处 `https://api.github.com/repos/raspberrypi/pico-sdk/commits/master` 的 `sha`，2026-09-04）
+- **取法**：`https://cdn.jsdelivr.net/gh/raspberrypi/pico-sdk@079c6f39023649b154152db30f1d781e884879bc/<上游路径>`
+- **许可证**：BSD-3-Clause（每份原文的文件头都带着 SPDX 标识，**未改动**）
+- **清单与逐份 SHA-256**：`packages/chip/raspberrypi/rp2040/SOURCE` §2 与
+  `packages/chip/raspberrypi/rp2350/SOURCE` §2（按芯片分列；两份文件都记了上游路径与用途）
+- **两份不是上游原文的替身**（文件头都写明了）：
+  `vendor/pico-sdk/rp{2040,2350}/inc/pico/version.h`（上游由 CMake 生成，这里只给版本宏）与
+  `…/inc/pico/config_autogen.h`（只有一行 `#include "boards/pico.h"` / `"boards/pico2.h"`，
+  等价于上游 `PICO_CONFIG_HEADER=…`）。
+- **用途**：① `tools/gen-rp-registers.py` 从这里按名字取寄存器 `#define`（取不到就报错）；
+  ② `tools/gen-rp-boot2.py` 用 clang 汇编 `rp2040/boot2/boot2_w25q080.S` / `rp2350/boot2/boot2_w25q080.S`
+  并做校验和，产出 `packages/chip/raspberrypi/*/vendor/boot2/*.bin`。
+- **本包的 UF2 侧不受影响**：`FAMILIES` 表的四条家族号与 `--chip` 的取值一字未改。

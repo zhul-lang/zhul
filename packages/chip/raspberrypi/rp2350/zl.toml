@@ -1,0 +1,11 @@
+# 芯片包的包身份（spec/packages.md §3）。硬件事实在 chip.toml。
+[package]
+name        = "raspberrypi/rp2350"
+version     = "0.1.0"
+kind        = "chip"
+description = "RP2350A（Cortex-M33，512 KB 主 SRAM，外部 QSPI Flash 上限 16 MB）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["raspberrypi", "rp2350", "cortex-m33", "rp"]
+target      = "zhul/cortex-m33"

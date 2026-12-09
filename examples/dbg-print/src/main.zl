@@ -1,0 +1,119 @@
+// zhul/dbg-print —— 目标侧调试打印（R13）示例
+//
+// 主张：`dbg.println` / `dbg.print_hex` **多参数拼接、无格式串**；**debug 档才有**
+// （release 档整段剔除 ⇒ 零体积零开销）；**显式绑定串口**；**绝不阻塞**（有界超时 + 丢弃计数）。
+//
+// 运行（宿主档，调试行会**原样**写到 stdout，可按字节对账）：
+//   zl build --run --ticks 200 examples/dbg-print/src/main.zl
+// 单元测试（逐字节计数 + 丢弃计数，不需要硬件）：
+//   zl test examples/dbg-print/src/main.zl
+//
+// release 档（调试打印整段消失，生成的 C 里搜不到 `zl_dbg_`）：
+//   zl build --release --emit-c /tmp/dbg-release.c examples/dbg-print/src/main.zl
+
+import "st/stm32f103c8t6" as chip
+
+// 调试打印**必须显式绑定**一个已声明的 Uart 句柄（不隐式猜"程序里第一个串口"）
+periph console: Uart(baud = 115_200) on chip.pa9
+periph dbg: Dbg on console
+
+state S = { lines: u32 = 3, hits: u32 = 0 }
+
+// 一行里混排标签、u64/u32/u8/u16 十进制、bool、i32 —— 全部在**编译期**定型
+fn banner() {
+  dbg.println("t=", 1234u64, " lines=", state.lines)
+}
+
+// 十六进制：宽度按**值类型**定（u8 → 2 位、u16 → 4 位、u32 → 8 位、u64 → 16 位）
+fn hexes() {
+  dbg.print_hex("a=", 0u8)
+  dbg.print_hex("b=", 0xABCu32)
+  dbg.print_hex("w=", 0x1234_5678_9ABu64)
+}
+
+fn misc() {
+  dbg.println("ok=", true, " neg=", -5i32)
+}
+
+every 100ms {
+  banner()
+  hexes()
+  misc()
+  state.hits = state.hits +% 1u32
+}
+
+fn hits() -> u32 {
+  state.hits
+}
+
+fn lines() -> u32 {
+  state.lines
+}
+
+// ── 单元测试（`zl test` 才会编进去；宿主档把调试行原样写到 stdout）─────────
+
+// 一个标签 + 一个 u32：`t=`（2） + `1234`（4） + CRLF（2） = 8 字节
+test "println：多参数拼接、行尾 CRLF（逐字节计数）" {
+  bind console = FakeUart()
+  dbg.println("t=", 1234u32)
+  assert console.bytes() == 8u32
+  // 一行 = 一次写入（成行刷出，不是每个实参一次）
+  assert console.frames() == 1u32
+  assert dbg.dropped() == 0u32
+}
+
+test "println：u64 十进制走完整 64 位（2^32 不是 0）" {
+  bind console = FakeUart()
+  dbg.println("w=", 4_294_967_296u64)
+  // `w=`（2） + `4294967296`（10） + CRLF（2） = 14
+  assert console.bytes() == 14u32
+}
+
+test "println：bool 打 true/false、i32 带负号" {
+  bind console = FakeUart()
+  dbg.println("ok=", true)
+  // `ok=`（3） + `true`（4） + CRLF（2） = 9
+  assert console.bytes() == 9u32
+  dbg.println("n=", -12i32)
+  // 第二次写入把字节数累加上去：`n=`（2） + `-12`（3） + CRLF（2） = 7 → 9 + 7 = 16
+  assert console.bytes() == 16u32
+  assert console.frames() == 2u32
+}
+
+test "print_hex：宽度按值类型定（u8 2 位 / u32 8 位 / u64 16 位）" {
+  bind console = FakeUart()
+  dbg.print_hex("a=", 0u8)
+  // `a=`（2） + `0x00`（4） + CRLF（2） = 8
+  assert console.bytes() == 8u32
+  dbg.print_hex("b=", 0xABCu32)
+  // `b=`（2） + `0x00000abc`（10） + CRLF（2） = 14 → 8 + 14 = 22
+  assert console.bytes() == 22u32
+  dbg.print_hex("w=", 0x1234_5678_9ABu64)
+  // `w=`（2） + `0x000123456789ab`（18） + CRLF（2） = 22 → 22 + 22 = 44
+  assert console.bytes() == 44u32
+  assert dbg.dropped() == 0u32
+}
+
+test "没有接收方：写路径按有界超时返回、丢弃计数递增、程序继续" {
+  // `stall_tx = true`：这个假串口的发送路径不交付字节（模拟"没有任何接收方"）
+  bind console = FakeUart(stall_tx = true)
+  dbg.println("没人收")
+  // 整行被丢弃（不是阻塞、也不是静默截断）
+  assert console.bytes() == 0u32
+  assert dbg.dropped() == 1u32
+  // 程序继续跑（这一行之后的语句照样执行）
+  dbg.println("还是没人收")
+  assert dbg.dropped() == 2u32
+  assert hits() == 0u32
+}
+
+test "周期任务：调试打印不影响任务推进" {
+  bind console = FakeUart()
+  step(250ms)
+  // 250ms 里 `every 100ms` 在 t=100、200 各跑一次（不是 t=0）
+  assert hits() == 2u32
+  // 每次任务 5 行调试打印（banner 1 行 + 3 个 print_hex + misc 1 行）⇒ 10 次写入
+  assert console.frames() == 10u32
+  assert dbg.dropped() == 0u32
+  assert lines() == 3u32
+}

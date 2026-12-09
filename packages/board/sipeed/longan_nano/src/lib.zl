@@ -1,0 +1,15 @@
+// sipeed/longan_nano —— 板级包：把芯片引脚绑成板级名字（docs/07 §5）
+//
+// 事实来源（逐条见 SOURCE）：
+//   • 板载 **8MHz 无源晶振** → `[clock]`（见 zl.toml）—— 芯片包的系统时基要靠它算重装值；
+//   • 板载 **RGB LED**：绿 = **PA1**、蓝 = **PA2**、红 = PC13
+//     （Nuclei SDK 板级头 `gd32vf103c_longan_nano.h` 的 `LEDG_PIN = GPIO_PIN_1 / GPIOA`、
+//      `LEDB_PIN = GPIO_PIN_2 / GPIOA`、`LEDR_PIN = GPIO_PIN_13 / GPIOC`，
+//      与 SDK 板级文档 §Extensions 的三行文字一致）。
+//
+// **红灯（PC13）本包不绑**：芯片包 `chip.toml` 的引脚表里没有 PC13（SVD/手册抽取没覆盖那一组，
+// 见芯片包 SOURCE 的「未核实」）—— 宁缺不猜；要用红灯得先给芯片包补 PC13。
+import "gigadevice/gd32vf103cbt6" as chip
+
+pub periph led_g: Gpio.Output on chip.pa1   // 板载 RGB LED 的绿（高电平点亮）
+pub periph led_b: Gpio.Output on chip.pa2   // 板载 RGB LED 的蓝

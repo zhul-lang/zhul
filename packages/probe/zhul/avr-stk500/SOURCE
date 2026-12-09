@@ -1,0 +1,80 @@
+# 事实来源（`zhul/avr-stk500`）
+
+本包只声明**能力**与**出处**；帧的实现在 `crates/zl-probe/src/avr_stk500.rs`
+（每个常量上方都标了本目录 `vendor/` 副本的文件与行号）。**每型号的硬件事实不在这里**：
+页大小 / Flash 起始 / 波特率 / 引脚 / 签名写在芯片包 `microchip/atmega328p` 的
+`[boot.stk500]`（`zl` 拿不到就点名 `E9320` + `missing = boot.stk500`，不套用别的型号）。
+
+## 1 上游原文（入库副本，逐字节；URL + ref + SHA-256）
+
+两个仓库都在 **2026-10-20** 取，ref 是它们当时 `main`/`master` 的 commit
+（`https://api.github.com/repos/<owner>/<repo>/commits?per_page=1` 的 `sha`）：
+
+| 仓库 | ref（commit） |
+| --- | --- |
+| `avrdudes/avrdude`（宿主侧实现，GPL-2.0） | `6e1b3f3f3cc03c28fb96be013f85e2cbf23f5611` |
+| `optiboot/optiboot`（**设备侧**实现 = UNO 上真正跑的那份，GPL-2.0） | `e363ecbe2b6542b5db5b4209589f274c87d833a7` |
+| `avrdudes/avr-libc`（向量号与寄存器地址的第二份对照，Modified BSD） | `d2a58fe05e43b1907bdbd85af898c6f85319cfe2` |
+
+取法：`https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<上游路径>`。
+
+**许可证**：avrdude 与 optiboot 都是 **GPL-2.0**（`vendor/avrdude-COPYING`、
+`vendor/optiboot-LICENSE` 是原文，**未改动**）；avr-libc 是 **Modified BSD**
+（`vendor/avr-libc-LICENSE`）。它们只作**事实核对**入库：`zl` 的构建**不依赖**它们、
+二进制里**一个字节都没有**（这正是"自己实现、不依赖 avr-gcc/avrdude"的意思）。
+
+| 入库路径 | 上游路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| `vendor/avrdude-stk500.c` | `avrdude:src/stk500.c` | 43811 | `d4417c140bedc9ef7f5ca45c8370c07fddf2789324c2cb1876341e3593586a9e` |
+| `vendor/avrdude-stk500_private.h` | `avrdude:src/stk500_private.h` | 4486 | `dfbed8c077f1a3fe65cb7f28aa42ce333564af1f1d6067c245312866990d6e54` |
+| `vendor/avrdude-COPYING` | `avrdude:COPYING` | 18092 | `8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643` |
+| `vendor/optiboot.c` | `optiboot:optiboot/bootloaders/optiboot/optiboot.c` | 60059 | `9c78a4fa578b9d7919b24a5a1a5600760130545d54600971ac7dbd5fd9a07221` |
+| `vendor/optiboot-boards.txt` | `optiboot:optiboot/boards.txt` | 11862 | `347ea9d17767cf42802886d97c09430d33969d91adc45e339c10000afbae1dfe` |
+| `vendor/optiboot-LICENSE` | `optiboot:LICENSE` | 19649 | `766c77d7361b0256fa9f662b9bb81e013589f093bdd41ad93ee768cb7eb0dd79` |
+| `vendor/avr-libc-iom328p.h` | `avr-libc:include/avr/iom328p.h` | 19467 | `c7227f0fb809ecd959087a79b3a8618bad60d1a6a92bc2050618e0c22f407024` |
+| `vendor/avr-libc-LICENSE` | `avr-libc:LICENSE` | 3260 | `ea3188a384d660fcfc311896f1d52fd267f8c1a3e45d565cc7d6085151ba805b` |
+| `vendor/avrdude-conf-m328p-excerpt.txt` | `avrdude:src/avrdude.conf.in` 的 **13009-13097 行**（逐字节切片） | 3918 | `5c3cee51b033cf3822781f436795d0b3f5307a2227e9bfb7557c9899ec7552d8` |
+
+上游整文件 `avrdude.conf.in` 的 SHA-256（切片就是从它上面切下来的，可整文件复核）：
+`e75715f6c68f1869b65e23edaf50999a07f4d9bf0cf60e05f8a8dbc8430f3f13`（922101 字节）。
+
+## 2 只记 URL + SHA-256、**不入库**的原文（体积大 / 许可证未取到）
+
+| 原文 | URL | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| ATmega328P 数据手册（7810D-AVR-01/15，含 §27.5 页大小表 p.245、Table 27-8 签名 p.244、引脚表 p.3、寄存器摘要 p.276-280） | `https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf` | 8585103 | `fb84858d0b12c695a12b13f0c74b962d81210247d440c7a24c0ed23dfabfdfaf` |
+| AVR Instruction Set Manual（DS40002198，段 2 的指令编码依据） | `https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf` | 1232586 | `3b5e1d0ed09f80001e2ebbefdcc8aa97a4e4aa7ecc9df0c66fa0478360a9e05a` |
+| Arduino UNO Rev3 原理图（`(RXD)PD0` 引脚 2 / `(TXD)PD1` 引脚 3 / `(SCK)PB5` 引脚 19） | `https://www.arduino.cc/en/uploads/Main/Arduino_Uno_Rev3-schematic.pdf` | 83339 | `665fe3c80f913f0e4a39752bd03a5ec3c4c7e50bf122be781b2571e8ef4d0e2d` |
+| ArduinoCore-avr `variants/standard/pins_arduino.h`（第 19/99 行 `PB5 (D 13)`、第 54 行 `LED_BUILTIN 13`、第 91-92 行 `(D 0) PD0` / `(D 1) PD1`） | `https://raw.githubusercontent.com/arduino/ArduinoCore-avr/11b9130371e8447920edb65a75706a6c951e51fc/variants/standard/pins_arduino.h` | 6437 | `d313845f9916c1f21c8ba9848d40806f5caab52529ad510e81b3f15318441631` |
+| ArduinoCore-avr `boards.txt`（第 91 行 `uno.upload.speed=115200`、第 102 行 `uno.build.mcu=atmega328p`） | `https://raw.githubusercontent.com/arduino/ArduinoCore-avr/11b9130371e8447920edb65a75706a6c951e51fc/boards.txt` | 40230 | `e49283dc7a276291e24e91d04b883ea4e884ea2375ed80ede0d69cbf25d40a5d` |
+| **AVR068**：STK500 **v2**（`doc2591.pdf`；**不是** v1，只用来证明 v1≠v2） | `https://ww1.microchip.com/downloads/en/Appnotes/doc2591.pdf` | 161607 | `d31a0c273852a046fb5a8d6ba262bde7e9c81dde888c2d45d9ec676e5a084808` |
+
+`ArduinoCore-avr` 在 `11b9130…` 这个 commit 下**没有** `LICENSE` / `license.txt`
+（两条都 404）⇒ 这两个文件**没有入库**，只记 URL + SHA-256 供复核（`pins_arduino.h`
+的引脚映射在数据手册 p.3 的引脚表里能独立对上，本包不依赖它的许可证）。
+
+## 3 **拿不到的资料（逐条，2026-10-20 实测）**
+
+| 想要 | URL | 结果 |
+| --- | --- | --- |
+| **AVR061**（STK500 **v1** 协议原文 —— Optiboot 说的那套） | `https://ww1.microchip.com/downloads/en/Appnotes/avr061.pdf` | **403**（400 字节的错误页） |
+| 同上，aemDocuments 路径 | `https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ApplicationNotes/ApplicationNotes/avr061.pdf` | **403** |
+| **AVR061** 同族文档号试探（2526/2529/2591/2592） | `doc2526.pdf` / `doc2529.pdf` / `doc2591.pdf` / `doc2592.pdf` | 2526 = **AVR101**、2529 = **AVR064**、2591 = **AVR068（v2）**、2592 = **403** |
+
+⇒ **v1 的帧形状没有官方 PDF 可引**。本实现的依据因此是**两份互相独立的实现**
+（avrdude 的宿主侧 + Optiboot 的设备侧）逐字段对上（模块头那张表每一行都同时给了两边
+的文件与行号），**不是**凭记忆、**也不是**拿 v2 的 AVR068 硬套。这条缺口如实写在这里：
+想要第三方文档背书时，请补 AVR061 原文（拿到后把上表改成"✅ + SHA-256"）。
+
+## 4 交叉核对：同一组帧的三处独立说法
+
+| 字段 | avrdude（宿主，发） | Optiboot（设备，收/回） |
+| --- | --- | --- |
+| 请求帧 = 命令 + 参数 + `0x20` | `stk500.c:989-995`（`buf[0]=0x55; buf[1]=lo; buf[2]=hi; buf[3]=0x20`） | `optiboot.c:1374`（`if (getch() != CRC_EOP) return(STK_NOSYNC)`） |
+| 应答帧 = `0x14` + 数据 + `0x10` | `stk500.c:997-1010`（先核 `Resp_STK_INSYNC` 再核 `Resp_STK_OK`） | `optiboot.c:1379`（`verifySpace()` 里 `putch(STK_INSYNC)`）、`:1178`（`putch(STK_OK)`） |
+| 地址是**字**地址 | `stk500.c:896`（`addr /= a_div`，`a_div = 2`）+ `:989-991` | `optiboot.c:954-963`（`address.word *= 2`） |
+| 页长是**大端**、单位字节 | `stk500.c:1040-1041`（先 `>>8`） | `optiboot.c:1001` + `:481`（`GETLENGTH`：`getch()<<8`） |
+
+寄存器地址另外用 **avr-libc** 独立对了一遍（`_SFR_IO8(0x05)` ⇒ 数据地址 `0x25` =
+`vendor/avr-libc-iom328p.h:72` 的 `PORTB`；`_SFR_MEM8(0x6E)` = `:436` 的 `TIMSK0`；
+`_SFR_MEM8(0xC6)` = `:785` 的 `UDR0`），与数据手册寄存器摘要 p.276-280 一致。

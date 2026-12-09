@@ -1,0 +1,865 @@
+// examples/esp8266-at —— ESP8266EX（UART + AT 指令）驱动的**端到端宿主档**示例。
+//
+// 为什么这个示例值钱：以前 `FakeUart` 只能查收发**计数**，没法**注入模块回包**，
+// 于是"按协议解析回包"的驱动在宿主档根本测不了 —— 只能断言"能编译"（弱断言）。
+// 现在替身可以装一条**脚本化接收流**（`FakeUart(rx = "AT\r\n")`，也仍收整数字节数组），
+// 下面每个 test
+// 都把模块的**原始字节**喂进去，再对驱动的结论、载荷逐字节、以及
+// `bytes()`（发送字节）/`frames()`（写入次数）/`served()`（已交付的接收字节）
+// 这些**可核对的数字**做断言。
+//
+// 运行：`zl test examples/esp8266-at/src/main.zl`
+// 协议事实来源见 packages/driver/espressif/esp8266ex/SOURCE。
+// **未验证**：真机（真实模块 + 真实 AP）未验证；脚本里的字节是照文档格式写的。
+
+import "st/stm32f103c8t6" as chip
+import "espressif/esp8266ex" as esp
+
+periph console: Uart(baud = 115_200) on chip.pa9
+
+state S = {
+  line: esp.LineBuf = 0
+  payload: esp.Buf = 0
+  frames: u16 = 0
+  lines: u16 = 0
+  bad: u16 = 0
+  closed: bool = false
+  last: u16 = 0
+}
+
+// ── 文本直接用字符串字面量 ───────────────────────────────────────────────────
+// 驱动包的形参是 `esp.Buf = u8[64]`，`str` 可以**零拷贝**传进去（`spec/stdlib.md`
+// 的 `str` 一节；`examples/str-demo` 是同一用法的可执行证据）—— 所以这里不再逐字节
+// 往 `state.ssid` / `state.host` 里摆，调用点直接写字面量。
+// `state.payload` 仍保留：生产逻辑的 `read_ipd` 要一个 out 缓冲。
+
+// ── 生产逻辑：每 500ms 非阻塞地收一帧（预算 256 次读、期限 0）──────────────
+// 注意这是**有界轮询**：没有数据就立刻返回 Timeout，不会占住周期任务。
+fn net_poll() {
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 256u16) {
+    Frame(n) => {
+      state.frames = state.frames +% 1u16
+      state.last = n
+    }
+    Oversize(n) => {
+      state.frames = state.frames +% 1u16
+      state.last = n
+    }
+    IpdLine(n) => {
+      state.lines = state.lines +% 1u16
+    }
+    IpdClosed => {
+      state.closed = true
+    }
+    IpdFailed => {
+      state.bad = state.bad +% 1u16
+    }
+    IpdBusy => {
+      state.bad = state.bad +% 1u16
+    }
+    BadFrame => {
+      state.bad = state.bad +% 1u16
+    }
+    IpdTimeout => {}
+  }
+}
+
+every 500ms {
+  net_poll()
+}
+
+// ── 单元测试（宿主档：脚本化回包 → 逐字节对账）────────────────────────────
+
+test "AT 探针：回显 + 空行 + OK（发送 4 字节 / 3 次写入 / 收 10 字节）" {
+  bind console = FakeUart(rx = "AT\r\n\r\nOK\r\n")
+  state.frames = 0u16
+  let t0: u32 = now()
+  match esp.at_probe(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert state.line[0] == 79u8 // 'O'
+  assert state.line[1] == 75u8 // 'K'
+  assert console.bytes() == 4u32     // "AT" + CRLF
+  assert console.frames() == 3u32    // "AT" 一次 + CR 一次 + LF 一次
+  assert console.served() == 10u32   // 脚本 10 字节全部交付（回显 + 空行 + OK）
+  assert console.rx_len() == 0u16
+}
+
+test "AT 探针：模块回 ERROR → Failed（不是「看起来跑了」）" {
+  bind console = FakeUart(rx = "AT\r\n\r\nERROR\r\n")
+  let t0: u32 = now()
+  match esp.at_probe(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert true
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.bytes() == 4u32
+  assert console.served() == 13u32
+}
+
+test "完整流程：CWMODE → CWJAP → CIPMUX → CIPSTART → CIPSEND+数据 → CIPCLOSE" {
+  bind console = FakeUart(rx = "AT\r\n\r\nOK\r\nAT+CWMODE=1\r\n\r\nOK\r\nAT+CWJAP=\"ap\",\"pw\"\r\nWIFI CONNECTED\r\nWIFI GOT IP\r\n\r\nOK\r\nAT+CIPMUX=0\r\n\r\nOK\r\nAT+CIPSTART=\"TCP\",\"h\",80\r\nCONNECT\r\n\r\nOK\r\nAT+CIPSEND=2\r\nOK\r\n> \r\nSEND OK\r\nAT+CIPCLOSE\r\n\r\nOK\r\n")
+  let t0: u32 = now()
+  match esp.at_probe(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.at_set_mode(console, esp.MODE_STATION, inout state.line, t0, 0u32, 512u16) {
+    TooLong => {
+      assert false
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    Done(n) => {
+      assert n == 2u16
+    }
+  }
+  match esp.at_join_ap(console, "ap", 2u16, "pw", 2u16, inout state.line, t0, 0u32, 512u16) {
+    Joined(n) => {
+      assert n == 2u16
+    }
+    Rejected(code) => {
+      assert false
+    }
+    JoinFailed => {
+      assert false
+    }
+    JoinBusy => {
+      assert false
+    }
+    JoinTimeout => {
+      assert false
+    }
+    JoinTooLong => {
+      assert false
+    }
+  }
+  match esp.at_set_mux(console, esp.MUX_SINGLE, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.at_tcp_connect(console, "h", 1u16, 80u16, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.at_send(console, "hi", 2u16, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 7u16 // "SEND OK"
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.at_close(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  // 发送字节数逐段可算：4 + 13 + 20 + 13 + 26 + (14+2) + 13 = 105
+  assert console.bytes() == 105u32
+  assert console.served() == 194u32
+  assert console.rx_len() == 0u16
+}
+
+test "+IPD 单连接帧：长度前缀读载荷，尾随 CRLF 留在缓冲里（分片边界）" {
+  bind console = FakeUart(rx = "+IPD,5:hello\r\n")
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert n == 5u16
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 104u8 // 'h'
+  assert state.payload[1] == 101u8 // 'e'
+  assert state.payload[2] == 108u8 // 'l'
+  assert state.payload[3] == 108u8 // 'l'
+  assert state.payload[4] == 111u8 // 'o'
+  assert console.served() == 12u32  // 只吃 "+IPD,5:hello"，尾随 CRLF 不动
+  assert console.rx_len() == 2u16
+  // 尾随的空行还能正常按行读出来（流没被读歪）
+  match esp.read_line(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 0u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.served() == 14u32
+}
+
+test "+IPD 多连接与 CIPDINFO=1 的头：link ID ≠ 长度、IP/端口被跳过" {
+  // ① 多连接（CIPMUX=1、CIPDINFO=0）：头是 +IPD,<link ID>,<len>:
+  bind console = FakeUart(rx = "+IPD,2,3:abc")
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_MULTI, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert n == 3u16
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 97u8 // 'a'
+  assert state.payload[2] == 99u8 // 'c'
+  assert console.served() == 12u32
+
+  // ② 同一段字节按**单连接**解析 → 字段数与配置不符 → BadFrame（点名，不猜长度）。
+  //    这里**重新 bind**（脚本与计数清零）而不是接着喂：头判非法时长度未知，
+  //    载荷留在缓冲里 = 流失步 —— 这正是驱动文档里写明的代价，测试不掩盖它。
+  bind console = FakeUart(rx = "+IPD,2,3:abc")
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert false
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert true
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert console.served() == 9u32 // 只吃了 "+IPD,2,3:"；"abc" 留在缓冲里（失步，如实断言）
+
+  // ③ CIPDINFO=1：头里多了远端 IP 与端口，长度字段仍在固定位置
+  bind console = FakeUart(rx = "+IPD,3,192.168.1.9,8080:xyz")
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_ON, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert n == 3u16
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 120u8 // 'x'
+  assert state.payload[2] == 122u8 // 'z'
+  assert console.served() == 27u32
+}
+
+test "分片/多包：feed 追加的字节按调用边界各出一帧（served 逐次对账）" {
+  bind console = FakeUart(rx = "+IPD,2:hi")
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert n == 2u16
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 104u8 // 'h'
+  assert state.payload[1] == 105u8 // 'i'
+  assert console.served() == 9u32
+  console.feed("+IPD,1:!")
+  assert console.rx_len() == 8u16
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert n == 1u16
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 33u8 // '!'
+  assert console.served() == 17u32
+  assert console.rx_len() == 0u16
+}
+
+test "超长帧：载荷放不下 → Oversize(70)，但按长度读干净（后面的 OK 不受影响）" {
+  bind console = FakeUart(rx = "+IPD,70:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\nOK\r\n")
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert false
+    }
+    Oversize(n) => {
+      assert n == 70u16
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert console.served() == 78u32 // 8 字节头（"+IPD,70:"）+ 70 字节载荷，全部读掉（不失步）
+  match esp.read_line(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 0u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.read_line(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert state.line[0] == 79u8 // 'O'
+  assert console.served() == 84u32 // 78 + 2(空行) + 4("OK\r\n")
+}
+
+test "超长响应行（> 95 字节无 LF）→ TooLong，已读字节计入 served" {
+  bind console = FakeUart(rx = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+  let t0: u32 = now()
+  match esp.read_line(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert true
+    }
+  }
+  // 触发 TooLong 的那个字节也已经读走：95 字节填满 + 第 96 个触发判定
+  assert console.served() == 96u32
+  assert console.rx_len() == 24u16
+}
+
+test "超时路径 ①：期限到点（now() 已过 timeout_ms）→ Timeout，一个字节都不吃" {
+  bind console = FakeUart()
+  let t0: u32 = now()
+  step(100ms)
+  match esp.read_line(console, inout state.line, t0, 50u32, 512u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert true
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.served() == 0u32
+}
+
+test "超时路径 ②：只有半个行（没有 LF）→ Timeout，已吃的字节可核对" {
+  bind console = FakeUart(rx = "OK")
+  let t0: u32 = now()
+  match esp.read_line(console, inout state.line, t0, 0u32, 8u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert true
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.served() == 2u32
+}
+
+test "CWJAP 失败：+CWJAP:2 + ERROR → Rejected(2)（错误码显式带出来）" {
+  bind console = FakeUart(rx = "AT+CWJAP=\"ap\",\"pw\"\r\n+CWJAP:2\r\nERROR\r\n")
+  let t0: u32 = now()
+  match esp.at_join_ap(console, "ap", 2u16, "pw", 2u16, inout state.line, t0, 0u32, 512u16) {
+    Joined(n) => {
+      assert false
+    }
+    Rejected(code) => {
+      assert code == 2u8
+    }
+    JoinFailed => {
+      assert false
+    }
+    JoinBusy => {
+      assert false
+    }
+    JoinTimeout => {
+      assert false
+    }
+    JoinTooLong => {
+      assert false
+    }
+  }
+  assert console.bytes() == 20u32
+  assert console.served() == 37u32
+}
+
+test "CIPSEND busy：提示符没等到就**不发数据**（发送字节数不变）" {
+  bind console = FakeUart(rx = "AT+CIPSEND=4\r\nbusy p...\r\n")
+  let t0: u32 = now()
+  match esp.at_send(console, "hi\0\0", 4u16, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert true
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.bytes() == 14u32 // 只有 "AT+CIPSEND=4\r\n"，4 字节载荷没发
+}
+
+test "CIPSEND 后 SEND FAIL → Failed（数据确实发出去了：14+4 字节）" {
+  bind console = FakeUart(rx = "AT+CIPSEND=4\r\nOK\r\n> \r\nSEND FAIL\r\n")
+  let t0: u32 = now()
+  match esp.at_send(console, "hi", 4u16, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert false
+    }
+    Failed => {
+      assert true
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.bytes() == 18u32
+}
+
+test "被动模式：CIPRECVMODE=1 → OK、+IPD,5 提示、CIPRECVDATA 取回 5 字节" {
+  bind console = FakeUart(rx = "AT+CIPRECVMODE=1\r\n\r\nOK\r\n+IPD,5\r\n+CIPRECVDATA:5,hello\r\n\r\nOK\r\n")
+  let t0: u32 = now()
+  match esp.at_set_recv_mode(console, esp.RECV_PASSIVE, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  // 被动模式的提示是一行 "+IPD,5"（没有 ':'、没有数据）
+  match esp.read_line(console, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 6u16
+      assert esp.ipd_pending_len(state.line, n, esp.MUX_SINGLE) == 5u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  match esp.at_recv_data(console, 5u16, inout state.line, inout state.payload, t0, 0u32, 512u16) {
+    RecvData(n) => {
+      assert n == 5u16
+    }
+    RecvLine(n) => {
+      assert false
+    }
+    RecvFailed => {
+      assert false
+    }
+    RecvBusy => {
+      assert false
+    }
+    RecvTimeout => {
+      assert false
+    }
+    RecvTooLong => {
+      assert false
+    }
+  }
+  assert state.payload[0] == 104u8 // 'h'
+  assert state.payload[4] == 111u8 // 'o'
+  assert console.rx_len() == 6u16 // 尾随 "\r\nOK\r\n" 还没读
+}
+
+test "read_ipd 遇到 ERROR / busy / CLOSED：结论各自点名，不混" {
+  bind console = FakeUart(rx = "ERROR\r\n")
+  let t0: u32 = now()
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert false
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert true
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  console.feed("busy p...\r\n")
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert false
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert false
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert true
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  console.feed("CLOSED\r\n")
+  match esp.read_ipd(console, inout state.line, inout state.payload, esp.MUX_SINGLE, esp.DINFO_OFF, t0, 0u32, 512u16) {
+    Frame(n) => {
+      assert false
+    }
+    Oversize(n) => {
+      assert false
+    }
+    IpdLine(n) => {
+      assert false
+    }
+    IpdClosed => {
+      assert true
+    }
+    IpdFailed => {
+      assert false
+    }
+    IpdBusy => {
+      assert false
+    }
+    BadFrame => {
+      assert false
+    }
+    IpdTimeout => {
+      assert false
+    }
+  }
+  assert console.served() == 26u32
+}
+
+test "自定义命令（AT+CIFSR 之类）：at_custom 走同一套收发" {
+  bind console = FakeUart(rx = "AT+CIFSR\r\n\r\n192.168.4.1\r\nOK\r\n")
+  let t0: u32 = now()
+  // 命令直接写成字符串字面量（`str` 零拷贝传给收 `esp.Buf` 的位置）
+  match esp.at_custom(console, "AT+CIFSR", 8u16, inout state.line, t0, 0u32, 512u16) {
+    Done(n) => {
+      assert n == 2u16
+    }
+    Failed => {
+      assert false
+    }
+    Busy => {
+      assert false
+    }
+    Timeout => {
+      assert false
+    }
+    TooLong => {
+      assert false
+    }
+  }
+  assert console.bytes() == 10u32
+  assert console.served() == 29u32
+}

@@ -1,0 +1,10 @@
+# winbond/w25q64 的包身份（spec/packages.md §3）
+[package]
+name        = "winbond/w25q64"
+version     = "0.1.0"
+kind        = "driver"
+description = "W25Q64JV（8 MB SPI NOR Flash）：JEDEC ID 校验、读/页写/扇区擦、有界 BUSY 等待"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["w25q64", "flash", "spi", "driver"]

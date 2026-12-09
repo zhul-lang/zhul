@@ -1,0 +1,45 @@
+// **板级外设 + 宿主测试**：生产代码可以直接驱动板级包导出的外设
+// （`board.led1.high()`，等价于在本包重声明 `periph led: Gpio.Output on board.led1`），
+// 测试里再用 `bind board.led1 = FakeGpio()` 把**同一份生产代码**接到假器件上，
+// 于是「板级设备逻辑」不用上板、不用仿真器就能在电脑上断言。
+//
+// 跑法：
+//   zl test examples/test-board/src/main.zl          # 宿主档真跑（1 条）
+//   zl build --release --target zhul/cortex-m3 examples/test-board/src/main.zl   # 真机档（bluepill）
+//
+// 为什么这条示例重要：板级包 + 驱动包是「别人写好的硬件事实」，应用代码应当**直接用**，
+// 测试时只替换边界。这条链路（跨包外设生产驱动 + 跨包 bind）以前两头都不通。
+//
+// **未验证 ✗**：本机没有 bluepill 板；真机档只到「构建出 ELF/HEX」，没有上板量电平。
+import "zhul/bluepill" as board
+
+state S = {
+  gates: u16 = 0
+}
+
+// ── 生产逻辑：直接驱动板级外设，零测试痕迹 ────────────────────────────────
+fn open_gate() {
+  board.led1.high()
+  state.gates = state.gates +% 1u16
+}
+
+// 测试要读状态：加一个只读访问器。
+fn gates() -> u16 {
+  state.gates
+}
+
+test "跨包板级外设：生产驱动 + 宿主 bind 假器件" {
+  bind board.led1 = FakeGpio()
+
+  open_gate()
+  open_gate()
+
+  assert gates() == 2u16
+  // 真正的证据：假器件记录到两次写、一次翻转（high→high 第二次不算翻转）。
+  assert board.led1.writes() == 2u32
+  assert board.led1.transitions() == 1u32
+}
+
+fn main() {
+  // 真机档入口：这里只留空；上板时把业务逻辑接到 open_gate()/其它函数上。
+}

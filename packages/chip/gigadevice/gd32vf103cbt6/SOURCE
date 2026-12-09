@@ -1,0 +1,294 @@
+芯片：GD32VF103（CPU rv32imac，优先级位宽 4）
+来源：packages/chip/gigadevice/gd32vf103cbt6/vendor/GD32VF103.svd
+许可证：Apache-2.0（Sipeed，见 SOURCE）
+生成：zl svd（寄存器映射为生成物；引脚能力表与驱动实现为手写）
+
+## 型号级事实与出处（生成物里没有的数字一律来自这里；拿不到的**点名缺出处**）
+
+### 1 内存与最高主频（`flash_origin` / `flash_len` / `ram_origin` / `ram_len` / `max_sysclk_hz`）
+
+* 来源：厂商产品页（型号级参数表）
+  * URL：<https://www.gigadevice.com.cn/product/mcu/mcus-product-selector/gd32vf103cbt6>
+  * ref：性能参数表「Core RISC-V / Series GD32VF103 / Package LQFP48 / Max Speed (MHz) 108 /
+    Flash (Bytes) 128K / SRAM (Bytes) 32K / I/O up to 37」
+  * SHA-256：d767d97f720cb719884d63876648c5e45acc7804544f5d05511145ee41d96420
+  * 取值：flash `0x08000000`/`131072` 字节、ram `0x20000000`/`32768` 字节、`max_sysclk_hz` `108000000`
+* **缺出处（点名）**：这颗**没有**厂商 Keil pack / pdsc 可交叉核对 —— CMSIS pack 索引
+  <https://www.keil.com/pack/index.pidx> 里 GigaDevice 只有 GD32F10x/F1x0/F20x/F30x/F3x0/F4xx/
+  C10x/E10x/E23x/E50x/L23x/W51x，**没有 GD32VF103**（RISC-V 那几颗不在 pack 体系里）。
+  因此上面的内存/主频只有**单一来源**（产品页），没有第二个来源互证。
+
+### 2 指令集：RV32IMAC（`[chip] target = zhul/rv32imac`）
+
+* 来源：GD32VF103 固件库（Nuclei / `riscv-mcu`，即 Bumblebee 核的厂方库）
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Template/Makefile>
+  * ref：第 64 行 `ARCH = -march=rv32imac -mabi=ilp32 -mcmodel=medlow`
+  * SHA-256：6a772a219ec799ff51d522f5d30b9941cfa3ad254d67a26adbb648911e960347
+* 本机实测（Homebrew clang 23.1.3）：同一段 `__atomic_fetch_add` 在 `-march=rv32imac` 下直发
+  `amoadd.w.aqrl`，在 `-march=rv32imc` 下退化成非 lock-free 的库调用（clang 给出
+  `-Watomic-alignment` 警告）⇒ **A 扩展确实存在**，不能用 rv32imc 顶替。
+* 注意：`vendor/GD32VF103.svd` 的 `<cpu>` 写的是 **CM3**（该文件这一项是过期的，芯片是 RISC-V）。
+  本包 `[chip] cpu` 由指令集包校正为 `rv32imac`（`zl svd --target zhul/rv32imac` 的覆盖逻辑），
+  因此 `cpu` 与 SVD 的 `<cpu>` **故意不一致** —— 以指令集包为准。
+
+### 3 引脚能力表（`[pin.*]`，本包 28 个引脚）
+
+* 来源：厂商数据手册 GD32VF103 Datasheet Rev2.3
+  * URL：<https://download.gigadevice.com/Datasheet/GD32VF103_Datasheet_Rev2.3.pdf>
+  * SHA-256：974d9ebf07ac22524bc50d31b0c57ffff3c53d5e7c6fe3ecb352eebebe429a86
+  * ref：「Table 2-6. GD32VF103Cx LQFP48 pin definitions」表（LQFP48，48 脚）
+* 规则：与 `gigadevice/gd32f103c8t6` 同一套版面坐标规则（引脚名列 + Pins 列 1..48 + Type=I/O）。
+* 本包取到 28 脚；**未进表**：位置号不唯一的 PA13、PB7、PB9、PB11，以及
+  PC13/PC14/PC15（引脚名与 Type 不同行，坐标规则取不到）。产品页声明的 I/O 上限是 37 ——
+  本表**不是全集**。
+
+### 4 寄存器与中断表
+
+* 生成物，来源 `vendor/GD32VF103.svd`（SHA-256 629e64cdb31eb2775b497c710ebb6d573222e0da0364d90a6ea5c9258d3c3ab7）
+  * 出处：cmsis-svd 数据仓库的 GigaDevice 目录（该目录只有这一份 SVD）
+    <https://raw.githubusercontent.com/cmsis-svd/cmsis-svd-data/main/data/GigaDevice/GD32VF103.svd>
+  * 许可证：Apache-2.0（SVD 内 `<licenseText>` 写的是「Copyright 2019 Sipeed Co.,Ltd.」，
+    即这**不是** GigaDevice 亲自发布的 SVD，而是 Sipeed 整理的版本；寄存器表以它为准）
+  * **缺出处（点名）**：厂商自己没有发布这颗的 SVD/CMSIS pack，因此寄存器表**只有这一个来源**，
+    没有厂商文件可互证。
+
+### 4.1 GPIO 引脚的 4 位配置（推挽 / 输入 / **开漏**）
+
+* 来源：**GD32VF103 User Manual Rev1.5**（厂商 UM）
+  * URL：<https://www.gd32mcu.com/data/documents/userManual/GD32VF103_User_Manual_Rev1.5.pdf>
+  * SHA-256：`7605cbe335812d8310bd146da220ce2d57ca67fe4db5d6e3ed3590e3ca98f4f5`
+    （2026-10-28 本机重新下载后逐字节核对，与本节原先引用的哈希**一致** ✓）
+  * ref（逐条页码，印刷页 = PDF 页）：
+    * **§7.1 p.101**：「Each of the GPIO pins can be configured by software as output
+      (push-pull or open-drain), input, peripheral alternate function or analog mode.」
+      ⇒ `Gpio.OpenDrain` 是**每根脚**都有的能力（`chip.toml` 的 `caps` 据此补上）。
+    * **§7.5.1 p.111-113**：`GPIOx_CTL0@0x00` / `GPIOx_CTL1@0x04`（复位值 `0x4444 4444`），
+      每根脚 4 位 = `CTL[1:0]`（bits 3:2）+ `MD[1:0]`（bits 1:0）。
+    * **§7.5.1 p.112**：输出模式（`MD != 00`）下 `CTL[1:0]` = `00` 推挽、**`01` 开漏**、
+      `10` AFIO 推挽、`11` AFIO 开漏。
+    * **§7.5.1 p.113**：`MD[1:0]` = `00` 输入、`01` 10 MHz、**`10` 2 MHz**、`11` 50 MHz。
+    * **§7.5.3 p.114**：`GPIOx_ISTAT@0x08` 低 16 位 = 引脚**输入状态**（0 低 / 1 高，
+      每个 APB2 时钟采样，见 §7.3.1 p.103）⇒ 开漏写 1 释线后读回的是**线上真实电平**。
+* 由此得到的 4 位编码（本包 `registers.c` 里逐条注了页码）：
+  * 推挽输出 2 MHz = `CTL=00` + `MD=10` ⇒ `0x2`（`zl_gpio_init_pin`）
+  * **开漏输出 2 MHz = `CTL=01` + `MD=10` ⇒ `0x6`**（`zl_gpio_init_pin_od`）
+  * 浮空输入 = `CTL=01` + `MD=00` ⇒ `0x4`；上/下拉输入 = `CTL=10` + `MD=00` ⇒ `0x8`
+  * AFIO 推挽 50 MHz = `CTL=10` + `MD=11` ⇒ `0xB`（USART0 的 PA9，UM Table 7-6 p.108）
+* **未验证（如实登记）**：真板上开漏波形的上升时间（要靠外部上拉）没有实测 —— 本机没有
+  逻辑分析仪，也没有接 1-Wire/SWD 从机。
+
+## 5 运行时挂钩：trap（ECLIC）/ 节拍（SysTimer）/ 时钟（HXTAL 直连，失败回退 IRC8M）
+
+SVD 只给 **ECLIC 的名字与偏移**（`CLICCFG@0x0`、`CLICINFO@0x4`、`MTH@0xB`、
+`CLICINTIP_x@0x1000+4x` 与 `+1/+2/+3` 的 IE/ATTR/CTL），**没有行为**；核内的
+**SysTimer 连 SVD 都没有**。所以下面每一条都点名厂商原文（同一仓库：riscv-mcu /
+GD32VF103_Firmware_Library —— 本 SOURCE 第 2 节引的也是它；Nuclei-Software/nuclei-sdk 是 Apache-2.0）：
+
+* **SysTimer（节拍源）**：`Firmware/RISCV/drivers/n200_timer.h`
+  * URL：<https://raw.githubusercontent.com/riscv-mcu/GD32VF103_Firmware_Library/master/Firmware/RISCV/drivers/n200_timer.h>
+  * ref：`TIMER_CTRL_ADDR 0xd1000000`、`TIMER_MTIME 0x0`、`TIMER_MTIMECMP 0x8`、
+    `TIMER_MSIP 0xFFC`、**`TIMER_FREQ ((uint32_t)SystemCoreClock/4)`**
+  * SHA-256：b0fc29f1ef638c0aa58895302e515f035d374ed71c849010eb3aa252362a6d56
+  * 互证：同仓库 `Examples/TIMER/TIMER0_6-steps/systick.c` 用
+    `delta_mtime < (SystemCoreClock/4000.0*count)` 等 1ms × count（即核心时钟 / 4 每毫秒）；
+    另见 Zephyr 的 `dts/riscv/gigadevice/gd32vf103.dtsi`（`timer@d1000000`、
+    `clk-divider = NUCLEI_SYSTIMER_DIVIDER_4`、`interrupts = <3 0>, <7 0>`，
+    SHA-256 35823f74043814540e5a0ce118f856ea469fb38a2c1079f9d2e55d12ac944264）
+  * 64 位比较值的写法（先写低字全 1，防"比较值瞬间小于当前计数"的假命中）来自 NMSIS
+    `core_feature_timer.h` 的 `SysTimer_SetHartCompareValue()`
+    （SHA-256 9eb9530fa580cef3ddef8e3f42975785a11fbb66b443f534c843bed5ba85d3e5）
+  * **软件复位密钥** `MSFTRST@0xFF0 = 0x80000A5F`：同文件的 `SysTimer_SoftwareReset()`
+* **ECLIC 的模式与使能**：`Firmware/RISCV/env_Eclipse/start.S`（`mtvt2 = irq_entry|1`、
+  `mtvec = trap_entry`，SHA-256 a39952d860024d260a2843a9c14709d559731239f86a52fcaa39ee50a00b57e7）、
+  `Firmware/RISCV/drivers/n200_func.c`（`eclic_mode_enable()` = `mtvec = (mtvec & ~0x3F) | 3`、
+  `eclic_init()` 清 `CLICCFG`/`MTH`、`eclic_enable_interrupt()` 把 IE 写 1、
+  `ECLIC_GROUP_LEVEL3_PRIO1 = 3`，SHA-256 53c90dac03a61708a35a15df02dc067e04332e25feea3ea4a18c49528d4c35e9）、
+  `Firmware/RISCV/drivers/n200_eclic.h`（`ECLIC_ADDR_BASE 0xd2000000`、`ECLICINTCTLBITS 4`，
+  SHA-256 8a70c5d3d7216310de01945e6ce40f2bdde33b04dad1a9b094d0653cddb4e4be）、
+  `Firmware/RISCV/drivers/riscv_encoding.h`（`CSR_MTVT2 = 0x7EC`，
+  SHA-256 abf3c9bfd06860d4871e2dbb808454244ff9d954603044c6a5bc4ac1bb4c80b0）、
+  `Firmware/RISCV/env_Eclipse/entry.S`（CLIC 模式入口必须 64 字节对齐 `.align 6`，
+  SHA-256 1a94da61fa45f8db61cf12e8806b491d3298705be03f7b666364c85821485170）
+* **trap 分发按 CLIC 规范读 `mcause`**：RISC-V CLIC 规范 `clic.adoc`
+  （`riscv/riscv-fast-interrupt` 的 `83a99ad1389ebeb0a052256dbaaeea6a2a3a965a`）——
+  取 trap 时 `mcause[XLEN-1] = 1`（中断）、`mcause[11:0] = Exccode`（中断号）；
+  SHA-256 0062d7fcc315b48cfb377f6f5fef4b294e425dedd57ba98a44b9d631b421d820
+* **中断号**：厂商 `Firmware/GD32VF103_standard_peripheral/gd32vf103.h` 的 `IRQn_Type`
+  （`WWDGT_IRQn = 19`、`TIMER0_UP_IRQn = 44`…，
+  SHA-256 a544488b3490b94889b2b0fd4b023e674e7078c4a8eb9143e6457a7ee6e0a3f0）
+  ＋ NMSIS `core_feature_eclic.h` 的核内部号（`SysTimerSW_IRQn = 3`、`SysTimer_IRQn = 7`，
+  SHA-256 5023232f94ec55d23626073809f6fb7660b18b589195b0a8b389a865b83a947b）；
+  本包生成的 `interrupts.h` 用同一套号；`WWDGT` 那一格 SVD 写错（`<value>0</value>`），
+  由 `zl-svd` 的 `SVD_ERRATA` 按厂商头更正为 **19**（生成物里有注释，见下面「未核实」）
+* **时钟树（HXTAL 直连；HXTAL 失败时回退 IRC8M/HSI）**：两条出处逐条点名 ——
+  * 厂商头 `Firmware/GD32VF103_standard_peripheral/Include/gd32vf103_rcu.h`
+    —— `RCU_CTL_HXTALEN BIT(16)` / `RCU_CTL_HXTALSTB BIT(17)`、`RCU_CTL_IRC8MEN BIT(0)` /
+    `RCU_CTL_IRC8MSTB BIT(1)`、`RCU_CKSYSSRC_HXTAL = CFG0_SCS(1)`、`RCU_SCSS_HXTAL = CFG0_SCSS(1)`
+    （位偏移与 `registers.h` 的 `ZL_RCU->CTL/CFG0` 字段一致）；
+    SHA-256 32cc971f96568470ae27b69ab0d851e39a08b4c8358ec1b2c9bd4c734046d7f5
+  * **GD32VF103 User Manual Rev1.5**（PDF SHA-256 `7605cbe335812d8310bd146da220ce2d57ca67fe4db5d6e3ed3590e3ca98f4f5`，
+    与 `packages/probe/zhul/gd32vf103-usart/vendor/gd32vf103-um-rev1.5.md` 记的是同一份；
+    本机 2026-10-19 重新下载同一 URL 核对过 SHA-256）：
+    * **§5.2.3 p.65**：IRC8M 是「Internal 8M RC oscillator … fixed frequency of 8 MHz」
+      且「the default clock source selection for the CPU when the device is powered up」；
+    * **§5.2.3 p.66**：「After the system reset, the default CK_SYS source will be IRC8M and
+      can be switched to HXTAL or CK_PLL by changing the System Clock Switch bits, SCS」、
+      「When the SCS value is changed, the CK_SYS will continue to operate using the original
+      clock source until the target clock source is stable」⇒ **顺序**：先让目标源 STB=1，
+      再写 SCS，最后读 SCSS 确认；
+    * **§5.3.1 p.68**：`RCU_CTL` 复位值 `0x0000xx83` ⇒ bit0（IRC8MEN）/ bit1（IRC8MSTB）
+      复位即为 1（IRC8M 上电就在跑）；**p.69** `HXTALEN = bit16` / `HXTALSTB = bit17`；
+      **p.70** `IRC8MEN = bit0` / `IRC8MSTB = bit1`；
+    * **§5.3.2 p.73**：`SCS[1:0]`（bit1:0）与 `SCSS[1:0]`（bit3:2）同编码 ——
+      `00` = CK_IRC8M、`01` = CK_HXTAL、`10` = CK_PLL；原文「software should read SCSS to
+      confirm whether the switching is complete or not」⇒ 切换后**必须**轮询 SCSS。
+  * **本颗的运行时行为**（`registers.c` 的 `zl_chip_clock_init`）：**默认先试 HXTAL**
+    （使能 → 等 `HXTALSTB`，超时值 1,000,000 次，与旧实现一致）；**HXTAL 未起振 ⇒ 回退 IRC8M**
+    （置 `IRC8MEN` → 等 `IRC8MSTB` → 写 `SCS=00` → 读 `SCSS=00`），并把「实际用的是 IRC8M」
+    记进静态只读状态 `zl_gd32_clock_source`（源码层另有 `zl_chip_clock_source()` 可读；没人调用它时
+    最终产物保留的是这个 1 字节静态符号，accessor 会被 `--gc-sections` 回收；**不 printf**）；
+    **两路都失败才 `zl_panic`**（文案同时点名 HXTAL 与 IRC8M）。回退后 CK_SYS 固定 8 MHz，
+    若板级 `sysclk_hz` 不是 8 MHz，节拍会算错 ⇒ **点名停机**（不静默跑错节拍）。
+    `HXTALEN` 在回退时清 0（它没成为 CK_SYS/PLL 源，UM p.69 的限制不适用）。
+  * 本包**不动 AHB/APB 预分频**（复位全为 /1）⇒ HCLK = CK_SYS = 板级 `[clock]` 的 `sysclk_hz`，
+    这正是节拍挂钩算 `mtimecmp` 的依据（`TIMER_FREQ = SystemCoreClock/4`）。
+  * 节拍**必须要板级 `[clock]`**（`ZL_CHIP_REQUIRES_BOARD_CLOCK`）：没有它构建期报 `E9104`。
+
+## 未核实 / 未提供（点名，不静默）
+
+* `cpu_hz`：**不是芯片事实**（厂商电子数据里只有「最高主频」）。本包按最高主频写
+  `cpu_hz = max_sysclk_hz`（与 `st/stm32f103c8t6` 先例一致）；实际跑多少由板级 `[clock]` 决定。
+* `[pin.*]` 的 `caps` **只写**有手册依据的能力：`Gpio.Output` / `Gpio.Input` 是每根脚的
+  电气事实；**USART0 只给 PA9/PA10 加了 `Uart`**（UM Rev1.5 **Table 7-6 p.108** 的
+  `USART0_REMAP = 0` 行 + Datasheet Rev2.3 **Table 2-6 印刷 p.30** 的第 30/31 脚）。
+  厂商数据手册的 Alternate（备用功能）列在 PDF 里被字距拆成碎片（`USART1_RT` + `S`），
+  据它写 `Adc`/`Pwm` 等能力就是**猜**。宁可少写 —— 需要这些能力的板级包请按手册逐脚核对后补。
+  **不写 `Rs485`**：RS-485 的 DE/RE 方向控制是板级收发器的接线事实，本包没有那块板的原理图。
+* 引脚表**不是全集**（见上：缺 PC13/PC14/PC15 与位置号不唯一的几脚），产品页声明的
+  I/O 上限（37）大于本表 —— 差额是**缺出处**，没有猜着补齐。
+* **SVD 的缺陷（生成器已按厂商头更正）**：`WWDGT` 的 `<interrupt><value>` 写成 **0**
+  （厂商 `WWDGT_IRQn = 19`；同一份 SVD 的邻居 `RTC=22`/`FMC=23`/`RCU=24`/`EXTI0=25` 都是
+  CLIC 号，只有这一格留着 Arm 的 0 —— 是抄漏了偏移，不是"向量表下标"）。以前
+  `interrupts.h` 里是 `ZL_IRQ_WWDGT = 0`（会落到 ECLIC 的 0 号输入，**不会工作**）；现在
+  `crates/zl-svd` 的 `SVD_ERRATA` 逐条登记并带出处（厂商 `gd32vf103.h` 的 `WWDGT_IRQn = 19`），
+  生成时更正为 **19** 并在 `interrupts.h` 里留注释。**不改 `vendor/GD32VF103.svd` 原文**
+  （它是 Sipeed 整理的语料，SHA-256 记在上面），改正发生在生成器、可复核、可回退。
+  其余设备中断号与厂商 `IRQn_Type` 逐条一致。
+* **SysTimer 的行为无手册来源**：它**不在 SVD 里**，依据是厂商固件库源码（见上一节）——
+  「计数频率 = 核心时钟 / 4」「`MTIMECMP` 比较中断」「改 `MTIMECMP` 清中断」三条都是
+  **源码级**依据，没有用户手册章节核对。
+* **ECLIC 的行为无手册来源**：SVD 只有名字与偏移；「`MTH = 0` 时电平 6 会被放行」
+  「`CLICINTCTL` 低位硬连线为 1」「非向量（`SHV = 0`）走 `mtvec`/`mtvt2`」来自
+  厂商 `n200_func.c` 与 RISC-V CLIC 规范。
+* **已提供**：`drivers.h` / `registers.c` 的 ——
+  ①**GPIO 输出/输入**（GD32 的 `CTL0`/`CTL1`/`ISTAT`/`OCTL`/`BOP` 命名，时钟在 `RCU->APB2EN`；
+  寄存器名与时钟位全部来自生成的 `registers.h`）；
+  ②**§4.3 的运行时挂钩**：`zl_chip_trap_handler`（ECLIC 分发）、`zl_chip_tick_init` /
+  `zl_chip_tick_ms`（SysTimer）、`zl_chip_irq_enable` / `disable`（`mstatus.MIE`）、
+  `zl_chip_irq_route_enable`（ECLIC IE）、`zl_chip_reset`（SysTimer 软复位）、
+  `zl_chip_clock_init`（HXTAL 直连，失败**回退 IRC8M**；实际来源见 `zl_gd32_clock_source`，
+  源码层可用 `zl_chip_clock_source()` 读）；
+  ③**USART0 轮询档（8N1，TX=PA9 / RX=PA10，2026-10-19 补）**：
+  `zl_uart_init_pin` / `tx_byte` / `rx_byte` / `tx_ready` / `rx_ready` / `tx_flush` /
+  `error_bits` / `clear_errors` / `set_baud` —— 契约与 `st/stm32f103c8t6`、`wch/ch32v003`
+  **同名同参**。寄存器位与页码逐条写在 `drivers.h` / `registers.c` §3 的注释里
+  （UM Rev1.5 §16.4 p.324-333、§16.3.2 p.312、§5.3.7 p.82、Figure 5-2 p.63、
+  Table 7-6 p.108、§7.5.1 p.111-113）。**阻塞有界**：每个等待点 1,000,000 次轮询
+  （`ZL_HW_TIMEOUT`），到点点名 TBE/TC 不置位，不死等。
+* **未提供（用到就是链接期缺符号）**：`Adc` / `Pwm` / `Timer.Capture` / `Spi` / `I2c` 的驱动
+  实现；**USART1/USART2**（引脚表还没有 PD5/PD6 等脚）、`USART0_REMAP=1`（PB6/PB7）、
+  **串口中断收发**（cgen 仍是轮询：`CTL0` 的 TBEIE/RBNEIE 位已就位，但没有 ISR 分发，
+  与 STM32F103 包同一状态）；**PLL 108MHz 档**
+  （`zl_chip_clock_init` 只做 HXTAL 直连与 IRC8M 回退；`sysclk_hz != hse_hz` 时**点名停机**；
+  IRC8M 回退后核心时钟固定 8 MHz，`sysclk_hz != 8 MHz` 时也**点名停机**）。
+* **硅上未验证**：全部数字来自厂商文档与厂商固件库源码。**2026-10-19 起这颗有真板** ——
+  `flash`/`verify`/`reset` 全链实测通过（见 `packages/probe/zhul/gd32vf103-usart/SOURCE`）；
+  但「CLIC 模式下中断真的送达」「SysTimer 真的按核心时钟 / 4 计数」「HXTAL 真起振并切过去」
+  「没有 HXTAL 时 IRC8M 回退真的点亮灯」仍要看真板表现（同日的扫描固件烧写结果见 `docs/15` §S59）。
+* **USART0 的硅上行为单独点名**：宿主夹具（`crates/zl/tests/hal_gd32vf103.rs` + 假 USART0）
+  证明的是寄存器序列/换算/错误路径；**"接上 USB-TTL 真的收到 `ZL-BOOT-OK`/`ZL-ALIVE`"
+  必须看真板原始字节**（`examples/gd32vf103-hello`）。结果与二分步骤写在 `docs/15` §S60；
+  没有真板数据时本包不写"应该能打印"。
+
+### 6 串口引导条件（`[boot.uart]`，2026-10-19 补）
+
+这一段以前在本节里被列为「未提供」。现在补上了，每条事实都带出处（与探针包
+`packages/probe/zhul/gd32vf103-usart/SOURCE` 一致）：
+
+* `USART0`：UM Rev1.5 **§1.4 p.29** 原文「the boot loader can be activated through the USART0
+  (PA9 and PA10), USART1 (PD5 and PD6), USBFS in device mode」；
+* `PA9 = USART0_TX` / `PA10 = USART0_RX`：**Datasheet Rev2.3 §2.6.3 Table 2-6（印刷 p.30）**
+  的 Alternate 列（LQFP48 第 30 / 31 脚）—— 手册只说「PA9 and PA10」，**方向必须看数据手册**；
+* `BOOT0=1, BOOT1=0` 且引脚在**复位后 CK_SYS 的第 4 个上升沿**采样：UM Rev1.5 **§1.4 Table 1-3
+  p.29** 与 **p.28** 的原文；
+* `8E1`：GD 的 USART ISP 官方例程 `usart_parity_config(com, USART_PM_EVEN)` +
+  `usart_word_length_set(com, USART_WL_9BIT)`（**AN027 Rev1.0 Table 3-1 p.7**，GD 的字长含校验位）
+  —— **这是 AN027 的做法，不是这颗手册的原话**，已在 `[boot.uart]` 的注释里点名；
+* **不写 `id`**：GigaDevice 没有公开这颗的 ISP PID（本包 §4 的 `FMC_PID` 是 Product reserved ID
+  code register、复位值写 `0xXXXX XXXX`，不是 PID）；
+* **不写 `baud_min`/`baud_max`**：厂商没有公开可接受范围（AN027 的例程用 57600，那是做法不是范围）。
+
+## 7 冷启动的起始 PC：`Go` 不是「复位」（`ZL_CHIP_BOOT_ALIAS`，2026-10-20 真板实测后补）
+
+**事实（两路独立证据）**：
+
+* **别名区**：GD32VF103 User Manual Rev1.5 **§1.2 Table 1-2 印刷 p.28** 的 `Peripherals` 栏把
+  `0x0000 0000 - 0x001F FFFF` / `0x0002 0000 - 0x000F FFFF` / `0x0010 0000 - 0x002F FFFF`
+  三行合并写成 `Aliased to Main Flash or Boot loader`；`Main Flash` 本身是
+  `0x0800 0000 - 0x0801 FFFF`（同表）。**BOOT0 = 0 ⇒ 别名到 Main Flash**（§1.4 Table 1-3 p.29）。
+* **复位 PC = `0x00000000`**（不是 `0x08000000`）：`rust-embedded/riscv-rt` issue #44
+  「Execution start address varies」原文 ——「With GD32VF103, if an application is booted by DFU
+  bootloader, PC is set to `0x0800_0000`. But when an application is booted directly, default value
+  of PC after reset is `0x0000_0000`. … Mainly because **SP will get initialized with wrong
+  value**.」；以及 libopencm3 的 gd32v 移植 `lib/gd32v/vector.c` 的 `reset_handler`
+  （`lui a0, %hi(start); jr %lo(start)(a0)`，注释 "Position independent jump to start()"，
+  旧版把 `.reset` 段直接放在别名区 `0x0`）。
+* 两句合起来：**冷启动时 PC 落在别名区，读到的字节与 Flash 完全一样，但 PC 的值小 0x08000000**。
+
+**为什么这对我们是致命的**：`startup_riscv.c` 的 `Reset_Handler` 用 `la sp, _estack`，
+而 `la` = `auipc` + `addi` 是 **PC 相对**的。修前实测（`llvm-objdump -d app.elf`）：
+
+```
+08000000 <Reset_Handler>:
+ 8000000: 18008117      auipc sp, 0x18008      # 链接地址上：0x08000000+0x18008000 = 0x20008000 ✓
+ 8000004: 00010113      mv    sp, sp           # 别名区上：0x00000000+0x18008000 = 0x18008000 ✗
+ 8000008: 2e0d          jal   0x800033a <zl_start_c>
+```
+
+`0x18008000` 不在 SRAM（`0x2000 0000 - 0x2000 7FFF`）里 ⇒ `zl_start_c` 的第一条
+`sw ra, 0xc(sp)` 就是非法访存 ⇒ trap ⇒ `mtvec` 还是复位值 `0` ⇒ PC 回到 `0x0`（别名区的第一条
+指令）⇒ **死循环、串口一个字节都没有**。这就是「`go 0x08000000` 能跑、按 RESET 全静默」的全部原因。
+
+**修**：本包 `drivers.h` 声明 `ZL_CHIP_BOOT_ALIAS 1`，`startup_riscv.c` 便在**第一条**指令做一次
+**绝对**跳转（`lui`+`addi`+`jr`，与 PC 无关）落到链接地址上的 `.Lzl_rebased`，再设 `sp`。
+修后实测（同一条 `llvm-objdump -d`）：
+
+```
+08000000 <Reset_Handler>:
+ 8000000: 080002b7      lui   t0, 0x8000          # t0 = 0x08000000（立即数，与 PC 无关）
+ 8000004: 00a28293      addi  t0, t0, 0xa         # t0 = 0x0800000a
+ 8000008: 8282          jr    t0                 # 落到链接地址
+0800000a <.Lzl_rebased>:
+ 800000a: 18008117      auipc sp, 0x18008        # 现在 PC 是链接地址 ⇒ 0x2000800a
+ 800000e: ff610113      addi  sp, sp, -0xa       # 低位修正 ⇒ 0x20008000 = _estack ✓
+```
+
+`Go 0x08000000` 进来时这条绝对跳转是**恒等**的（跳到同一个地址）⇒ 两条入口走同一条正确路径。
+**只有这个型号**声明它：别的 RISC-V 芯片不声明，`startup_riscv.c` 的产物**逐字节不变**
+（CH32V003 / ESP32-C3 的启动目标文件 `cmp` 相同，见 `crates/zl/tests/riscv_boot_alias.rs`）。
+
+**顺带核对的其它项**（这一轮逐项过的，全部没问题）：`.data` 的 VMA（RAM）/LMA（Flash）确实分离
+（生成脚本里 `> RAM AT > FLASH` + `_sidata = LOADADDR(.data)`；本示例 `.data` 为空、`_sidata`
+`= 0x08000E14`，`app.bin` 里没有要搬的初值）；`.bss` 清零用 `lui` 绝对地址；`mtvec`/`mtvt2`
+用 `zl_trap_entry` 的**绝对**地址（`0x08000043` / `0x08000041`）；镜像里**没有一条** `gp` 相对访存
+（`llvm-objdump -d | grep -c '(gp)'` = 0，所以不需要设 `gp`）。**冷启动的时钟**是自足的：
+HXTAL 超时（1,000,000 次）就回退 IRC8M（同为 8 MHz），两条路都不需要引导器预先开晶振；
+Flash 等待周期在本频点用复位值（`FMC_WS` 复位 0，WSCNT 只在 `FMC_WSEN.WSEN=1` 时生效，UM §2.4.1 p.40）。
+
+## GPIO 上下拉（2026-10-30）
+
+- 驱动 `zl_gpio_init_input_pin()` 已按 `pull` 参数支持上拉/下拉：GD32VF103 用户手册 **UM Rev1.5 §7.5.1（印刷 p.111–113）**：每脚 4 位 CTL/MD，输入模式 CTL=10 时由 **OCTL** 选上/下拉。
+- ⇒ `chip.toml` 里凡 `Gpio.Input` 的脚同时标 `Gpio.InputPullUp` 与 `Gpio.InputPullDown`
+  （同一组寄存器字段：CTL=10 输入，OCTL 选上/下拉；UM Rev1.5 §7.1 p.101 ＋ §7.5.1 p.111–113）。
+- **未验证**：真板上的下拉电平/阻值（本项只到构建/代码生成级）。
+

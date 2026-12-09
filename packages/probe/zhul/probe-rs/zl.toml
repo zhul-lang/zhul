@@ -1,0 +1,9 @@
+[package]
+name        = "zhul/probe-rs"
+version     = "0.1.0"
+kind        = "probe"
+description = "自研本机探针后端：用 probe-rs 库直接走 USB（ST-Link / J-Link / CMSIS-DAP / Black Magic），不经厂商命令行工具"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["probe-rs", "stlink", "jlink", "cmsis-dap", "swd"]

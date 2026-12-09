@@ -1,0 +1,199 @@
+// GD32VF103CBT6 **纯 ZL 的 bit-bang SWD 主机**（`docs/23 §7.2` 的示例）。
+//
+// 它要证明的是「**语言层自己能把 SWD 的位时序打出来**」——不依赖 probe-rs / ST-Link /
+// 任何外部调试器。这就是 `docs/23` D3（自研 SWD 调试器）的 M1：M1 的判据是
+// **读到 DPIDR**（`0x2BA0_xxxx` 这类值的低位 `dpversion=1`、中间有 Arm 的 DESIGNER 号）。
+//
+// ── 接线（真机延后，见 docs/23 §7.5）────────────────────────────────────────
+//   GD32VF103 PA0（SWCLK）→ 目标 SWCLK
+//   GD32VF103 PA1（SWDIO）→ 目标 SWDIO
+//   共地；**SWDIO 必须外接上拉**（4.7k~10k 到 3.3V）—— 本程序把 PA1 配成**开漏**
+//   （`Gpio.OpenDrain`）：写 1 = **释放**总线，靠外部上拉成高；写 0 = 拉低。
+//   推挽不行：主机输出高、目标同时拉低就是**抢线**（对灌电流），不是"时序差一点"。
+//
+// ── 位时序（ADIv5 / IHI0031，与 `crates/zl-swd` 的 `read_dpidr` **逐拍同构**）───────
+//   line reset：SWDIO 释线，打 **56 个** SWCLK（要求 ≥50）→
+//   8 bit 请求 `0xA5`（读 DP 的 DPIDR @0x0，LSB first）→
+//   **1 拍 turnaround**（释线，把总线交给目标）→
+//   读 3 bit ACK（LSB first；`001` = OK / `010` = WAIT / `100` = FAULT）→
+//   再 **1 拍 turnaround** → 读 32 bit 数据 + 1 bit 偶校验 → 串口打印。
+//
+// **不冒充**：本示例只做「读 DPIDR」（D3-M1 的判据），没有 JTAG→SWD 切换序列
+// （`0xE79E`，只在"目标还停在 JTAG 状态"时需要；与 `zl-swd` 的 `read_dpidr` 一致），
+// 也没有 AP 访问 / halt / 断点。那些是 M2..M5。
+//
+// **未验证**：真机（板子在公司 ✗）。离线侧的对拍在
+// `crates/zl/tests/swd_master_gd32vf103.rs`：把本文件的**生成 C 在宿主上真跑**
+// （假 GPIO 记录每一次 SWCLK/SWDIO，假目标回 ACK+DPIDR），再与 `zl-swd` 的
+// `read_dpidr`（用同一套 `SwdPins` 原语）**逐拍比对**。
+import "gigadevice/gd32vf103cbt6_core" as board
+import "gigadevice/gd32vf103cbt6" as chip
+
+// SWCLK：推挽输出（只要打边沿）。
+periph sclk: Gpio.Output on chip.pa0
+// SWDIO：**开漏**（双向线）。写 1 = 释线，写 0 = 拉低；读用 `is_high()`（读 ISTAT）。
+periph sdi: Gpio.OpenDrain on chip.pa1
+// 结果从 USART0_TX（PA9）出来：115200 8N1。
+periph console: Uart(baud = 115_200) on chip.pa9
+
+// ── ADIv5 的常量（原文见 `crates/zl-swd/src/lib.rs` 模块头与 SOURCE 引用）──────
+// 读 DP 的 DPIDR（地址 0x0）：`Start=1 | APnDP=0 | RnW=1 | A[2]=0 | A[3]=0 |
+// parity(覆盖前 4 位) = 1 | Stop=0 | Park=1` ⇒ LSB first = **0xA5**。
+// 这一条与 `zl_swd::read_dp(0x0)` 的输出逐位一致（有测试对拍）。
+const REQ_READ_DPIDR: u8 = 0xA5
+// line reset 要求**连续 ≥50 个** SWCLK 且 SWDIO 为高（ADIv5 §5.4.2）；取 56 留余量
+// （与 `zl_swd::line_reset()` 同一个数）。
+const LINE_RESET_CLOCKS: u32 = 56
+// ACK = `001`（LSB first 读进来是 3 bit）⇒ 数值 1。
+const ACK_OK: u32 = 1u32
+
+// ── 位时序原语（**与 `zl-swd` 的 `SwdPins` 四个动作一一对应**）──────────────────
+// 半个 SWCLK 的忙等：1 µs ⇒ SWCLK ≈ 500 kHz。ADIv5 只要求"不要超过目标能接受的上限"，
+// 偏慢是安全方向（`docs/23 §7.1` 的精度注记）。**纯忙等**，不用 `every`/调度器。
+fn delay_half_clock() {
+  busy_wait_us(1u32)
+}
+
+// SWCLK 电平（每个半周期各写一次）。
+fn swclk(level: bool) {
+  sclk.set(level)
+}
+
+// SWDIO = 释放（开漏写 1，靠外部上拉成高）。对应 `SwdPins::swdio_in()`。
+fn swdio_release() {
+  sdi.set(true)
+}
+
+// SWDIO = 驱动。`true` ⇒ 释放（高，开漏不能主动拉高）；`false` ⇒ 拉低。
+// 对应 `SwdPins::swdio_out()`（那份实现里 `true` 也是"驱动高"，这里用释线等价代替，
+// 因为开漏的电气语义就是"低 or 高阻+上拉"）。
+fn swdio_out(level: bool) {
+  sdi.set(level)
+}
+
+// 主机 → 目标的一位：先摆 SWDIO，再打一个完整时钟（上升沿目标采样）。
+fn write_bit(bit: bool) {
+  swdio_out(bit)
+  delay_half_clock()
+  swclk(true)
+  delay_half_clock()
+  swclk(false)
+}
+
+// 目标 → 主机的一位：上升沿后采样（`is_high()` 读的是**线上电平** ISTAT）。
+// **调用前**由调用方 `swdio_release()` 一次（与 `zl-swd` 的 `shift_in` 同结构）。
+fn read_bit() -> bool {
+  delay_half_clock()
+  swclk(true)
+  delay_half_clock()
+  let v: bool = sdi.is_high()
+  swclk(false)
+  v
+}
+
+// line reset：SWDIO 释线，连续 56 个时钟。
+fn line_reset() {
+  swdio_release()
+  let i: u32 = 0
+  while i < LINE_RESET_CLOCKS {
+    delay_half_clock()
+    swclk(true)
+    delay_half_clock()
+    swclk(false)
+    i = i + 1u32
+  }
+}
+
+// 8 bit 请求（LSB first）。
+fn shift_out_byte(b: u8) {
+  let i: u32 = 0
+  while i < 8u32 {
+    let bit: bool = (((b as u32) >> i) and 1u32) != 0u32
+    write_bit(bit)
+    i = i + 1u32
+  }
+}
+
+// 一拍 turnaround：主机释线并空一个完整时钟，把总线交给目标（ADIv5 §5.4.5）。
+fn turnaround() {
+  swdio_release()
+  delay_half_clock()
+  swclk(true)
+  delay_half_clock()
+  swclk(false)
+}
+
+// 读 3 bit ACK（LSB first）。
+fn read_ack() -> u32 {
+  swdio_release()
+  let a: u32 = 0
+  let i: u32 = 0
+  while i < 3u32 {
+    if read_bit() {
+      a = a or (1u32 << i)
+    }
+    i = i + 1u32
+  }
+  a
+}
+
+// 读 32 bit 数据（LSB first）。
+fn read_word32() -> u32 {
+  swdio_release()
+  let v: u32 = 0
+  let i: u32 = 0
+  while i < 32u32 {
+    if read_bit() {
+      v = v or (1u32 << i)
+    }
+    i = i + 1u32
+  }
+  v
+}
+
+// 读 1 bit（奇偶校验；本示例只打印，不据此拒收 —— 校验策略留给 M2）。
+fn read_parity_bit() -> bool {
+  swdio_release()
+  read_bit()
+}
+
+// ── 结果打印（`Uart.write` 只收 `str`/`u8[]`，所以十六进制要自己拆位）──────
+fn write_hex_nibble(n: u32) {
+  if n < 10u32 {
+    console.write([(0x30u32 + n) as u8])
+  } else {
+    console.write([(0x41u32 + n - 10u32) as u8])
+  }
+}
+
+fn write_hex32(v: u32) {
+  let i: u32 = 8u32
+  while i > 0u32 {
+    i = i - 1u32
+    write_hex_nibble((v >> (i * 4u32)) and 0xFu32)
+  }
+}
+
+fn main() {
+  console.write("SWD-MASTER\r\n")
+  // ① line reset ② 8 bit 请求 ③ turnaround ④ ACK
+  line_reset()
+  shift_out_byte(REQ_READ_DPIDR)
+  turnaround()
+  let ack: u32 = read_ack()
+  if ack == ACK_OK {
+    // ⑤ 再一个 turnaround ⑥ 32 bit + 1 bit 校验
+    turnaround()
+    let dpidr: u32 = read_word32()
+    let par: bool = read_parity_bit()
+    console.write("DPIDR=0x")
+    write_hex32(dpidr)
+    if par {
+      console.write(" P=1\r\n")
+    } else {
+      console.write(" P=0\r\n")
+    }
+  } else {
+    console.write("ACK-ERR\r\n")
+  }
+}

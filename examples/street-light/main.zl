@@ -1,0 +1,36 @@
+// 路灯（文档里的示例，P1c 子集）：联合 + match + 周期任务 + PWM。
+// 跑法： zl build --run examples/street-light/main.zy
+import "zhul/bluepill" as board
+
+type Phase   = Red | Green | Yellow
+type Reading = Lux(u16) | NoData
+
+state StreetLight = {
+  phase: Phase = Red
+  lux: u16 = 0
+  bright: u8 = 0
+} invariant phase != Green or lux >= 30
+
+pub const THRESHOLD: u16 = 30
+
+periph led:  Gpio.Output on board.led1
+periph sun:  AnalogIn    on board.ldr1
+periph lamp: Pwm(hz = 1_000) on board.pwm1
+
+// 暗 → 红，微亮 → 黄，够亮 → 绿
+fn decide(lux: u16) -> Phase {
+  if lux < 10 { Red } else {
+    if lux < THRESHOLD { Yellow } else { Green }
+  }
+}
+
+every 100ms {
+  state.lux = match sun.read() {
+    Lux(v) => v
+    NoData => state.lux
+  }
+  state.phase = decide(state.lux)
+  state.bright = if state.phase == Green { 100 } else { 0 }
+  led.set(state.phase == Green)
+  lamp.set(state.bright)
+}

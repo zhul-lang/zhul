@@ -1,0 +1,54 @@
+// **ESP32-S3（Xtensa LX7）的 SPI 主机样本**：往从机写一个字节（0x9F），再全双工收 3 字节，
+// 然后把收到的 3 字节从 UART0 打出去（`SPI-ID:` 后面跟 3 个原始字节 + CRLF）。
+//
+// 用到的能力与出处（`crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `SpiFacts` 里逐条带页号）：
+//
+//   1. **GP-SPI2**（`0x6002_4000`）：S3 的 SPI0/SPI1 是 **flash/PSRAM 专用**（TRM p.1106 §30.1），
+//      通用主机只能用 GP-SPI2。初始化：开 SPI2 时钟 / 复位脉冲（SYSCON 的 PERIP_CLK_EN0/
+//      PERIP_RST_EN0 bit6，TRM p.831/p.833；复位位必须软件清，p.826 注 3）→ `SPI_CLK_GATE` →
+//      `SPI_SLAVE=0`（主机）→ `SPI_CLOCK` 分频（`f = f_APB/((PRE+1)(N+1))`，且主机要求
+//      `L=N`、`H=(N+1)/2−1`，TRM p.1164）→ `SPI_MISC`（CPOL/关 CS1..5）→ 四脚 IO_MUX。
+//   2. **引脚 = IO MUX Function2 直连**（不需要 GPIO 矩阵信号索引）：GPIO34=CS0、35=MOSI(FSPID)、
+//      36=SCLK(FSPICLK)、37=MISO(FSPIQ) —— TRM **p.493 Table 6.12-1** ＋ **p.486–487**（这些信号
+//      "Direct via IO MUX = yes"）。
+//   3. **传输**：把字节装进 `SPI_W0..W15` → `SPI_MS_DATA_BITLEN` → `SPI_USER` → 复位三个 AFIFO →
+//      `SPI_UPDATE` 并轮询自清 → 置 `SPI_CMD.USR`（bit24）并轮询自清（TRM p.1153–1163）；
+//      全双工再把 W 里的 MISO 字节拆回 `inout` 缓冲。
+//   4. UART：`console.write` 字符串 + **运行期 u8 数组**（这里元素是 `state.rx[i]`，常量下标）。
+//
+// **假设与未验证 ✗**：① 假设二级引导已把 PLL/APB 配到 80 MHz（本后端不配时钟树；80 MHz 是
+// `SPI_CLOCK` 分频公式的分子，见 TRM p.533 Table 7.2-4 与 p.1165 的 `MST_CLK_SEL=1`）；
+// ② 本机没有 S3 板、也没接从机 ⇒ 一次都没在真板上跑过；③ CS 用复位值（setup/hold 未按从机调）、
+// 只用 CS0；④ 8 线 flash/PSRAM 模组上 GPIO34..37 被占用（Datasheet **p.26 §2.3.5** 的 P3），
+// 那种模组要用另一组 FSPI 脚（GPIO10..14 的 F4）或走 GPIO 矩阵。
+//
+// 接从机时：把 CS/SCLK/MOSI/MISO 接到 GPIO34/36/35/37（注意 34=CS0、35=MOSI、36=SCLK、37=MISO），
+// 从机若用 3 线/半双工，就把下面 `transfer` 换成 `write`。
+import "espressif/esp32s3" as chip
+
+// SCLK = GPIO36（IO_MUX Function2 = FSPICLK，TRM p.493）。
+periph spi: Spi.Master(mode = 0, hz = 1_000_000) on chip.gpio36
+
+// TX = GPIO43（IO_MUX Function 0 = U0TXD，TRM p.494）。
+periph console: Uart(baud = 115_200) on chip.u0txd
+
+state S = {
+  // 收 3 字节（初值 0；`state` 的定长 u8[N] 数组在后端里按字节存 SRAM）
+  rx: u8[3] = 0
+}
+
+fn main() {
+  console.write("SPI-ID:")
+  // ① 半双工写一个命令字节（0x9F = 常见的读 JEDEC ID 命令；具体从机命令按器件手册换）。
+  spi.write([0x9Fu8])
+  // ② 全双工收 3 字节：发送 3 个 0（MOSI 上的值从机通常忽略），同时把 MISO 写回 `state.rx`。
+  spi.transfer([0u8, 0u8, 0u8], state.rx)
+  // ③ 把收到的 3 个原始字节 + CRLF 打到 UART0（元素是运行期 u8 表达式）。
+  console.write([
+    state.rx[0],
+    state.rx[1],
+    state.rx[2],
+    0x0Du8,
+    0x0Au8,
+  ])
+}

@@ -1,0 +1,11 @@
+[package]
+name        = "bme280-weather"
+version     = "0.1.0"
+kind        = "app"
+description = "bosch/bme280 最小示例：校验 0xD0=0x60、读标定与数据，按手册整数公式补偿"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"bosch/bme280" = { path = "../../packages/driver/bosch/bme280" }

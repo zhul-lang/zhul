@@ -1,0 +1,34 @@
+# 探针能力描述（spec/packages.md §4.1）
+#
+# 探针不止会"烧写"：主流探针还能复位、擦除、起 GDB server（debug）。
+# 这里按**能力**声明命令，每个能力一套模板；`zl` 只做"校验 + 拼命令 + 执行"。
+
+[probe]
+name      = "zhul/dap"
+tool      = "pyocd"
+artifact  = "bin"
+interface = "swd"
+notes     = "需要 pyOCD（pip install pyocd）；支持 CMSIS-DAP / DAPLink 类探针"
+
+# 顶层 command 是 `flash` 能力的简写（见 spec §4.1）
+command   = ["pyocd", "flash", "-t", "{chip}", "--base-address", "{addr}", "{artifact}"]
+
+version_args = ["--version"]
+
+# ── debug 的 GDB 联动（spec/probes.md §6.6）──
+# `gdb` 是客户端（缺省 arm-none-eabi-gdb）；`gdb_port` = pyocd gdbserver 的 `-p`（缺省 3333）。
+gdb      = ["arm-none-eabi-gdb"]
+gdb_port = 3333
+
+[probe.capability.reset]
+tool    = "pyocd"
+command = ["pyocd", "reset", "-t", "{chip}"]
+
+[probe.capability.erase]
+tool    = "pyocd"
+command = ["pyocd", "erase", "-t", "{chip}", "--chip"]
+
+[probe.capability.debug]
+tool    = "pyocd"
+command = ["pyocd", "gdbserver", "-t", "{chip}", "-p", "{gdb_port}"]
+notes   = "起 GDB server（pyocd 的 -p，缺省 3333），随后由 zl 用 gdb 连上去读符号"

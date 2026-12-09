@@ -1,0 +1,122 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "st/stm32f103c8t6"
+target = "thumbv7m-none-eabi"
+cpu = "cortex-m3"
+has_thumb2 = true
+has_hw_divide = true
+has_fpu = false
+has_bitband = true
+flash_origin = 0x08000000
+flash_len = 65536
+ram_origin = 0x20000000
+ram_len = 20480
+cpu_hz = 72000000
+max_sysclk_hz = 72000000
+
+[pin.pc13]
+port = "C"
+bit = 13
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Gpio.InputPullUp", "Gpio.Exti"]
+
+[pin.pa0]
+port = "A"
+bit = 0
+caps = ["Gpio.Input", "Gpio.InputPullUp", "Adc", "Gpio.Exti"]
+
+[pin.pa1]
+port = "A"
+bit = 1
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Adc", "Pwm", "Timer.Capture"]
+
+[pin.pa5]
+port = "A"
+bit = 5
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Spi.Master"]
+
+[pin.pa6]
+port = "A"
+bit = 6
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Adc", "Pwm", "Timer.Capture", "Spi.Master"]
+
+[pin.pa9]
+port = "A"
+bit = 9
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Uart", "Rs485"]
+
+[pin.pa10]
+port = "A"
+bit = 10
+caps = ["Gpio.Input", "Uart", "Rs485"]
+
+[pin.pb0]
+port = "B"
+bit = 0
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Adc", "Pwm"]
+
+[pin.pb12]
+port = "B"
+bit = 12
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input"]
+
+[pin.pb13]
+port = "B"
+bit = 13
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Spi.Master"]
+
+# ── I²C / SPI 的默认引脚（STM32F103 数据手册的引脚定义表，无重映射）────────────
+# 此前 PB12/PB13 上写着 `I2c.Master` —— 那是**错的**（PB12 = SPI2_NSS、PB13 = SPI2_SCK），
+# I2C1 的 SCL/SDA 是 PB6/PB7、I2C2 的是 PB10/PB11。声明错的引脚能力比缺它更糟：
+# 驱动会按"这个脚能当 I2C"去配复用开漏，上板一根线都不通。
+
+[pin.pb6]
+port = "B"
+bit = 6
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "I2c.Master"]
+
+[pin.pb7]
+port = "B"
+bit = 7
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "I2c.Master"]
+
+[pin.pb10]
+port = "B"
+bit = 10
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "I2c.Master"]
+
+[pin.pb11]
+port = "B"
+bit = 11
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "I2c.Master"]
+
+[pin.pa7]
+port = "A"
+bit = 7
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Spi.Master", "Adc"]
+
+[pin.pb14]
+port = "B"
+bit = 14
+caps = ["Gpio.Input", "Spi.Master"]
+
+[pin.pb15]
+port = "B"
+bit = 15
+caps = ["Gpio.Output", "Gpio.OpenDrain", "Gpio.Input", "Spi.Master"]
+
+# 系统存储器（ROM）串口引导条件：**每型号**硬件事实，来源逐条注在 source 里。
+# 手写段（与 [pin.*] / [clock] 一样）在 `zl svd` 重新生成时**原样保留**。
+# 拿不到这段的型号，串口引导后端会**点名报错**（不套用别的型号的引脚/串口）。
+
+[boot.uart]
+peripheral = "USART1"           # AN2606 §21 Table 45（p.116）：STM32F10xxx 的引导走 USART1
+rx_pin     = "PA10"             # AN2606 Table 45（p.116）：USART1_RX = PA10（输入、无上下拉）
+tx_pin     = "PA9"              # AN2606 Table 45（p.116）：USART1_TX = PA9（复用推挽、上拉）
+activation = "BOOT0=1, BOOT1=0" # AN2606 Table 2 Pattern 1（p.34）：Boot0(pin)=1 且 Boot1(pin)=0
+frame      = "8E1"              # AN2606 Table 45（p.116）：8 位、偶校验、1 停止位
+id         = 0x410              # AN2606 Table 226（p.518）：STM32F10xxx Medium-density 的 PID
+bl_version = "V2.2"             # AN2606 §21.3 Table 46（p.117）：F10xxx 的引导程序版本
+baud_min   = 1200               # AN3155 §2.1（p.6）：实测最低波特率
+baud_max   = 115200             # AN3155 §2.2（p.6）：实测最高波特率
+source     = "ST AN2606 Rev 70 §21.1 Table 45 p.116（USART1/PA9/PA10/8E1）、Table 2 Pattern 1 p.34（BOOT0=1,BOOT1=0）、§21.3 Table 46 p.117（BL V2.2）、Table 226 p.518（PID 0x410）；ST AN3155 Rev 22 §2 p.6（1200..115200）"

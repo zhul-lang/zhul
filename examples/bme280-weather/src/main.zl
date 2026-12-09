@@ -1,0 +1,39 @@
+// bosch/bme280 的最小示例：认器件 → 读标定（26 + 7 字节）→ 每 1s 读 8 字节并补偿。
+import "bosch/bme280" as bme
+import "st/stm32f103c8t6" as chip
+
+periph bus: I2c.Master(speed = Fast) on chip.pb10   // PB10 = I2C2 的 SCL
+
+state S = {
+  reg: u8[1] = [0xD0u8],
+  id: u8[1] = [0u8],
+  cal: u8[26] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+  ch: u8[7] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+  raw: u8[8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+  t_x100: i32 = 0,
+  p_q24_8: u32 = 0,
+  h_q22_10: u32 = 0,
+  code: u8 = 0
+}
+
+fn bring_up() -> u8 {
+  state.reg[0] = bme.REG_ID
+  let rc: u8 = bme.verify_id(bus, bme.ADDR_GND, state.reg, state.id)
+  state.reg[0] = bme.REG_CALIB
+  let c1: u8 = bme.read_calib(bus, bme.ADDR_GND, state.reg, state.cal)
+  state.reg[0] = bme.REG_CALIB_H
+  let c2: u8 = bme.read_calib_h(bus, bme.ADDR_GND, state.reg, state.ch)
+  let c3: u8 = bme.configure(bus, bme.ADDR_GND, 1u8, 2u8, 5u8, bme.MODE_NORMAL)
+  if rc != bme.OK { rc } else if c1 != bme.OK { c1 } else if c2 != bme.OK { c2 } else { c3 }
+}
+
+every 1s {
+  state.reg[0] = bme.REG_PRESS_MSB
+  state.code = bme.read_raw(bus, bme.ADDR_GND, state.reg, state.raw)
+  if state.code == bme.OK {
+    let tf: i32 = bme.t_fine_of(state.cal, bme.raw_t(state.raw))
+    state.t_x100 = bme.temp_x100(tf)
+    state.p_q24_8 = bme.compensate_p(state.cal, tf, bme.raw_p(state.raw))
+    state.h_q22_10 = bme.compensate_h(state.cal, state.ch, tf, bme.raw_h(state.raw))
+  } else { }
+}

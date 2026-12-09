@@ -1,0 +1,31 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.5）
+#
+# 后端 = "uf2"：把产物打成 **`.uf2`**，用户把它拖进 RP2040 / RP2350 的 **BOOTSEL 大容量盘**
+# 即完成烧录 —— **不需要任何 host 工具**（不用 picotool / uf2conv / OpenOCD）。
+#
+# 格式依据（不许猜）：**Microsoft UF2 规范** `README.md` §File format —— 块 **512 字节**、
+# 三个魔数 `0x0A324655` / `0x9E5D5157` / `0x0AB16F30`、`familyID` 在**偏移 28**（配 `flags`
+# 的 `0x00002000` = familyID present）、`payloadSize` 偏移 16（≤ 476）、`blockNo` 偏移 20、
+# `numBlocks` 偏移 24。逐条出处见实现 `crates/zl-uf2/src/lib.rs` 的模块头那张表。
+#
+# **familyID 不许凭记忆写**：RP2040 / RP2350 的家族号抄自 `raspberrypi/pico-sdk` 的
+# `src/common/boot_uf2_headers/include/boot/uf2.h`（`RP2040_FAMILY_ID 0xe48bff56u`、
+# `RP2350_ARM_S_FAMILY_ID 0xe48bff59u`、`RP2350_RISCV_FAMILY_ID 0xe48bff5au`、
+# `RP2350_ARM_NS_FAMILY_ID 0xe48bff5bu`），并与 Microsoft UF2 的家族表
+# `utils/uf2families.json` 逐值核对过。**表里没有的型号一律点名报错**（`E9320`），不套用别的型号。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它。
+
+[probe]
+name       = "zhul/uf2"
+backend    = "uf2"
+artifact   = "uf2"          # 这个后端的产物形态就是 .uf2（拖进盘的那份文件）
+interface  = "msc"
+
+# 支持的能力（spec/probes.md §2）。**只有 `flash`**：本后端不与设备通信
+# （不复制、不复位、不读回），没有 regs/halt/run/step/read/write/erase/bp/verify
+# —— 问就是点名 E9308，**不静默换个动作**。
+capabilities = ["flash"]
+
+notes = "Pico / Pico 2：按住 BOOTSEL 插 USB，出现大容量盘后把 app.uf2 拖进去（`zl flash app.bin --probe zhul/uf2` 产出它，落在与 .bin 同目录）。familyID 按 `--chip rp2040|rp2350` 取（来源 pico-sdk，不许凭记忆）；本后端**只产 .uf2**，不负责 BOOTSEL 流程"

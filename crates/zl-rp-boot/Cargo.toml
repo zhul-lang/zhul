@@ -1,0 +1,12 @@
+[package]
+name = "zl-rp-boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "RP2040 / RP2350 引导 ROM 的**契约**：二级引导槽位与引导 ROM 口径的镜像校验和、IMAGE_DEF 块的落点与查找、链接产物收尾——算法在代码里，数值全部来自芯片包 [boot.rp]"
+
+[dependencies]
+
+[lints]
+workspace = true

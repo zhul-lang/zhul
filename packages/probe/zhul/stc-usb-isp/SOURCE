@@ -1,0 +1,141 @@
+# zhul/stc-usb-isp 的事实来源（逐条可复核）
+
+本包是**纯数据 + 独立实现**的探针包：协议实现在 `crates/zl-stc-usb/`（`src/lib.rs` 是帧与命令，
+`src/iohid.rs` 是 macOS 的 IOKit 传输，`src/hex.rs` 是 Intel HEX）。这里登记"哪个字节从哪来"、
+"哪些东西真机验证过"以及"哪些东西没有"。
+
+## 1 一手来源：`stc8usb.py` v0.2（**MIT，必须署名**）
+
+STC 官方只公开了 VID `0x34BF`（STC8H 手册 §24.3，PDF p.930：USB-IF 分配给 STC 的编号 13503），
+**bootloader 的 PID 与主机侧帧格式官方没有公开**。主机侧协议来自下面这份社区实现：
+
+| 项 | 值 |
+| --- | --- |
+| 文件 | `stc8usb.py`（USB Programming Tool for STC8H8KxxU），**v0.2** |
+| 作者 | **Stefan Wagner**（GitHub [@wagiminator](https://github.com/wagiminator)） |
+| 仓库 | <https://github.com/wagiminator/MCU-Flash-Tools>（文件 `stc8usb.py`） |
+| 固定 commit | `f72f516c37895aad7adcd208f30416ef45e7a214` |
+| 文件 SHA-256 | `3490bc647f7da238ebfcdc60128377fb4e2a483450f1094a31b736441bc1f4b7` |
+| 许可证 | **MIT License**，`LICENSE` SHA-256 `fb35acd344f33080e37caf3309eea6d230cb2dc651ba73e46c122bda795c72e7` |
+| 入库副本 | `vendor/stc8usb.py`（11,916 B，SHA-256 与上面**逐字节相同**）、`vendor/stc8usb-LICENSE`（1,070 B） |
+| 版权行 | `Copyright (c) 2023 Stefan Wagner` |
+
+**MIT 署名**：`vendor/stc8usb.py` 是 MIT 许可的原文件，`vendor/stc8usb-LICENSE` 是它的许可证全文；
+本仓库对协议事实的 Rust 重写在 `crates/zl-stc-usb/src/` 的模块头与本文都写明了作者、仓库、
+commit 与许可证。**代码没有第三方依赖**：macOS 只用系统框架 IOKit / CoreFoundation。
+
+## 2 逐条事实 → 出处（函数名都在 `vendor/stc8usb.py` 里，行号按该文件）
+
+| 事实 | 值 | 出处 |
+| --- | --- | --- |
+| VID / PID | `0x34BF` / `0x1001` | `STC_VID` / `STC_PID` |
+| HID 报告 | **64 B**，短帧补 `0x00` | `STC_HID_SIZE = 64`、`transmit()` 的 `paddata(block, STC_HID_SIZE, 0x00)` |
+| 包络 | `46 B9` ＋ code(1) ＋ size(2 大端) ＋ data ＋ parity(2 大端) ＋ `16` | `transmit()`：`size = len(data) + 6` |
+| 方向字节 | 主机→芯片 `6A`；芯片→主机 `68` | `STC_TX_CODE = 0x6a` / `STC_RX_CODE = 0x68` |
+| parity | `code + size_hi + size_lo + Σdata`（u16 回绕） | `transmit()` 的 `parity = STC_TX_CODE + (size >> 8) + (size & 0xff)` 再逐字节加 |
+| 应答取载荷 | `reply[5 : size-1]`（长度 `size - 6`） | `receive()` |
+| `INIT 0x00` | data = `00` | `connect()` |
+| `BAUD_SET 0x01` | data = `01 00 00 00 00 00 00 80`（8 B，dummy） | `connect()` |
+| `BAUD_CHECK 0x05` | data = `05 00 00 5A A5` | `connect()` |
+| `ERASE 0x03` | data = `03 00 00 5A A5`；应答 `data[0] == 03` | `erase()` |
+| `WRITE 0x32` | data = `32 地址高 地址低 5A A5 代码…`（第一块） | `writeflash()` |
+| `WRITE_CONT 0x02` | data = `02 地址高 地址低 5A A5 代码…`（后续块）；应答 `data[0] == 02` | `writeflash()` |
+| `OPTIONS 0x04` | data = `04 00 00 5A A5` ＋ 24 B ＋ 频率(4 大端) ＋ trim(3) ＋ 9 B | `setfreq()` + `STC_BLOCK_OPTIONS1/2` |
+| `EXIT 0xFF` | data = `FF`；**不等应答**，发完就关设备 | `disconnect()` |
+| 芯片 ID | 应答载荷 `[20..22]`（大端） | `connect()`：`int.from_bytes(reply[20:22], 'big')` |
+| FOSC | 应答载荷 `[1..5]`（大端，`0xFFFFFFFF` = 未校准） | `connect()` |
+| 版本 | 载荷 `[17]`（高 4 位 / 低 4 位）、`[18]`（字母）、`[22] & 0x0F` | `connect()` 的 `chipverstr` |
+| 写块 | 先补 `0xFF` 到 **128 B**，再按 ≤128 B 分块 | `writeflash()`：`paddata(data, STC_PAGE_SIZE, 0xff)` |
+| 型号表 | `0xF781` 16 K / `0xF782` 32 K / `0xF783` 60 K / `0xF784` 64 K−512 / `0xF785` 48 K | `STC_DEVICES`（`flash_size` 是 **65024** 给 `0xF784`） |
+| 选项字节快照 | 载荷 `[9:12] + [15:17]` | 镜像 v0.1（`cw1997/MCU-Flash-Tools`）的 `self.options` |
+
+第二实现（**只作交叉核对，不复制代码**）：`grigorig/stcgal` 的 `stcgal/protocols.py`，
+commit `fdf5dd60515a260bb303dcf7b251c2b2671f91c`，SHA-256
+`a0376d3ff5688779dd8c942cabcd23b7dc4b1e13bdb9ec810fa01180bc72974a`，**GPL-3.0**。
+它与 `stc8usb.py` 在下面这些点上一致：`46 B9` 包络、`size = data + 6`、parity 从方向字节起算、
+`03` 擦除、`04` 选项、`04 00 00 46 B9` 的参数形状。**两者都没有"读 Flash"的命令** —— 这就是
+本包不做逐字节读回的依据。
+
+## 3 真机交叉验证（2026-10-20，**我们自己的只读工具在真板上采的字节**）
+
+板：用户的 STC8H8K64U 最小系统板，已进下载模式。工具：`tools/probe-stc-usb-isp --init`
+（只读，不发 erase/write/options）。
+
+真机描述符（libusb + IOKit 各读一遍）：
+
+```text
+idVendor 0x34BF  idProduct 0x1001  bcdDevice 0x0100  bDeviceClass 0x00
+bNumInterfaces 1  bInterfaceClass 0x03 (HID)  bInterfaceSubClass 0  bInterfaceProtocol 0
+端点 0x84 IN  interrupt  wMaxPacketSize=64  bInterval=1
+端点 0x04 OUT interrupt  wMaxPacketSize=64  bInterval=1
+iManufacturer="STC"  iProduct="USB-ISP"
+IOHID 属性：in=64 out=64  transport=USB  usagePage=0xC usage=0x1
+IOHIDDeviceOpen => 0x00000000（success）
+```
+
+INIT 请求（补 0 到 64 B 后发）：
+
+```text
+46 B9 6A 00 07 00 00 71 16
+```
+
+INIT 应答（**原始 64 B**，末尾 2 B 是 HID 补齐的 `00 00`）：
+
+```text
+46 B9 68 00 3C 00 00 A8 C0 00 26 20 02 FF FF FF FF 3E BF AF F7 FE 74 55 00 F7 84
+0C 8A C5 26 47 1E 20 1C 19 01 00 00 FE 04 A6 26 03 13 91 10 78 AC E5 43 55 72 9C
+A5 F8 00 E5 24 17 4B 16 00 00
+```
+
+**parity 双向验证**（本包的 `crates/zl-stc-usb/src/lib.rs` 用同样两个固定向量断言）：
+
+| 方向 | 手算 | 线上 | 结论 |
+| --- | --- | --- | --- |
+| 请求 `INIT` | `6A + 00 + 07 + 00 = 0x0071` | `00 71` | 一致 |
+| 应答 `INIT`（size=0x003C=60，载荷 54 B） | `68 + 00 + 3C + Σ54 B = 0x174B` | `17 4B` | 一致 |
+
+解出来的事实：芯片 ID `0xF784`（= STC8H8K64U）、FOSC `11059200 Hz`、版本字节 `0x74`、
+版本字母 `'U'`、`size = 60`（载荷 54 B、帧本体 62 B）。
+
+## 4 本包的实现（与参考实现逐条对齐的地方）
+
+| 行为 | 本包 | 参考实现 |
+| --- | --- | --- |
+| 顺序 | `INIT` → `BAUD_SET` → `BAUD_CHECK` → `ERASE` → 逐块 `WRITE` → `EXIT` | `connect()` → `erase()` → `writeflash()` → `disconnect()` |
+| 写块 | 先补 `0xFF` 到 128 B，再按 128 B 分块 | 同 |
+| 第一块命令 | `0x32` | `STC_CMD_WRITE = 0x32` |
+| 后续块命令 | `0x02` | `STC_CMD_WRITE_CONT = 0x02` |
+| 写应答判定 | `data[0] == 0x02` | `reply[0] != STC_CMD_WRITE_CONT` ⇒ 失败 |
+| 擦除应答判定 | `data[0] == 0x03` | `reply[0] != STC_CMD_ERASE` ⇒ 失败 |
+| EXIT | 发完不等应答 | `self.transmit([STC_CMD_EXIT]); self.dev.close()` |
+| `BAUD_SET` / `BAUD_CHECK` | **发**（照 `connect()`：`01 00 00 00 00 00 00 80` / `05 00 00 5A A5`） | `connect()` 里 INIT 之后 |
+| `OPTIONS 0x04` | **绝不发**（写选项字节会改时钟/复位脚/加密位） | `setfreq()` 才发 |
+
+**一处与参考实现不同的实现细节（已在真板验证）**：参考实现把整帧补到 64 B 的整数倍后
+一次 `hid.write()`；本包按 **64 B 一个报告**逐个 `IOHIDDeviceSetReport`。真机描述符的输出
+报告上限是 64 B，而 128 B 写块的帧本体是 141 B ⇒ 必须跨 3 个报告，设备侧按帧里的 `size`
+字段重组。这条在 2026-10-20 的真板烧写里跑通了（见 §6）。
+
+## 5 本包的许可
+
+本包自己的文件（`probe.toml` / `zl.toml` / `README.md` / `SOURCE`）与 `crates/zl-stc-usb/`
+的 Rust 代码按仓库根的双许可 **MIT OR Apache-2.0**。`vendor/` 下的两份文件**不是**本包的
+代码，按各自的原许可（**MIT**，Stefan Wagner）分发，未做任何修改。
+
+## 6 真板结果与**未验证 / 不做**的东西
+
+真板（2026-10-20，同一台 Mac、同一块 STC8H8K64U 板）：`zl probe flash blink8051.hex`
+发出 `INIT` / `BAUD_SET` / `BAUD_CHECK` / `ERASE` / 1 块 `WRITE`（128 B，`0x32`）/ `EXIT` **六帧**（其中写帧跨 3 个 64 B 报告），每帧应答都是协议要求的字节，芯片 ID 读到 `0xF784`。**原始收发逐帧 hex 在
+`docs/15` §S69**（不在这里重复，避免两处漂移）。
+
+| 项 | 状态 |
+| --- | --- |
+| INIT 请求/应答的帧与 parity | **真机验证**（§3） |
+| 芯片 ID 校验（`0xF784` 通过、别的 ID 点名） | 真机验证通过路径；不符路径只有宿主断言（假传输） |
+| `ERASE 0x03` / `WRITE 0x32`、`0x02` / `EXIT 0xFF` | **真机验证**（§6） |
+| 逐字节读回校验 | **做不到**：这套协议没有读 Flash 的命令 ⇒ `readbackChecked = false`、`verify` 只复核身份与写应答 |
+| `BAUD_SET` / `BAUD_CHECK` | **真机验证**（发了才收到 `ERASE` 应答；省掉时 `ERASE` 超时，见 §6） |
+| `OPTIONS 0x04` | **不做**（不发；布局照参考实现入库并加断言） |
+| 另外 4 个型号（`0xF781/82/83/85`） | 未验证，本包**只服务** `0xF784`（别的 ID 点名 `E9321`） |
+| Linux / Windows 的 HID 路径 | **没有**：只实现了 macOS 的 IOKit；别的平台点名 `E9320`（不引第三方 crate） |
+| LED 在哪个脚 | **未验证**：STC8H8K64U 最小系统板的 LED 常见在 P1.x/P2.x；示例 `blink8051` 点的是 **P1.0**（`SETB P1.0`），而且 `main` 置高之后 Timer0 每 1 ms 就 `CLR P1.0` ⇒ 只高约 1 ms，**本来就不会闪**；若板上 LED 不接 P1.0 更不会动 |

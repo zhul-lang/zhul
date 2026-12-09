@@ -1,0 +1,9 @@
+[package]
+name        = "example/sensor"
+version     = "0.1.0"
+kind        = "lib"
+description = "示例用的本地依赖包：把原始读数换算成工程量"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["example", "sensor"]

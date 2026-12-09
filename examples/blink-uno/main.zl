@@ -1,0 +1,43 @@
+// Arduino UNO（ATmega328P）最小可上板示例：**D13 每 0.5 s 翻转** + **USART0 每秒打印**。
+//
+// 为什么把两件事放在一起：一块 UNO 上"灯闪"只证明 GPIO 与定时器，"串口有字"只证明
+// USART 与波特率；两条都通，才说明**整台机器**通了（时钟真的在 16 MHz 跑、向量表/ISR
+// 是对的、AVR 的机器码是这个后端发的、HEX 是它自己算的、烧写器是自己的 STK500）。
+//
+// 跑法（**不调 avr-gcc / avr-objcopy**：机器码与 Intel HEX 都由 zl-cgen-avr 出）：
+//   zl build --target zhul/avr examples/blink-uno/main.zl          # 在仓库根跑
+//   cd examples/blink-uno                                             # 烧写在这里跑：
+//   zl probe flash ../../target/zl-build/avr-debug-blink-uno-main/app.hex \
+//     --probe zhul/avr-stk500 --port /dev/cu.usbserial-1110
+//   zl probe verify ../../target/zl-build/avr-debug-blink-uno-main/app.hex \
+//     --probe zhul/avr-stk500 --port /dev/cu.usbserial-1110
+//   （为什么烧写要在示例目录里跑：探针从**最近的 zl.toml** 的依赖里找芯片包，
+//     `[boot.stk500]` 的页大小/波特率/签名都在那里 —— 在仓库根没有清单，就没有芯片事实。）
+//
+//   串口读回：115200 8N1（`screen /dev/cu.usbserial-1110 115200` 或任意串口工具）
+//   预期：每 0.5 s 翻一次 D13，每秒一行 `UNO-ALIVE`。
+//
+// 引脚与事实的来源：
+//   · **D13 = PB5**：Schematic Rev3 的 D13 网络 + ArduinoCore-avr `pins_arduino.h`
+//     的 `LED_BUILTIN = 13`（见 packages/board/arduino/uno/zl.toml 的注释）；
+//   · **PD1 = TXD、PD0 = RXD**：ATmega328P 数据手册 p.3 的引脚表（芯片包的 `[boot.stk500]`
+//     里也是这两条）；板载 ATmega16U2 把它转成 USB 串口，所以一根 USB 线就够；
+//   · **16 MHz**：板级包 `[clock] sysclk_hz`（板载 Y1 晶振）。
+import "arduino/uno" as board
+import "microchip/atmega328p" as chip
+
+// D13 的 LED（板载，PB5）
+periph led: Gpio.Output on chip.pb5
+// USART0 的 TX（PD1）。RX（PD0）由芯片的 USART0 一起配，本示例只发不收。
+periph console: Uart(baud = 115_200) on chip.pd1
+
+// 两个不同周期共用一个 Timer0 溢出中断：
+//   基准周期取能被 500 与 1000 整除的最大 d（= 10 ms），
+//   500 ms = 50 次溢出、1 s = 100 次溢出，各带一个 SRAM 软件计数器。
+every 500ms {
+  led.toggle()
+}
+
+every 1s {
+  console.write("UNO-ALIVE\r\n")
+}

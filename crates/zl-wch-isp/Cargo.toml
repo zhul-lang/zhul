@@ -1,0 +1,20 @@
+[package]
+name = "zl-wch-isp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "WCH ISP 串口下载协议（backend = \"serial-bootloader\" + protocol = \"wch-isp\"）：57 AB 请求帧 / 55 AA 应答帧与 IDENTIFY / ISP_KEY / ERASE / PROGRAM / VERIFY / DATA_READ / ISP_END，逐帧照 ch32-rs/wchisp 原文"
+
+[dependencies]
+zl-diag.workspace = true
+# 芯片包 / 板级包的**每型号事实**（`[boot.*]` / `[flash] len`）：本 crate 自己解释自己的那段。
+zl-pkg.workspace = true
+zl-probe-core.workspace = true
+
+[dev-dependencies]
+# 单元测试直接断言报告里的 JSON 取值（`zl_json::Json`）。
+zl-json.workspace = true
+
+[lints]
+workspace = true

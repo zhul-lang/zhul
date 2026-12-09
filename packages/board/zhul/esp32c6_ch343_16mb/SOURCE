@@ -1,0 +1,40 @@
+# 事实来源（zhul/esp32c6_ch343_16mb）
+
+这是一个**只装实测事实**的板级包：本机这块 ESP32-C6 + CH343 的板子**没有**原理图、
+没有丝印来源、也没有厂商板级定义文件（`/tmp/esp-idf` 的 sparse checkout 里没有 `boards/`）。
+所以包名用 `zhul/` + 两个实测特征，**不冒充**任何厂商板型。
+
+## 1 `[flash] len = 0x1000000`（16 MiB）
+
+**真板实测**：出厂 IDF v5.2 引导 + 应用的串口日志原文（2026-10-20，115200 8N1，
+`/dev/cu.usbmodem5CCD0033801`）：
+
+```
+I (241) spi_flash: detected chip: generic
+I (245) spi_flash: flash io: dio
+W (249) spi_flash: Detected size(16384k) larger than the size in the binary image header(2048k).
+                    Using the size in the binary image header.
+```
+
+* `Detected size(16384k)` 是 IDF 的 `spi_flash` 驱动**从器件读出来**的容量 ⇒ 16384 KiB = 16 MiB。
+* 第二条 `W` 只是说"应用镜像头里写的 2 MB 比器件小"（镜像头那两字节对应用不起作用），
+  **不改变**器件容量这一事实。
+* 交叉核对：出厂分区表里 `factory` 只有 `0x100000`（1 MiB，偏移 `0x10000`）——
+  所以"能写多大"与"器件多大"是两件事，`zl flash` 的范围检查用的是**器件容量**（16 MiB），
+  而应用必须落在 1 MiB 的 factory 分区里（本示例镜像 131120 B，远小于它）。
+
+## 2 控制台 = 外置 CH343（接 UART0）
+
+* macOS 设备：`/dev/cu.usbmodem5CCD0033801`；USB 设备名 `USB Single Serial`。
+* 出厂引导日志、出厂应用日志、**我们自己的应用输出**都从这条线出来（真板实测）。
+* 不是芯片内置的 USB Serial/JTAG：`GET_SECURITY_INFO` 后读 `UARTDEV_BUF_NO = 0`
+  （`zl flash` 报告 `uartNo=0`、`usbJtagSerial=false`；esptool 的判据是 `== 3` 才算内置 USB-JTAG）。
+
+## 3 故意不写的东西（没有来源）
+
+| 项 | 为什么不写 |
+| --- | --- |
+| `[clock]` | C6 的 CPU/PLL 配置序列要 TRM 的 PCR/HP_SYS 章节，本机没有。**注意**：出厂引导把 CPU 设成 160 MHz 后才跳进应用（实测日志 `cpu freq: 160000000 Hz`），应用运行在那个档位上；本包不为它声明任何时钟事实 |
+| 板载 LED 的引脚 | 出厂应用日志说 GPIO8 是 "addressable LED"（WS2812 单总线）—— 那是**协议**器件，不当作普通 LED；且它是**出厂固件**用的事实，不是我们的板级声明 |
+| 按键 / 排针丝印 | 没有原理图/照片，任何人名都可能错 |
+| `[pin.*]` 别名 | 同上 |

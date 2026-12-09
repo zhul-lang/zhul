@@ -1,0 +1,13 @@
+# ESP32-S3 SPI 主机（GP-SPI2）：读一个示例从机的 3 字节 ID 并从 UART 打印。
+[package]
+name        = "examples/spi-s3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-S3 SPI 主机（GP-SPI2，IO_MUX 直连 GPIO34..37）读 3 字节 ID 并从 UART 打印"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32s3", "xtensa", "spi", "gp-spi2", "codegen"]
+
+[dependencies]
+"espressif/esp32s3" = { path = "../../packages/chip/espressif/esp32s3" }

@@ -1,0 +1,13 @@
+[package]
+name        = "examples/uart-echo"
+version     = "0.1.0"
+kind        = "app"
+description = "Arduino UNO 串口自检固件：逐字节回显 + TICK 节拍 + PING/PONG（自研 AVR 后端）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+# UNO 版：`arduino/uno` 给 [clock]（16 MHz），`microchip/atmega328p` 给
+# [avr.reg]/[avr.vec]/[boot.stk500]。GD32VF103 版在 `gd32/` 子目录（自己的清单）。
+[dependencies]
+"arduino/uno" = { path = "../../packages/board/arduino/uno" }
+"microchip/atmega328p" = { path = "../../packages/chip/microchip/atmega328p" }

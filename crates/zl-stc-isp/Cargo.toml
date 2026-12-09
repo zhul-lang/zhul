@@ -1,0 +1,16 @@
+[package]
+name = "zl-stc-isp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "STC ISP 串口下载协议（backend = \"serial-bootloader\" + protocol = \"stc-isp\"）：46 B9 6A/68 帧、7F 握手、01/05/03/22/02 命令与 16 位和校验，逐字节照 STC8H 手册 §8.2 p.797-798 与 §8.3 p.803-805"
+
+[dependencies]
+zl-diag.workspace = true
+# 芯片包里的每型号事实（`[boot.stc-isp]`）：本 crate 自己解释自己那段。
+zl-pkg.workspace = true
+zl-probe-core.workspace = true
+
+[lints]
+workspace = true

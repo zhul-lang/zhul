@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhul.dev/schema/netlist-1.0.json",
+  "title": "netlist.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "target",
+    "components",
+    "nets"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "chip",
+        "board"
+      ],
+      "properties": {
+        "chip": {
+          "type": "string"
+        },
+        "board": {
+          "type": "string"
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "part"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "package": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "declared_by": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "nets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "pins"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "attributes": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": true
+}

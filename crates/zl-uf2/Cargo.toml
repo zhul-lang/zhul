@@ -1,0 +1,17 @@
+[package]
+name = "zl-uf2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "UF2 拖入后端（backend = \"uf2\"，RP2040 / RP2350）：编码、按规范独立实现的读回器与家族号表（Microsoft UF2 规范 + raspberrypi/pico-sdk 原文）"
+
+[dependencies]
+zl-diag.workspace = true
+zl-probe-core.workspace = true
+# UF2 后端的地址事实（ELF 的 PT_LOAD 装载地址 LMA、XIP 段）取自本仓库自己的 ELF 解析：
+# `zl-link` 的 `parse_program_headers` 是**唯一**实现（`elf_to_bin` 的 LMA 口径与它同源）。
+zl-link.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+// **ESP32-S3 多对互补 PWM 样本**：MCPWM 多对/多模块（task-60）。
+//
+// 资源规则（TRM p.1329 §36.3 / p.408/p.409；`crates/zl-cgen-xtensa` 的 `plan_mcpwm_pairs`）：
+//   * 每对 `PwmPair` 占一个 **operator**（一对 PWMxA/PWMxB + 一个死区模块）；
+//   * **MCPWM0 前 3 对、MCPWM1 后 3 对 ⇒ 最多 6 对**；第 7 对 ⇒ 编译期 `E8002`。
+//   * **同一模块内 `hz` 相同 ⇒ 共享一个 timer**（`TIMERx_CFG0` 只写一次）；不同 `hz` 各占新 timer
+//     （每模块 3 timer）⇒ 同一 timer 上必然同频。
+//   * 信号：MCPWM0 从 GPIO 矩阵信号 **160** 起（160/161、162/163、164/165），MCPWM1 从 **166** 起
+//     （TRM p.489 Table 6.11-1）；两根脚都经 `GPIO_FUNCx_OUT_SEL_CFG` + IO_MUX（p.508/p.514）。
+//
+// 本示例：三对都在 MCPWM0 —— drv_a/drv_b 同为 20 kHz（**共享 timer0**），drv_c 为 1 kHz（**独立 timer1**）。
+// **未验证 ✗**：本机没有 S3 板/示波器；波形（周期/死区/互补）一次都没量过；`PWM_clk=160 MHz` 是 TRM
+// 公式推论（p.1364 `PWM_clk = 6.25 ns × (PRESCALE+1)`，本后端 PRESCALE=0）。
+import "espressif/esp32s3" as chip
+
+// 20 kHz、死区 500 ns；两对同频 ⇒ 共用 timer0（只写一次 TIMER0_CFG0）。
+periph drv_a: PwmPair(hz = 20_000, dead_time_ns = 500) on (chip.gpio4, chip.gpio5)
+periph drv_b: PwmPair(hz = 20_000, dead_time_ns = 500) on (chip.gpio6, chip.gpio7)
+
+// 1 kHz、死区 1 µs；不同频 ⇒ 独立 timer1。
+periph drv_c: PwmPair(hz = 1_000, dead_time_ns = 1_000) on (chip.gpio8, chip.gpio9)
+
+fn main() {
+  // 三对各自动自己的 operator 的 TSTMP_B/FORCE（TEZ 影子生效，互不影响）。
+  drv_a.set(50u8) // 主输出 50%
+  drv_b.set(25u8) // 主输出 25%
+  drv_c.set(75u8) // 主输出 75%
+}

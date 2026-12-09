@@ -1,0 +1,99 @@
+板级包：GD32F103C8T6 通用核心板（最小系统板）
+来源：GigaDevice 官方数据手册 / 用户手册 / Keil DFP / 官方固件库的 system 文件
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用下面逐条列出的资料
+生成：手写（板级事实不能从 SVD 生成）
+
+## 0 事实清单（本包写了几条、各是什么状态）
+
+| # | 事实 | 状态 | 出处 |
+| --- | --- | --- | --- |
+| 1 | 主控 = GD32F103C8T6（64 KB Flash / 20 KB SRAM，LQFP48） | 有来源 | §1 |
+| 2 | `[clock] hse_hz = 8_000_000`（8 MHz 晶振） | **取值有来源、板上是否真的焊了它未验证** | §2 |
+| 3 | `[clock] sysclk_hz = 108_000_000` + `pll_input_div = 2`（`(HSE/2) × 27`） | 有来源（GD 官方 `system_clock_108m_hxtal()` + UM §5.3.2 p.90-91）；**未上板** | §3 |
+| 4 | 8 MHz（HXTAL 直连）那一档 | 有来源（UM p.92 的 SCS=01）；本包**不再用它做主频**，只作为对照 | §4 |
+| 5 | 板载 LED / 按键 / 排针 | **没有来源，一条都不写** | §5 |
+
+## 1 型号 = GD32F103C8T6（LQFP48，64 KB Flash / 20 KB SRAM）
+
+* 与芯片包 `gigadevice/gd32f103c8t6` 的 `flash_len = 65536` / `ram_len = 20480` 一致；
+  芯片包 SOURCE §1 的出处是厂商 Keil pack 的 pdsc（`<device Dname="GD32F103C8">` 的两个
+  `<memory>`）与厂商产品页，并与 **Datasheet Rev3.3 的订货表（印刷 p.106）** 交叉核对：
+  `GD32F103C8T6 64 LQFP48 Green Industrial -40°C to +85°C`。
+* 本包不重复记芯片事实：一条板级事实都不许"按芯片推"（docs/17 的铁律），
+  所以 §1 只写"这块板用的是这颗芯片"。
+
+## 2 `hse_hz = 8_000_000`：取值有原文，"板上真的焊了它"**未验证**
+
+* **GD32F10x User Manual Rev2.5**
+  * URL：<https://www.gd32mcu.com/data/documents/userManual/GD32F10x_User_Manual_Rev2.5.pdf>
+  * PDF SHA-256：`2b86e874e881acbf59be84a9d9b8f8a9a16bd98cfe347435ad75ca022e3b0061`
+  * ref：§5.2 时钟树 Figure 5-2（p.83）「HXTAL 4-16 MHz」——8 MHz 落在这个范围里；
+    §5.3.2 RCU_CFG0 的 SCS/SCSS（p.92）「01: CK_HXTAL 作 CK_SYS 源」
+* **GD32F103xx Datasheet Rev3.3**
+  * URL：<https://download.gigadevice.com/Datasheet/GD32F103xx%20Datasheet_Rev3.3.pdf>
+  * PDF SHA-256：`5f50b2250d9c814634e86f10c727a8a029c12d0a852d9abf1416c40a94503c96`
+  * ref：§2.6.4 Table 2-8（印刷 p.42）「OSCIN 5 / OSCOUT 6」；§1（印刷 p.7）
+    「operating at 108 MHz frequency with Flash accesses zero wait states」
+* **厂商 Keil pack「GigaDevice.GD32F10x_DFP」2.0.3**（其中的官方 system 文件）
+  * pack URL：<https://gd32mcu.com/data/documents/pack/GigaDevice.GD32F10x_DFP.2.0.3.pack>
+  * pack SHA-256：`c10224e9bf59f1fbe0a2cf067d65a061eb51ed489e043b99e1c115617e664633`
+  * pack 内 `Device/Source/system_gd32f10x.c`
+    SHA-256：`453c4174df910b1542a981f93f0e8e2b73444e44f961bd6b7be9df7e2c6a92fe`
+    ref：`system_clock_108m_hxtal()` 里 `/* CK_PLL = (CK_HXTAL/2) * 27 = 108 MHz */`
+    —— **官方自己按 8 MHz 晶振**算这条式子
+  * pack 内 `Device/Firmware/Peripherals/inc/gd32f10x_rcu.h`
+    SHA-256：`d9e7af8682acfc3313d38c4dde5cd98eb1251a98bcdd6a42250aabc589ea869a`
+    ref：`RCU_CFG0_PLLMF BITS(18,21)`、`RCU_CFG0_PLLMF_4 BIT(27)`、
+    `RCU_PLL_MUL27 (PLLMF_4 | CFG0_PLLMF(10))`
+
+**未验证的那一半（点名）**：这块板**没有原理图、也没有实物在手上** ⇒ "板上确实焊了
+一颗 8 MHz 晶振"这一条**没有来源**。它在本轮是**待测配置**，不是已证事实：
+* 判读办法：`examples/blink-gd32f103c8t6` 的串口应每 1 秒打出 `TICK:n`（USART0 TX=PA9，
+  115200 8N1）；**一行都没有** ⇒ 先查这一条（芯片包在 HXTAL 不起振时**点名停机**，
+  文案是 `时钟：HXTAL 未起振（检查板级 [clock] 的 hse_hz 与板载晶振）`），
+  没有 IRC8M(HSI) 回退路径（与 `gd32vf103cbt6` 包不同 —— 那颗补回退是因为真板实测需要）。
+* 若被证伪：改这一行（12 MHz / 16 MHz 都还在 HXTAL 的 4~16 MHz 范围内，且能与 8 MHz
+  直连一起工作），或给芯片包加 IRC8M 路径。
+
+## 3 `sysclk_hz = 108_000_000` + `pll_input_div = 2`（`(HSE/2) × 27`）
+
+* 事实：GD32F103 的上限主频是 **108 MHz**（芯片包 `chip.toml` 的 `max_sysclk_hz`，
+  出处是 pack 的 `<subFamily DsubFamily="GD32F103"><processor Dclock="108000000"/>`）。
+  108 = 8 MHz **× 13.5**，所以必须 **PREDV0 分频 2 后 ×27**：
+  UM Rev2.5 §5.3.2 p.90-91 的 PREDV0/PLLMF 编码表，与官方 `system_clock_108m_hxtal()`
+  （厂商固件库 `system_gd32f10x.c`）逐条一致。
+* 芯片包实现的算式：`zl_gd32_pll_cfg(8MHz, 108MHz)` ⇒ `(prediv 标志=1, pllmf=27)`、
+  `zl_gd32_pllmf_bits(27)` ⇒ `0x08280000`（= PLLMF[4]@bit27 + 0b1010@21:18）；
+  `zl_clock_init()` 里 PREDV0=/2 对应 `RCU_CFG0` 的 `PREDV0_DIV2` 位。
+* **工具链侧的缺口已补（2026-10-20）**：`crates/zl-pkg` 的 `BoardClock` 新增
+  `pll_input_div`（PREDV0）与 `pll_ratio()`（约分后的分子/分母）：`(HSE/2) × 27`
+  的倍频是**整数 27**，所以 `pll_mul()` 也能给出 27。以前只收 `sysclk % hse == 0`
+  且 `1..=16`，`108_000_000 % 8_000_000 = 4_000_000` ⇒ `None` ⇒ 构建期 `E9104`。
+* 非 1 的 `pll_input_div` 只对"自己接管时钟"的芯片包放行（判据：芯片包 `registers.c`
+  里定义 `zl_clock_init`；本芯片包就是 `ZL_CHIP_OWNS_CLOCK`），因为运行时那份
+  `zl_clock_init` 只认整数 `ZL_CLOCK_PLL_MUL`、不认识 PREDV0。
+* 节拍依赖它：SysTick 的 1 ms 重装值 = SYSCLK/1000（`zl build` 注入
+  `-DZL_CLOCK_SYSCLK_HZ=108000000`）⇒ 108 MHz 下 108000 个周期。
+* **未验证（如实标注）**：108 MHz 档**没有上过板**（本机没有这块板、也没有 ST-Link）。
+  宿主夹具按 `-DZL_CLOCK_SYSCLK_HZ=108000000` 编出的 **106 条断言全过**，那证明的是
+  寄存器序列与换算，不证明晶振起振与 PLL 真的锁在 108 MHz。
+
+## 4 8 MHz（HXTAL 直连）那一档：本包不再用它做主频
+
+* 出处：UM Rev2.5 §5.3.2 p.92 的 SCS[1:0]/SCSS[1:0] = `01` 选 CK_HXTAL；
+  芯片包 `zl_clock_init()` 的直连分支是「HXTALEN → 等 HXTALSTB → SCS=01 → 等 SCSS=01」，
+  在 `sysclk_hz == hse_hz` 时走这一支。
+* 为什么留着这段说明：它是**同一份代码的另一档**，宿主夹具的两个变体之一
+  （8 MHz 103 条 / 108 MHz 106 条），用来证明直连与 PLL 两条分支都真的编出来过。
+* 如果哪天要把这块板退回 8 MHz：把 `[clock]` 改回 `sysclk_hz = 8_000_000` 并删掉
+  `pll_input_div` 即可（**直连档不需要 PREDV0**）。
+
+## 5 本包**没有**写的（缺来源，不猜）
+
+* **板载 LED**：没有原理图、没有可考的板厂型号 ⇒ 一根脚都不绑。芯片包 `[pin.*]` 里
+  声明过的 28 根脚都可以由应用自己 `on chip.pXX`（示例 `blink-gd32f103c8t6` 用的是 PA5，
+  只验证"能力 → 引脚描述符 → GPIO 驱动"这条链，**不是**板载 LED 的结论）。
+* **按键 / 排针 / 外部晶振负载电容 / TF 卡 / LCD**：没有原理图，一个都不写。
+* **LED 极性**（高有效 / 低有效）：同上。
+* **硅上验证**：本包的 `[clock]` 本轮**未经实物确认**（本机没有 GD32F103 板、也没有 ST-Link：
+  `st-info --probe` = `Found 0 stlink programmers`）。见 `docs/15` §S64 的「未验证」清单。

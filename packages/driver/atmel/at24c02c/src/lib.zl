@@ -1,0 +1,86 @@
+// atmel/at24c02c —— AT24C02C（2 Kbit I²C EEPROM）的**纯协议驱动**
+//
+// 分工（与 `espressif/esp8266ex` 同一套）：
+//   · 本包只描述**器件协议**：地址范围、页大小、读事务形状、错误码。
+//   · 它不认识任何芯片包/板级包：每条函数收一个 `I2c.Master` 句柄（句柄形参机制），
+//     所以同一份驱动可以挂在 STM32/ESP32/GD32 的任意一条 I²C 上。
+//   · 真机档的 `I2c.Master` 由芯片包实现（`packages/chip/st/stm32f103c8t6` 已实现：
+//     `zl_i2c_init_pin` / `write` / `read` / `write_read` / `probe`）。
+//
+// 器件事实（出处见同目录 `SOURCE`）：
+//   · 256 字节 × 8 位（2 Kbit）；页写 **8 字节**
+//   · 7 位器件地址 `1010b + A2 A1 A0` ⇒ 0x50..0x57
+//   · 写周期 tWR ≤ 5ms：写完（STOP 之后）器件内部擦写期间**不应答** ⇒ 主机要 ACK 轮询
+//     （本包的 `write_page` 之后调用方用 `probe` 轮询，见 README）
+//   · 随机读 = 「写 1 字节字地址 → **重复起始** → 读 n 字节」⇒ 就是 `I2c.Master.write_read`
+//   · 顺序读在 256 字节处回绕（本包按页读，不依赖回绕）
+//
+// 为什么不静默：返回 `u8` 的**具名错误码**（不是 bool）—— `Nack`（器件没应答）、
+// `Timeout`（总线/时钟拉伸没有及时释放）、`ArbitrationLost`（多主机仲裁丢了）、
+// `ERR_BAD_ADDR`（地址不在 0x50..0x57，调用方拼错了）分得开。绝不把失败当成 0 字节成功。
+
+/// 器件容量与页大小（AT24C02C：256 × 8 位，页 8 字节）
+pub const BYTES: u16 = 256
+pub const PAGE_BYTES: u8 = 8
+
+/// 7 位地址范围：`1010` + A2A1A0
+pub const ADDR_MIN: u8 = 0x50
+pub const ADDR_MAX: u8 = 0x57
+
+/// 具名错误码（前三个 + 仲裁丢失与 `I2c.Master` 的四个结果变体一一对应；最后一个是本包的参数错误）
+pub const OK: u8 = 0
+pub const ERR_NACK: u8 = 1
+pub const ERR_TIMEOUT: u8 = 2
+pub const ERR_ARBITRATION_LOST: u8 = 3
+pub const ERR_BAD_ADDR: u8 = 4
+
+/// 一页数据：`buf[0]` 是器件内部的字地址，`buf[1..7]` 是数据（一次页写最多 7 字节）
+pub type Page = u8[8]
+/// 字地址（随机读时先写的那个字节）
+pub type Reg = u8[1]
+
+/// 地址是否合法（0x50..0x57）
+pub fn valid_addr(addr: u8) -> bool {
+  addr >= ADDR_MIN and addr <= ADDR_MAX
+}
+
+/// 地址探测：`S <addr>+W P`，有应答为真（不计数据字节，但计一次事务）
+///
+/// 写周期之后的 **ACK 轮询**就靠它：`while not probe(...) { }`，调用方自己给上界。
+pub fn probe(bus: I2c.Master, addr: u8) -> bool {
+  valid_addr(addr) and bus.probe(addr)
+}
+
+/// 随机读一页：`S <addr>+W <reg> Sr <addr>+R <8 字节> P`
+///
+/// 恰好读 8 字节（数组形参按长度做类型检查 ⇒ 不能"读几个算几个"）；
+/// 读 1 字节就用 `Page` 缓冲的前一格，多余的不看。
+pub fn read(bus: I2c.Master, addr: u8, in reg: Reg, inout out: Page) -> u8 {
+  if valid_addr(addr) {
+    match bus.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 写一页：`S <addr>+W <buf[0]> <buf[1]> … <buf[7]> P`
+///
+/// `buf[0]` = 字地址，`buf[1..7]` = 数据（页内 7 字节；跨页由调用方切）。
+/// 返回之后器件进入**内部写周期**（tWR ≤ 5ms）：下一次访问前要用 `probe` 轮询到应答。
+pub fn write_page(bus: I2c.Master, addr: u8, in buf: Page) -> u8 {
+  if valid_addr(addr) {
+    match bus.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}

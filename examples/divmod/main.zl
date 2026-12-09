@@ -1,0 +1,35 @@
+// CH32V003F4P6-EVT-R0（RISC-V 真机档，青稞 V2A / RV32EC）—— `/` 与 `%` 真的能用。
+//
+// 跑法：
+//   zl build --target zhul/rv32ec --cc /opt/homebrew/opt/llvm/bin/clang \
+//     examples/divmod/main.zl
+//
+// 这颗核**没有 M 扩展**（没有除法指令），所以 `/`、`%` 要被编译器降级成
+// `__udivsi3`/`__umodsi3`。真机档是 `-nostdlib`，libgcc/compiler-rt 不在链接输入里，
+// 于是这两条以前只能靠链接期的 `undefined symbol: __umodsi3` 报错（点名，但很晚，
+// 而且用户没有可行路径）。现在按指令集包的事实 `hw_divide = false` 决定**把运行时自带的
+// 软除法编进来**（`crates/zl-rt/runtime/zl_rt_softdiv.c`，移位-减法，不依赖 libgcc）。
+//
+// 这里故意选两组**非 2 的幂的除数**（1000 与 7），否则 clang 会把除法折成乘法/移位，
+// 这条路径就没被真的走到：
+//   • 2 的幂（如 `% 2u32`）clang 会折成位与 —— 那是"能用"，但证明不了软除法接上了；
+//   • 1000 / 7 只能走真实的除法例程。
+import "wch/ch32v003f4p6_evt" as board
+
+periph led: Gpio.Output on board.led1
+
+state SoftDiv = {
+  // 非零初值 ⇒ `.data` 非空 ⇒ "烧进 Flash 的镜像要带初值"这条能被产物断言验证到
+  n: u32 = 305419896
+  quot: u32 = 3
+  rem: u32 = 5
+}
+
+every 10ms {
+  // `/` 与 `%` 都用一遍（除数 1000 不是 2 的幂）
+  state.quot = state.n / 1000u32
+  state.rem = state.n % 1000u32
+  // 取余的结果驱动 LED：灯亮 = 当前的 n 是偶数
+  state.n = state.rem
+  led.set(state.n % 7u32 == 0u32)
+}

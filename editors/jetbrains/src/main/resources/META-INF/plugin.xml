@@ -1,0 +1,39 @@
+<!--
+  zhul（Zhul）JetBrains 插件清单。
+
+  分工：
+    · 本插件负责"编辑器体验"：.zl 文件类型、注释、括号匹配；语法高亮走 TextMate 语法（可选依赖）。
+    · 语言能力（诊断/补全/悬停/跳转/格式化）由 `zl lsp` 提供，通过 LSP 客户端接入——
+      见 README 的"接入语言服务器"一节（LSP4IJ 或 IDE 内置 LSP 客户端）。
+
+  为什么不在插件里实现类型检查：会与 zl-lsp 形成两套实现，迟早给出不一致的答案。
+-->
+<idea-plugin>
+    <id>dev.zhul.zl</id>
+    <name>Zhul（zhul）</name>
+    <vendor url="https://example.invalid/zhul">Zhul</vendor>
+
+    <description><![CDATA[
+      zhul（Zhul）是面向 STM32 等裸机目标的嵌入式语言与工具链。<br/>
+      本插件为 <code>.zl</code> 文件提供：<b>语法高亮</b>（TextMate）、注释与括号匹配、
+      以及接入 <code>zl lsp</code> 后的<b>诊断、补全、悬停、跳转与格式化</b>。
+      <br/><br/>
+      需要本机有 <code>zl</code> 可执行文件（<code>cargo build --release -p zl</code>）。
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <!-- 语法高亮依赖平台的 TextMate 支持（可选）：没装也能加载本插件，只是没有高亮。
+         语法文件放在 resources/textmate/ 下，由 TextMate 支持自动发现。 -->
+    <depends optional="true">org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType
+            name="Zhul"
+            implementationClass="dev.zhul.zl.ZlFileType"
+            fieldName="INSTANCE"
+            language="zl"
+            extensions="zl"/>
+        <lang.commenter language="zl" implementationClass="dev.zhul.zl.ZlCommenter"/>
+        <lang.braceMatcher language="zl" implementationClass="dev.zhul.zl.ZlBraceMatcher"/>
+    </extensions>
+</idea-plugin>

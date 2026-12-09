@@ -1,0 +1,361 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改寄存器请改 SVD 后重新生成） */
+/* 来源：LPC11Axx（CPU CM0，优先级位宽 2） */
+#ifndef ZL_CHIP_REGISTERS_H
+#define ZL_CHIP_REGISTERS_H
+
+#include <stdint.h>
+
+typedef struct {
+  volatile uint32_t CONSET;
+  volatile uint32_t STAT;
+  volatile uint32_t DAT;
+  volatile uint32_t ADR0;
+  volatile uint32_t SCLH;
+  volatile uint32_t SCLL;
+  volatile uint32_t CONCLR;
+  volatile uint32_t MMCTRL;
+  volatile uint32_t ADR1;
+  volatile uint32_t ADR2;
+  volatile uint32_t ADR3;
+  volatile uint32_t DATA_BUFFER;
+  volatile uint32_t MASK0;
+  volatile uint32_t MASK1;
+  volatile uint32_t MASK2;
+  volatile uint32_t MASK3;
+} zl_i2c_t;
+
+#define ZL_I2C ((zl_i2c_t *)0x40000000u)
+typedef struct {
+  volatile uint32_t MOD;
+  volatile uint32_t TC;
+  volatile uint32_t FEED;
+  volatile uint32_t TV;
+  volatile uint32_t CLKSEL;
+  volatile uint32_t WARNINT;
+  volatile uint32_t WINDOW;
+} zl_wwdt_t;
+
+#define ZL_WWDT ((zl_wwdt_t *)0x40004000u)
+typedef struct {
+  union {
+    volatile uint32_t RBR;
+    volatile uint32_t THR;
+    volatile uint32_t DLL;
+  };
+  union {
+    volatile uint32_t DLM;
+    volatile uint32_t IER;
+  };
+  union {
+    volatile uint32_t IIR;
+    volatile uint32_t FCR;
+  };
+  volatile uint32_t LCR;
+  volatile uint32_t MCR;
+  volatile uint32_t LSR;
+  volatile uint32_t MSR;
+  volatile uint32_t SCR;
+  volatile uint32_t ACR;
+  volatile uint32_t ICR;
+  volatile uint32_t FDR;
+  volatile uint32_t OSR;
+  volatile uint32_t TER;
+  volatile uint32_t RESERVED_34[3];
+  volatile uint32_t HDEN;
+  volatile uint32_t RESERVED_44;
+  volatile uint32_t SCICTRL;
+  volatile uint32_t RS485CTRL;
+  volatile uint32_t RS485ADRMATCH;
+  volatile uint32_t RS485DLY;
+  volatile uint32_t SYNCCTRL;
+} zl_usart_t;
+
+#define ZL_USART ((zl_usart_t *)0x40008000u)
+typedef struct {
+  volatile uint32_t IR;
+  volatile uint32_t TCR;
+  volatile uint32_t TC;
+  volatile uint32_t PR;
+  volatile uint32_t PC;
+  volatile uint32_t MCR;
+  volatile uint32_t MR0;
+  volatile uint32_t MR1;
+  volatile uint32_t MR2;
+  volatile uint32_t MR3;
+  volatile uint32_t CCR;
+  volatile uint32_t CR0;
+  volatile uint32_t CR1;
+  volatile uint32_t CR2;
+  volatile uint32_t CR3;
+  volatile uint32_t EMR;
+  volatile uint32_t RESERVED_40[12];
+  volatile uint32_t CTCR;
+  volatile uint32_t PWMC;
+} zl_ct16b0_t;
+
+#define ZL_CT16B0 ((zl_ct16b0_t *)0x4000C000u)
+#define ZL_CT16B1 ((zl_ct16b0_t *)0x40010000u)
+#define ZL_CT32B0 ((zl_ct16b0_t *)0x40014000u)
+#define ZL_CT32B1 ((zl_ct16b0_t *)0x40018000u)
+typedef struct {
+  volatile uint32_t CR;
+  volatile uint32_t GDR;
+  volatile uint32_t SEL;
+  volatile uint32_t INTEN;
+  volatile uint32_t DR0;
+  volatile uint32_t DR1;
+  volatile uint32_t DR2;
+  volatile uint32_t DR3;
+  volatile uint32_t DR4;
+  volatile uint32_t DR5;
+  volatile uint32_t DR6;
+  volatile uint32_t DR7;
+  volatile uint32_t STAT;
+} zl_adc_t;
+
+#define ZL_ADC ((zl_adc_t *)0x4001C000u)
+typedef struct {
+  volatile uint32_t CR;
+  volatile uint32_t RESERVED;
+} zl_dac_t;
+
+#define ZL_DAC ((zl_dac_t *)0x40024000u)
+typedef struct {
+  volatile uint32_t CTL;
+  volatile uint32_t LAD;
+} zl_cmp_t;
+
+#define ZL_CMP ((zl_cmp_t *)0x40028000u)
+typedef struct {
+  volatile uint32_t RESERVED_0[4];
+  volatile uint32_t FLASHCFG;
+  volatile uint32_t RESERVED_14[3];
+  volatile uint32_t FMSSTART;
+  volatile uint32_t FMSSTOP;
+  volatile uint32_t RESERVED_28;
+  volatile uint32_t FMSW0;
+  volatile uint32_t FMSW1;
+  volatile uint32_t FMSW2;
+  volatile uint32_t FMSW3;
+  volatile uint32_t RESERVED_3C[24];
+  volatile uint32_t EEMSSTART;
+  volatile uint32_t EEMSSTOP;
+  volatile uint32_t EEMSSIG;
+  volatile uint32_t RESERVED_A8[974];
+  volatile uint32_t FMSTAT;
+  volatile uint32_t RESERVED_FE4;
+  volatile uint32_t FMSTATCLR;
+} zl_fmc_t;
+
+#define ZL_FMC ((zl_fmc_t *)0x4003C000u)
+typedef struct {
+  volatile uint32_t CR0;
+  volatile uint32_t CR1;
+  volatile uint32_t DR;
+  volatile uint32_t SR;
+  volatile uint32_t CPSR;
+  volatile uint32_t IMSC;
+  volatile uint32_t RIS;
+  volatile uint32_t MIS;
+  volatile uint32_t ICR;
+} zl_ssp0_t;
+
+#define ZL_SSP0 ((zl_ssp0_t *)0x40040000u)
+typedef struct {
+  volatile uint32_t RESET_PIO0_0;
+  volatile uint32_t PIO0_1;
+  volatile uint32_t PIO0_2;
+  volatile uint32_t PIO0_3;
+  volatile uint32_t PIO0_4;
+  volatile uint32_t TCK_SWCLK_PIO0_5;
+  volatile uint32_t TDI_PIO0_6;
+  volatile uint32_t TMS_PIO0_7;
+  volatile uint32_t TDO_PIO0_8;
+  volatile uint32_t TRST_PIO0_9;
+  volatile uint32_t SWDIO_PIO0_10;
+  volatile uint32_t PIO0_11;
+  volatile uint32_t PIO0_12;
+  volatile uint32_t PIO0_13;
+  volatile uint32_t PIO0_14;
+  volatile uint32_t PIO0_15;
+  volatile uint32_t PIO0_16;
+  volatile uint32_t PIO0_17;
+  volatile uint32_t PIO0_18;
+  volatile uint32_t PIO0_19;
+  volatile uint32_t PIO0_20;
+  volatile uint32_t PIO0_21;
+  volatile uint32_t PIO0_22;
+  volatile uint32_t PIO0_23;
+  volatile uint32_t PIO0_24;
+  volatile uint32_t PIO0_25;
+  volatile uint32_t PIO0_26;
+  volatile uint32_t PIO0_27;
+  volatile uint32_t PIO0_28;
+  volatile uint32_t PIO0_29;
+  volatile uint32_t PIO0_30;
+  volatile uint32_t PIO0_31;
+  volatile uint32_t PIO1_0;
+  volatile uint32_t PIO1_1;
+  volatile uint32_t PIO1_2;
+  volatile uint32_t PIO1_3;
+  volatile uint32_t PIO1_4;
+  volatile uint32_t PIO1_5;
+  volatile uint32_t PIO1_6;
+  volatile uint32_t PIO1_7;
+  volatile uint32_t PIO1_8;
+  volatile uint32_t PIO1_9;
+} zl_iocon_t;
+
+#define ZL_IOCON ((zl_iocon_t *)0x40044000u)
+typedef struct {
+  volatile uint32_t SYSMEMREMAP;
+  volatile uint32_t PRESETCTRL;
+  volatile uint32_t SYSPLLCTRL;
+  volatile uint32_t SYSPLLSTAT;
+  volatile uint32_t RESERVED_10[4];
+  volatile uint32_t SYSOSCCTRL;
+  volatile uint32_t WDTOSCCTRL;
+  volatile uint32_t IRCCTRL;
+  volatile uint32_t LFOSCCTRL;
+  volatile uint32_t SYSRSTSTAT;
+  volatile uint32_t RESERVED_34[3];
+  volatile uint32_t SYSPLLCLKSEL;
+  volatile uint32_t SYSPLLCLKUEN;
+  volatile uint32_t RESERVED_48[10];
+  volatile uint32_t MAINCLKSEL;
+  volatile uint32_t MAINCLKUEN;
+  volatile uint32_t SYSAHBCLKDIV;
+  volatile uint32_t RESERVED_7C;
+  volatile uint32_t SYSAHBCLKCTRL;
+  volatile uint32_t RESERVED_84[4];
+  volatile uint32_t SSP0CLKDIV;
+  volatile uint32_t UARTCLKDIV;
+  volatile uint32_t SSP1CLKDIV;
+  volatile uint32_t RESERVED_A0[16];
+  volatile uint32_t CLKOUTSEL;
+  volatile uint32_t CLKOUTUEN;
+  volatile uint32_t CLKOUTDIV;
+  volatile uint32_t RESERVED_EC[5];
+  volatile uint32_t PIOPORCAP0;
+  volatile uint32_t PIOPORCAP1;
+  volatile uint32_t RESERVED_108[18];
+  volatile uint32_t BODR;
+  volatile uint32_t RESERVED_154;
+  volatile uint32_t SYSTCKCAL;
+  volatile uint32_t RESERVED_15C[6];
+  volatile uint32_t NMISRC;
+  volatile uint32_t PINTSEL0;
+  volatile uint32_t PINTSEL1;
+  volatile uint32_t PINTSEL2;
+  volatile uint32_t PINTSEL3;
+  volatile uint32_t PINTSEL4;
+  volatile uint32_t PINTSEL5;
+  volatile uint32_t PINTSEL6;
+  volatile uint32_t PINTSEL7;
+  volatile uint32_t RESERVED_198[40];
+  volatile uint32_t PDRUNCFG;
+  volatile uint32_t RESERVED_23C[110];
+  volatile uint32_t DEVICE_ID;
+} zl_syscon_t;
+
+#define ZL_SYSCON ((zl_syscon_t *)0x40048000u)
+typedef struct {
+  volatile uint32_t ISEL;
+  volatile uint32_t IENR;
+  volatile uint32_t SIENR;
+  volatile uint32_t CIENR;
+  volatile uint32_t IENF;
+  volatile uint32_t SIENF;
+  volatile uint32_t CIENF;
+  volatile uint32_t RISE;
+  volatile uint32_t FALL;
+  volatile uint32_t IST;
+} zl_gpio_pin_int_t;
+
+#define ZL_GPIO_PIN_INT ((zl_gpio_pin_int_t *)0x4004C000u)
+#define ZL_SSP1 ((zl_ssp0_t *)0x40058000u)
+typedef struct {
+  volatile uint32_t CTRL;
+  volatile uint32_t RESERVED_4[7];
+  volatile uint32_t PORT_POL0;
+  volatile uint32_t PORT_POL1;
+  volatile uint32_t RESERVED_28[6];
+  volatile uint32_t PORT_ENA0;
+  volatile uint32_t PORT_ENA1;
+} zl_gpio_group_int0_t;
+
+#define ZL_GPIO_GROUP_INT0 ((zl_gpio_group_int0_t *)0x4005C000u)
+#define ZL_GPIO_GROUP_INT1 ((zl_gpio_group_int0_t *)0x40060000u)
+typedef struct {
+  volatile uint32_t RESERVED_0[1024];
+  volatile uint32_t W0;
+  volatile uint32_t W1;
+  volatile uint32_t W2;
+  volatile uint32_t W3;
+  volatile uint32_t W4;
+  volatile uint32_t W5;
+  volatile uint32_t W6;
+  volatile uint32_t W7;
+  volatile uint32_t W8;
+  volatile uint32_t W9;
+  volatile uint32_t W10;
+  volatile uint32_t W11;
+  volatile uint32_t W12;
+  volatile uint32_t W13;
+  volatile uint32_t W14;
+  volatile uint32_t W15;
+  volatile uint32_t W16;
+  volatile uint32_t W17;
+  volatile uint32_t W18;
+  volatile uint32_t W19;
+  volatile uint32_t W20;
+  volatile uint32_t W21;
+  volatile uint32_t W22;
+  volatile uint32_t W23;
+  volatile uint32_t W24;
+  volatile uint32_t W25;
+  volatile uint32_t W26;
+  volatile uint32_t W27;
+  volatile uint32_t W28;
+  volatile uint32_t W29;
+  volatile uint32_t W30;
+  volatile uint32_t W31;
+  volatile uint32_t W32;
+  volatile uint32_t W33;
+  volatile uint32_t W34;
+  volatile uint32_t W35;
+  volatile uint32_t W36;
+  volatile uint32_t W37;
+  volatile uint32_t W38;
+  volatile uint32_t W39;
+  volatile uint32_t W40;
+  volatile uint32_t W41;
+  volatile uint32_t RESERVED_10A8[982];
+  volatile uint32_t DIR0;
+  volatile uint32_t DIR1;
+  volatile uint32_t RESERVED_2008[30];
+  volatile uint32_t MASK0;
+  volatile uint32_t MASK1;
+  volatile uint32_t RESERVED_2088[30];
+  volatile uint32_t PIN0;
+  volatile uint32_t PIN1;
+  volatile uint32_t RESERVED_2108[30];
+  volatile uint32_t MPIN0;
+  volatile uint32_t MPIN1;
+  volatile uint32_t RESERVED_2188[30];
+  volatile uint32_t SET0;
+  volatile uint32_t SET1;
+  volatile uint32_t RESERVED_2208[30];
+  volatile uint32_t CLR0;
+  volatile uint32_t CLR1;
+  volatile uint32_t RESERVED_2288[30];
+  volatile uint32_t NOT0;
+  volatile uint32_t NOT1;
+} zl_gpio_port_t;
+
+/* GPIO_PORT：以下寄存器不是 32 位，**未进结构体**（只出 32 位成员；要用请按字节/半字访问）：
+   B0@0x0(8 位)、B1@0x1(8 位)、B2@0x2(8 位)、B3@0x3(8 位)、B4@0x4(8 位)、B5@0x5(8 位)、B6@0x6(8 位)、B7@0x7(8 位)、B8@0x8(8 位)、B9@0x9(8 位)、B10@0xA(8 位)、B11@0xB(8 位)、B12@0xC(8 位)、B13@0xD(8 位)、B14@0xE(8 位)、B15@0xF(8 位)、B16@0x10(8 位)、B17@0x11(8 位)、B18@0x12(8 位)、B19@0x13(8 位)、B20@0x14(8 位)、B21@0x15(8 位)、B22@0x16(8 位)、B23@0x17(8 位)、B24@0x18(8 位)、B25@0x19(8 位)、B26@0x1A(8 位)、B27@0x1B(8 位)、B28@0x1C(8 位)、B29@0x1D(8 位)、B30@0x1E(8 位)、B31@0x1F(8 位)、B32@0x20(8 位)、B33@0x21(8 位)、B34@0x22(8 位)、B35@0x23(8 位)、B36@0x24(8 位)、B37@0x25(8 位)、B38@0x26(8 位)、B39@0x27(8 位)、B40@0x28(8 位)、B41@0x29(8 位)
+ */
+#define ZL_GPIO_PORT ((zl_gpio_port_t *)0x50000000u)
+
+#endif /* ZL_CHIP_REGISTERS_H */

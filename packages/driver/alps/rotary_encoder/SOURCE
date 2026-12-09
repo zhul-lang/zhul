@@ -1,0 +1,116 @@
+包：alps/rotary_encoder（EC11 类增量式旋转编码器 —— A/B 两相正交 + 去抖窗口）
+
+一、来源（器件事实逐条核对；两份 ALPS 公开资料）
+    ① 标题：EC11E18244AU Product information（ALPS Alpine 产品页的打印件，7 页）
+       发布者：Alps Alpine Co., Ltd.（Future Electronics 公开镜像）
+       URL：https://www1.futureelectronics.com/doc/Alps%20Electric/EC11E18244AU.pdf
+       原始页面（同一内容，交叉核对用）：https://tech.alpsalpine.com/e/products/detail/EC11E18244AU/
+       版本/文档号（ref）：EC11E18244AU 产品页打印件（ALPS 页面本身无修订号）
+       取回日期：2026-10-18
+       SHA-256：3997dcaf4b6885df2e4505c30de75ea3c54993d5de55ef40a6125d4943bfc657
+       体积：309_122 字节 / 7 页
+       入库原件：vendor/ALPS-EC11E-EC11E18244AU.pdf（**原件**，未改一个字节）
+       许可证：ALPS Alpine 公开的产品资料；本仓库只引用数值事实并标页码，
+       不复制正文/图表。
+    ② 标题：EC11E Series（11mm Size Metal Shaft Type）产品目录
+       发布者：Alps Alpine Co., Ltd.
+       URL：https://www.alpsalpine.com/cms.media/product_catalog_ec_01_ec11e_en_611f078659.pdf
+       版本/文档号（ref）：目录页脚「Update ： 2510」
+       取回日期：2026-10-18
+       SHA-256：08dae9fa97a2a97d9c9954e87455aff6f0cc557be1fb84fcb0f11608937ba241
+       体积：234_804 字节 / 2 页
+       入库原件：vendor/ALPS-EC11E-Catalog.pdf（**原件**，未改一个字节）
+       许可证：同上（产品目录，只引用数值事实并标页码）。
+
+二、协议事实 → 文档位置
+    · 输出是 **两相 A 和 B** —— ① p.1 表「Output signal: Two phase A and B」；
+      ② p.1 产品页顶部同句（目录 PDF 的该行字体编码不可靠，故以此打印件的文本为准）。
+    · **波形图**：① p.2「Output Wave」—— A/B 两相的方波与相位差。
+      注意：ALPS 只给波形图，**没有**「哪一相领先 = 顺时针」的文字；本包的符号约定
+      见三②。
+    · **去抖窗口有出处**：① p.3「Sliding Noise」原文
+      「At R=5kΩ Chattering: 3ms max. Bounce: 2ms max.」
+      ⇒ 本包默认 `DEBOUNCE_US = 3000`（取两个数里**大的**那个，同时覆盖 Bounce 2ms
+      与 Chattering 3ms）。注意这个规格的条件是**外部上拉 R=5kΩ**；上拉/RC 不同会变，
+      所以窗口做成可配置（`st[ST_DEBOUNCE_US]`）。
+    · 触点额定 **10mA 5V DC**、工作寿命 **15,000 周期**、工作温度 −40…+85℃ ——
+      ① p.1。本包不碰电源与机械寿命。
+    · **脉冲/定位点（型号相关）**：② p.1 产品列表
+      「EC11E15204A3 … Number of detent 30 / Number of pulse 15」；
+      ① p.1「EC11E18244AU … Number of detent 36 / Number of pulse 18」。
+      两个型号都是 **2 定位点 : 1 脉冲**。本包**按 A 相上升沿计 1 个计数**
+      （= 1 个脉冲周期），不把"定位点"写死进驱动；机械定位与电气脉冲的相位关系
+      **未在真器件上验证**（见五）。
+    · 公共端接 GND、A/B 各经上拉电阻到 VCC 的典型接法 —— ① p.2「Output Wave」与
+      「Cautions / Pulse count process」的 C/R 滤波图（同上，只引用"需要上拉/滤波"这
+      件事，不复制图）。
+
+三、本包的选择（逐条可复算，不夹取）
+    · ① **方向判据**：在 **A 相上升沿**读 B 的电平 —— B 低 ⇒ `delta +1`（顺时针 CW，
+      A 领先 B）；B 高 ⇒ `delta -1`（逆时针 CCW，B 领先 A）。这是手册两相波形的
+      直接用法；**符号（+1 = 顺时针）是本包的约定**，因为 ALPS 没有给 CW/CCW 的文字
+      标注。应用侧要反号就取负（`0i32 -% state.delta[DELTA]`）。
+    · ② **只数 A 上升沿**：一个正交周期（00→10→11→01→00）= 1 个计数。A 下降沿与
+      只动 B 的变化**明确忽略**（按协议它们不是"步进事件"，不是丢掉了一个计数）；
+      这一点在 README「边界」里点名。**两相在同一个轮询间隔里都变**（00↔11 的斜跳，
+      正交状态机里的非法迁移）⇒ 方向不可判定，明确忽略并计入 `st[ST_AMBIGUOUS]`
+      （不猜 +1/−1，也不静默丢）。若调用方要"每定位点 1 计数"，按型号的
+      2 定位点 : 1 脉冲关系换算（未验证）。
+    · ③ **去抖窗口 3000µs**（出处见二）；落在窗口内的 A 上升沿 ⇒ `BOUNCED`，
+      **不改变 delta**，但 `st[ST_BOUNCED]` +1（**抖动也计数**，不静默丢）。
+      窗口锚点是"上一次**被接受**的边沿"，所以窗口内反复抖动都算 BOUNCED。
+      可配置范围 `[1, 50000]µs`（0 = 默认）；非 0 且越界 ⇒ `BAD_ARG`，
+      **不读引脚、不改 st、不改 delta**。
+    · ④ **第一次调用只建立初始状态**（`ST_PRIMED = 1`）：之前有没有边沿观察不到，
+      不能凭空产生一个计数。第一次**被接受**的边沿把 `ST_PRIMED` 置 2，并开始用窗口。
+    · ⑤ **轮询式**：`update` 每次读两相并累加 `delta`；`poll` 是同义入口。
+      两次调用之间的一个**完整**相位步（A 升又降）在轮询下看不到 —— 这是轮询式接口
+      的固有边界（调用周期必须短于最短步进间隔），不是本包能修的，写在 README。
+    · ⑥ 语言层限制：`inout` 只支持**数组**（E3001）⇒ 参数是
+      `inout st: St` / `inout delta: Delta`（`Delta = i32[1]`，下标 `DELTA`），
+      语义仍是"每次调用累加"；`St = u32[6]` 由调用方持有 ⇒ **包静态 RAM = 0**。
+    · ⑦ 形参是任务书要求的 `Gpio.Input`；**`Gpio.InputPullUp` 不能传进来**（两种
+      引脚路径在语言层不相容，`E3001`）⇒ 上拉是应用侧的事（ALPS 的 3ms 规格正是
+      R=5kΩ 外部上拉）。要用 F103 的内部上拉，需要语言层支持输入类的相容、或给本包
+      再加一个 InputPullUp 变体 —— **未做**。
+
+四、验证方式（不需要硬件，都能在开发机上重跑）
+    · `zl test packages/driver/alps/rotary_encoder/src/lib.zl` —— **7 个 `test` 块**：
+      ① 顺时针 4 步 ⇒ `delta +4`（每步 00→10→11→01→00，A 升时 B 低）；
+      ② 逆时针 4 步 ⇒ `delta -4`（00→01→11→10→00，走 `poll` 入口）；
+      ③ 抖动：3ms 窗口内 A 反复两次 ⇒ 两次 `BOUNCED`、`st[ST_BOUNCED] == 2`、
+         delta 停在 1；窗口外（10ms）的 A 升恢复为真步进 ⇒ delta 2、抖动计数不变；
+      ④ 边界：只动 B / 只动 A 下降沿 ⇒ `OK` 且 delta 不变（明确忽略）；
+         00→11 与 11→00 的斜跳 ⇒ `OK`、delta 不变、`ST_AMBIGUOUS` 各 +1（不猜方向）；
+         `st[ST_DEBOUNCE_US] = 50001` ⇒ `BAD_ARG`，`st[ST_LAST_A]` 保持 0（没读引脚）；
+      ⑤ 可配置窗口：5000µs 窗口把 4000µs 后的 A 升判 `BOUNCED`（默认 3000 会接受）；
+      ⑥ **回绕安全**：`ST_LAST_EDGE_US = 0xFFFFFF00`，推进 0x200 跨过 2^32 ⇒
+         仍判 BOUNCED（`us_since` 的回绕差 = 512µs < 3000）；
+      ⑦ 常量与判据：3ms 出处、窗口边界 1/50000、状态码、第一次调用只建立初始状态。
+      宿主档用假 GPIO 依次给两相电平（`a.high()/low()` 就是驱动 `is_high()` 读到的值），
+      时间由假微秒时钟推进（`fake_clock_advance_us`）⇒ 去抖窗口可确定性触发。
+    · `cargo test -p zl --test driver_encoder` —— 同一条断言进 CI，并把示例
+      `examples/rotary-encoder` 构建成真机档 ELF（未定义符号 0 + `llvm-nm -u` 空 +
+      `llvm-nm -S` 里本包符号没有任何 b/B/d/D ⇒ **包静态 RAM 0**），生成物里核
+      A/B 两脚按**上拉输入**配置（`ZL_KIND_GPIO_IN` 标志 + 上拉位 + 读钩子）。
+
+五、未验证（**点名，不模糊**）
+    · **真器件 / 真板一律未验证**：本机没有 EC11 编码器、没有逻辑分析仪 ——
+      正交序列、方向、3ms 去抖、回绕都只在宿主档假 GPIO + 假时钟上断言过，
+      不是硅上波形。
+    · **触点抖动分布没有实测**：3ms 是 ALPS 在 **R=5kΩ** 下的「Chattering: 3ms max /
+      Bounce: 2ms max」；实际电路的上拉阻值、RC 滤波、旋转速度都会改变抖动长度。
+      窗口可配置，但"3ms 一定够"没有实测。
+    · **方向符号（+1 = 顺时针）是本包的约定**，ALPS 没有文字标注 CW/CCW；
+      真机上"A 领先 B"到底对应顺时针还是逆时针**未验证**。
+    · **机械定位与脉冲的相位关系未验证**：30 detents / 15 pulses（EC11E15204A3）与
+      36 / 18（EC11E18244AU）是目录数字；"一个 A 上升沿落在定位点上的哪个相位"
+      没有实测。
+    · **B 相的抖动没有单独去抖**：方向在 A 上升沿现读 B，若 B 恰在此刻抖动，
+      方向可能判错 —— 这是"单点采样"的固有竞态，未在真机上评估。
+    · **两相同跳（00↔11）被明确忽略并计数**（`ST_AMBIGUOUS`），不猜方向；真机上
+      这种斜跳何时出现、多快会出现（要多快的轮询才看不到）都没有实测。
+    · 轮询周期必须短于最短步进间隔；具体上限（每分钟多少转）没有实测。
+    · A/B 需要外部上拉（ALPS 典型电路，规格条件是 R=5kΩ）；`Gpio.InputPullUp` 的句柄
+      **传不进**本包（`E3001`，见三⑦），F103 也只有 PA0/PC13 有该能力 ——
+      内部上拉约 30–50kΩ，与 R=5kΩ 是否等价**未验证**，本包按外部上拉设计。

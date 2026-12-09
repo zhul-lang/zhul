@@ -1,0 +1,40 @@
+// **Arduino UNO 每秒打印递增计数**：复位后先打 `UNO-PRINT`（带 CRLF），之后每 1 s 在 Timer0
+// 溢出中断里打印 `n=<十进制 u32>`（`console.write(state.n)` 走**十进制打印**，不是原始字节）。
+//
+// 用到的能力与出处：
+//
+//   1. `console.write(state.n)`（u32 → 十进制 ASCII）：AVR 后端用 **10 的幂重复减法**
+//      （AVR 无硬件除法）：`CP/CPC` 比较链 + `SUB/SBC` 减链 + `INC` 计数 + 前导零抑制；
+//      证据：`zl-avr-sim` 真跑逐字节对拍（`u32 0xFFFF_FFFF` ⇒ `"4294967295"`）。
+//   2. `console.write("n=")` / `console.write("\r\n")`：字符串按原始字节发。
+//   3. `every 1s { … }`：**Timer0 溢出中断**（基准节拍由后端按 F_CPU 算；板级包给 16 MHz）。
+//      ISR 入口保存 `r0 + SREG + r16..19 + r24..27(+Z)`（所以 `write` 的十进制换算与 UART 环
+//      在中断里是安全的——跨语句状态只在 SRAM）。
+//   4. `state.n = state.n + 1u32`：u32 在 SRAM 里累加（u32 占 4 字节槽）。
+//
+// **代价提示**：`console.write(<整数>)` 会把十进制换算**内联**进调用点；放一次在 `every` 体里
+// 让镜像明显变大（本示例约 **4.7 KB / 2385 条指令**）——32 KB Flash 的 UNO 仍足够，但如果你要
+// 多处打印，考虑合并成一处或等以后的"共享十进制助手"。
+//
+// **未验证 ✗**：本机没有 UNO 板；证据是构建产物 + `zl-avr-sim` 的 USART/周期模型真跑 + 十进制对拍。
+import "arduino/uno" as board
+import "microchip/atmega328p" as chip
+
+// UNO 的 USART0 TX = PD1（数据手册 p.3 引脚表）；波特率按板级 16 MHz 算。
+periph console: Uart(baud = 115_200) on chip.pd1
+
+state S = {
+  n: u32 = 0
+}
+
+every 1s {
+  console.write("n=")
+  // 运行期 u32 ⇒ 十进制 ASCII（"0"、"1"、…、"4294967295"）。
+  console.write(state.n)
+  console.write("\r\n")
+  state.n = state.n + 1u32
+}
+
+fn main() {
+  console.write_line("UNO-PRINT")
+}

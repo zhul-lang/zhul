@@ -1,0 +1,45 @@
+// **Arduino UNO（ATmega328P）串口字节回环**：复位后先打一行 `UNO-ECHO`（带 CRLF），
+// 之后每收到一个字节就原样写回，并把收到的字节数累加进 `state.n`（u16）。
+//
+// 用到的能力与出处（`crates/zl-cgen-avr/src/lib.rs` 的模块头与包内 `SOURCE` 里逐条带页号/节号）：
+//
+//   1. `console.write_line("UNO-ECHO")`：AVR 后端的行结束符规则是**追加 `\r\n`**（规范
+//      `spec/stdlib.md` G1；Xtensa/C 后端同口径）。
+//   2. `console.read()` → `u8 | Empty`：读 USART0 的接收环（`__isr_usart_rx__` 每收一字节入 128 B
+//      软环，`RXC0` 清由读 `UDR0` 完成；数据手册 §19.7.3 p.154）。
+//   3. `console.write([b])`：运行期 `u8` 写 TX —— 环路径由 `__isr_usart_udre__` 逐字节搬进 `UDR0`
+//      （`UDRE0` = 发送缓冲空，§19.6.3 p.151），直写路径先轮询 `UDRE0`。
+//   4. `loop {}` + `match`（语句位置）：`Empty` 分支什么都不做，下一圈再轮询。
+//   5. `state.n = state.n + 1u16`：SRAM 里的 u16 累加（`state` 在 SRAM 0x0100 起）。
+//
+// **F_CPU 由板级包给**：`import "arduino/uno" as board` 提供 `[clock] sysclk_hz = 16 MHz`
+// （板载 Y1）；没有 `[clock]` 时后端会 `E8002 what=F_CPU` 点名，**不猜 16 MHz**。
+//
+// **未验证 ✗**：本机没有 UNO 板（真板档在 `docs/19 §3.2` 的历史记录里是另一轮验的，本轮这套
+// echo 程序没上板）；证据是 `zl-avr-sim`（含 USART0 模型 + 时序）的 5 条 UART 真跑 + 构建产物。
+import "arduino/uno" as board
+import "microchip/atmega328p" as chip
+
+// UNO 的 USART0：PD1 = TXD（芯片包 `[avr.reg]` 的 UDR0/UCSR0*；数据手册 p.3 引脚表）。
+// 波特率 115200 由板级 16 MHz 算出（后端按 §19 的公式，不能表示会点名）。
+periph console: Uart(baud = 115_200) on chip.pd1
+
+state S = {
+  n: u16 = 0
+}
+
+fn main() {
+  console.write_line("UNO-ECHO")
+  loop {
+    match console.read() {
+      b => {
+        // 运行期 u8 原样写回 TX。
+        console.write([b])
+        state.n = state.n + 1u16
+      }
+      Empty => {
+        // 环空：这一圈什么都不做，下一圈再轮询。
+      }
+    }
+  }
+}

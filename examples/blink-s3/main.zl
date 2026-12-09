@@ -1,0 +1,43 @@
+// **ESP32-S3（Xtensa LX7）自研后端的第一个 ZL 程序**：把 GPIO45 拉高 → 拉低 → 拉高。
+//
+// 这不是"完整固件"（没有启动代码与 ESP 应用镜像头，见 `docs/23 §7.4`），而是
+// **下译链路的端到端样本**：`zl build --target espressif/xtensa-lx7` 会走
+// `zl-cgen-xtensa::mir_lower`（自研后端），产出：
+//
+//   · `target/zl-build/xtensa-release-blink-s3-main/app.hex` —— 自算 Intel HEX
+//   · `app.bin` —— 同字节的扁平镜像
+//   · `app.lst` —— 地址 + 24 位指令字的清单（便于逐条核对）
+//
+// 生成的东西（每一处都有出处）：
+//
+//   1. `fn main` 入口：`IO_MUX_GPIOn_REG` 写入 0x1A00
+//      （`MCU_SEL=1` 选 GPIO 功能 / `FUN_DRV=2` ~20 mA / `FUN_IE=1` 允许读回；
+//       ESP32-S3 TRM v1.8 §6.5 物理页 477 + Register 6.36 物理页 514–515）
+//   2. `GPIO_ENABLE1_W1TS`（GPIO32~48 组）把第 13 位置 1 ⇒ GPIO45 输出使能（TRM p.496）
+//   3. `led.high()` → `GPIO_OUT1_W1TS`；`led.low()` → `GPIO_OUT1_W1TC`（TRM p.496）
+//
+// 引脚：GPIO45 在芯片包 `[pin.gpio45]`（port = "B"、bit = 13，合成映射 B→32+n）；
+// 板上它引到排针（DevKitC-1 的原理图还没入库 ⇒ 具体排针编号**未取证**）。
+//
+// 另外还会往 **UART0**（GPIO43，115200 8N1 —— 波特率由 ROM/二级引导配好，本后端不碰
+// `UART_CLKDIV`）打一行 `S3-OK\r\n`：这是自研 Xtensa 后端的第一个"能听见"的输出
+// （`UART_FIFO_REG` 写字节 ＋ 轮询 `UART_STATUS.TXFIFO_CNT`，出处见
+// `crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `UartFacts`：TRM 物理页 928 / 961 / 494）。
+//
+// **未验证 ✗**：本机没有 ESP32-S3 真板，也没有可烧的应用镜像头 ⇒ 这段一次都没在真板上跑过；
+// 证据只有"产物 + 指令清单 + 宿主解释器对拍"（`crates/zl/tests/xtensa_build.rs` 与
+// `crates/zl-cgen-xtensa` 的 100 条测试）。
+import "espressif/esp32s3" as chip
+
+// GPIO45：芯片包 `[pin.gpio45]`（TRM p.496 的 GPIO0~48 表；B 组 = GPIO32~48）。
+periph led: Gpio.Output on chip.gpio45
+
+// UART0 的 TX 脚 = GPIO43（芯片包 `[pin.u0txd]`；IO_MUX Function 0 = U0TXD，TRM p.494）。
+periph console: Uart(baud = 115_200) on chip.u0txd
+
+fn main() {
+  console.write("S3-OK\r\n")
+  led.high()
+  led.low()
+  led.high()
+}

@@ -1,0 +1,134 @@
+# 由 `zl svd` 生成的芯片数据（`[pin.*]` / `[clock]` 等手写段会被保留）
+
+[chip]
+name = "wch/ch592f"
+target = "zhul/rv32imac"
+cpu = "rv32imac"
+has_thumb2 = false
+has_hw_divide = true
+has_fpu = false
+has_bitband = false
+flash_origin = 0x00000000
+flash_len = 458752
+ram_origin = 0x20000000
+ram_len = 26624
+cpu_hz = 0
+max_sysclk_hz = 80000000
+
+[pin.pa4]
+port = "A"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc"]
+
+[pin.pa5]
+port = "A"
+bit = 5
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc"]
+
+[pin.pa8]
+port = "A"
+bit = 8
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Adc"]
+
+[pin.pa9]
+port = "A"
+bit = 9
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Uart", "Adc", "Pwm", "Timer.Capture"]
+
+[pin.pa10]
+port = "A"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Timer.Capture"]
+
+[pin.pa11]
+port = "A"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pa12]
+port = "A"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Pwm", "Adc"]
+
+[pin.pa13]
+port = "A"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Pwm", "Adc"]
+
+[pin.pa14]
+port = "A"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Uart", "Adc"]
+
+[pin.pa15]
+port = "A"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Uart", "Adc"]
+
+[pin.pb4]
+port = "B"
+bit = 4
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.pb7]
+port = "B"
+bit = 7
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+[pin.pb10]
+port = "B"
+bit = 10
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pb11]
+port = "B"
+bit = 11
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+
+[pin.pb12]
+port = "B"
+bit = 12
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+
+[pin.pb13]
+port = "B"
+bit = 13
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+
+[pin.pb14]
+port = "B"
+bit = 14
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master", "Pwm"]
+
+[pin.pb15]
+port = "B"
+bit = 15
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+
+[pin.pb22]
+port = "B"
+bit = 22
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "Timer.Capture"]
+
+[pin.pb23]
+port = "B"
+bit = 23
+caps = ["Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm"]
+
+# ── WCH ISP 下载协议的**每型号**事实（出处见 SOURCE「ISP 下载模式」一节）──────────
+# 为什么放在芯片包里：device_type / chip_id / 进下载模式的引脚 / 串口引脚都是**每型号**事实
+# （CH591 是 0x91、CH592 是 0x92；混了就是烧错芯片）。zl 拿不到就点名 E9320 +
+# missing = boot.wch-isp，**不套用别的型号**。
+
+[boot.wch-isp]
+mcu_type       = 0x12        # CH59x 家族（wchisp devices/0x22-CH59x.yaml）
+device_type    = 0x22        # = mcu_type + 0x10（wchisp device.rs 的 device_type()）
+chip_id        = 0x92        # CH592（CH592F 是它的 QFN28 封装）
+variant        = "CH592"
+download_pin   = "PB22"      # 进 BootLoader 的默认引脚（WCH 官方评估板说明书 §4）
+reset_pin      = "PB23"      # RST（数据手册引脚表：PB23/RST）
+serial_port    = "UART1"     # 官方说明书 §4：「Serial port 1 (PA8/PA9)」
+serial_tx      = "PA9"       # 数据手册引脚表：PA9 = TXD1
+serial_rx      = "PA8"       # 数据手册引脚表：PA8 = RXD1
+activation     = "PB22 接地（评估板 = 按住 DOWNLOAD 键；此过程芯片不要上电）→ 上电或按 RST(PB23) 复位 → 松开 PB22；此后芯片停在 BootLoader 里（来源：WCH《CH592EVT Evaluation Board Manual》§4 Step 2/3）"
+source         = "ch32-rs/wchisp devices/0x22-CH59x.yaml（device_type/chip_id）+ WCH 官方《CH592EVT Evaluation Board Manual》§4（PB22 与串口 1 = PA8/PA9）+ CH592DS1_EN 引脚表（PA9=TXD1、PA8=RXD1、PB23=RST）"

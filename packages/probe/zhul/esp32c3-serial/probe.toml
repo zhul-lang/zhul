@@ -1,0 +1,31 @@
+# 探针能力描述（spec/packages.md §4.1 + spec/probes.md §6.8）
+#
+# 后端 = "serial-bootloader"（**与 STM32 AN3155 同一个后端取值**：字节都从同一条串口线出去），
+# 协议 = "esp-rom"（ESP32-C3 的 ROM 下载协议）：SLIP 帧（`0xC0` 定界 / `0xDB` 转义）＋
+# 命令帧（`SYNC 0x08` / `READ_REG 0x0A` / `GET_SECURITY_INFO 0x14` / `FLASH_BEGIN 0x02` /
+# `FLASH_DATA 0x03` / `FLASH_END 0x04` / `READ_FLASH_SLOW 0x0E`），逐帧照
+# `espressif/esptool@v4.8.1` 的原文（入库副本在 vendor/，URL + ref + SHA-256 见 SOURCE）。
+#
+# 实现：crates/zl-esp-rom/src/lib.rs（每个常量/命令都标了文件与行号）。
+# **每型号的硬件事实不在这里**：烧写偏移、芯片识别魔数、chip_id、怎么进下载模式，写在
+# 芯片包的 `[boot.esp-rom]`（来源 esptool 的 targets/esp32c3.py 与 loader.py）——
+# 拿不到就点名报错（E9320 + missing=boot.esp-rom），**不套用别的型号**。
+#
+# 原生后端**不写 command/script**（spec/probes.md §6.1）：命令面由 zl 实现，
+# 包只声明"支持哪些能力"；写了模板也只是文档，zl 不执行它（会提示一句）。
+
+[probe]
+name       = "zhul/esp32c3-serial"
+backend    = "serial-bootloader"
+protocol   = "esp-rom"
+artifact   = "bin"          # ROM 按字节写：吃 `zl build` 产出的 app.espimage.bin（`[chip] image = "esp-app"`）
+interface  = "usb-serial-jtag"
+
+# 支持的能力（spec/probes.md §2）。**没有 halt/run/step/regs/bp/debug**（ROM 下载协议没有
+# 调试通道）也**没有 erase**（ROM 的整片擦除只有厂商 stub 才认：`ESP_ERASE_FLASH = 0xD0` 在
+# `loader.py:240-241` 的注释 "Some commands supported by stub only" 那一段里，
+# `loader.py:1191-1194` 的 `erase_flash` 还带 `@stub_function_only`；我们不链厂商 stub
+# ⇒ 不声明，问就是点名 E9308，**不静默换动作**）。
+capabilities = ["flash", "verify", "reset"]
+
+notes = "ESP32-C3：`--port /dev/tty.usbmodem*`（内置 USB Serial/JTAG，macOS 免驱）；缺省波特率 115200（ROM 自适配）。flash = 进下载模式 → FLASH_BEGIN（含擦除）→ 逐块 FLASH_DATA（每块 0x400）→ FLASH_END，**不跳转**；verify = 用 READ_FLASH_SLOW 逐字节读回对账；reset = 硬复位（RTS 脉冲），走 USB Serial/JTAG 时按 esptool 文档只触发核复位，若仍停在下载模式请按板上 RST 或重新插拔"

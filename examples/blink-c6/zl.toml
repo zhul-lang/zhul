@@ -1,0 +1,22 @@
+# ESP32-C6（CH343 串口版）示例的清单：**直接依赖芯片包**（没有板级包）。
+#
+# 为什么不建板级包：板级包的职责是"这块板上哪个脚接了 LED"这类**板级事实**，
+# 而本机既没有这块板的原理图/silkscreen 来源，也没有厂商的 C6 开发板定义文件
+# （`/tmp/esp-idf` 的 sparse checkout 里没有 `boards/`）。按任务约定：**没来源就不建板级包**，
+# 直接用芯片包 + 排针脚（见 main.zl 头部的选脚理由）。
+[package]
+name        = "examples/blink-c6"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C6 真机：两根 GPIO 交替闪灯 + UART0 每秒一行 C6-ALIVE（走 ROM 控制台）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32c6", "riscv", "gpio", "blink", "esp-rom"]
+
+[dependencies]
+# 芯片包：引脚能力、应用镜像格式、ROM 下载协议事实
+"espressif/esp32c6" = { path = "../../packages/chip/espressif/esp32c6" }
+# 板级包：**只**承载这台实验板实测到的两条事实（16 MiB Flash、CH343 控制台）。
+# `zl flash` 的写入范围检查只认板级 `[flash] len`（芯片包的 flash_len 是映射窗口）。
+"zhul/esp32c6_ch343_16mb" = { path = "../../packages/board/zhul/esp32c6_ch343_16mb" }

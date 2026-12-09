@@ -1,0 +1,396 @@
+# 芯片包：ESP32-S3（Xtensa LX7 双核）。
+#
+# **每一条都带出处**（页码是 PDF 的物理页，不是手册印刷页）：
+#   · Datasheet v2.2（`packages/target/espressif/xtensa-lx7/vendor/ESP32-S3-Datasheet.pdf`）：
+#     第 1 页（LX7 双核 / 45 GPIO / QFN56 / 可选 1.8V 或 3.3V flash+PSRAM）、
+#     第 3 页（240 MHz）、第 4 页（ROM 384 KB / SRAM 512 KB / RTC SRAM 16 KB / eFuse 4096 bit / 3×UART / 2×I²C / 2×I²S / LCD / DVP / 2×SPI）
+#   · TRM（`.../ESP32-S3-TRM.pdf`，1531 页）：**第 403 / 405 / 408 页** 的内存映射与外设基址
+#   · ADC（2026-11-01）：SAR ADC 章 = TRM **第 39 章**（物理页 1465-1531）；RTC ADC1 控制器的
+#     寄存器在 SENS（Low-Power Management 基址 + 0x800，TRM **p.408 / p.1487 §39.7.2**），
+#     模拟脚配置见 TRM **p.480 §6.7.3**、RTC IO PAD 位段见 **p.521 Register 6.52**；
+#     通道表见 Datasheet v2.2 **p.24 Table 2-8** 与 TRM **p.1468 Table 39.3-1 / p.495-496
+#     Table 6.13-2**（三处互证：ADC1 通道 n = GPIO(n+1)，n = 0..9）
+#   · SPI 主机（GP-SPI2，2026-11-01）：SPI 章 = TRM **第 30 章**（物理页 1106-1260）；
+#     GP-SPI2 基址 **0x6002_4000**（TRM **p.409** Table 4.3-3）、SYSCON **0x6002_6000**（同页）；
+#     FSPI = **GP-SPI2** 的信号前缀（TRM **p.1107 Glossary / p.1109 §30.4**）；
+#     引脚 = **IO MUX 直连 Function2**：GPIO34=FSPICS0 / GPIO35=FSPID / GPIO36=FSPICLK /
+#     GPIO37=FSPIQ（TRM **p.493 Table 6.12-1**；Datasheet v2.2 **p.27 Table 2-9** 的 SPI2 列）。
+#     **注意** Datasheet **p.26 §2.3.5** 把 GPIO33..37 标成 P3（8 线 flash/PSRAM 模组上被占用）。
+#
+# 还没写：寄存器级（每个外设的偏移）、中断号、IO_MUX 引脚矩阵 —— 要逐章摘（后续批次）。
+# （ADC1 的寄存器偏移/位段已在 `crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `AdcFacts` 里逐条带页号；
+#  GP-SPI2 的在同文件的 `SpiFacts` 里逐条带页号。）
+[chip]
+name          = "espressif/esp32s3"
+target        = "espressif/xtensa-lx7"
+cpu           = "xtensa-lx7"
+has_thumb2    = false
+has_hw_divide = true      # LX7 有硬件除法（Xtensa LX7 数据手册的 ISA 摘要）
+has_fpu       = true      # ESP32-S3 有单精度 FPU（Datasheet 第 3 页 Features / CPU and Memory）
+has_bitband   = false
+# ── 内存映射（TRM 第 403/405 页的 Table 4.3-1 与 4.3-2）──
+flash_origin  = 0x42000000   # ICache（Flash 映射窗口）TRM p.405
+flash_len     = 0x2000000    # 32 MB
+ram_origin    = 0x3FC88000   # Internal SRAM 1 起始 TRM p.403
+ram_len       = 0x78000      # SRAM1(416KB) + SRAM2(64KB) = 480 KB
+rom_origin    = 0x40000000   # Internal ROM 0 起始 TRM p.403
+rom_len       = 0x60000      # ROM0(256KB) + ROM1(128KB) = 384 KB
+# **CPU_CLK（CCOUNT 计数频率）＝复位默认 20 MHz**（TRM p.530 §7.2.4.1 原文："By default, the
+# CPU clock is sourced from XTAL_CLK with a divider of 2, i.e., the CPU clock is 20 MHz"；
+# XTAL_CLK = 40 MHz 见 p.529）。本后端**不配置时钟**（不写 SYSTEM_SOC_CLK_SEL / PLL / 分频）
+# ⇒ 只能按复位默认值换算 `every` 的 CCOUNT 周期；如果引导链（ESP-IDF bootloader 等）把 CPU_CLK
+# 改成 PLL 档（TRM Table 7.2-2：80/160/240 MHz，p.530），必须同步改这个事实，否则周期按比例偏。
+# 240 MHz 只是**高性能模式上限**（p.530 "can be as high as 240 MHz"），不是默认值 —— 不能当实际频率用。
+cpu_hz        = 20000000     # TRM p.530 复位默认（XTAL_CLK/2）
+max_sysclk_hz = 240000000    # TRM p.530 高性能模式上限
+image         = "esp-app"
+
+# ── 外设基址（TRM 第 408 页的 Table 4.4-1）──
+[periph.uart0]
+base = 0x60000000
+[periph.uart1]
+base = 0x60010000
+[periph.uart2]
+base = 0x6002E000   # TODO(出处)：TRM p.408 只摘到 UART0/1，UART2 的基址要再核
+[periph.gpio]
+base = 0x60004000
+[periph.io_mux]
+base = 0x60009000
+[periph.spi0]
+base = 0x60003000
+[periph.spi1]
+base = 0x60002000
+# **LEDC（LED PWM 控制器）** 基址 `0x6001_9000`（TRM **p.408** Table 4.3-3
+# 「LED PWM Controller 0x6001_9000 ~ 0x6001_9FFF」）。8 通道/4 定时器、最大 14 位分辨率
+# （TRM **p.1310** §35.2）；本包只用**通道 0 + 定时器 0** 的单路 PWM。
+# 系统时钟：`SYSTEM_PERIP_CLK_EN0` bit12 `SYSTEM_LEDC_CLK_EN`（复位 0 = 默认关，TRM **p.831**）、
+# 复位：`SYSTEM_PERIP_RST_EN0` bit12 `SYSTEM_LEDC_RST`（**p.833**）。
+[periph.ledc]
+base = 0x60019000
+# **I2C0** 基址 `0x6001_3000`（TRM **p.408** Table 4.3-3；I2C1 = `0x6002_7000`，p.409）。
+# I²C 章 = **第 27 章**（物理页 985 起）；I2C0 在 SYSTEM 里叫 **`I2C_EXT0`**
+# （`SYSTEM_PERIP_CLK_EN0(0x0018)` bit7 `SYSTEM_I2C_EXT0_CLK_EN` 复位 0 = 默认关 ⇒ 必须开，
+# TRM **p.831**；复位位 `SYSTEM_PERIP_RST_EN0(0x0020)` bit7，**p.833**）。
+[periph.i2c0]
+base = 0x60013000
+[periph.i2s0]
+base = 0x6000F000
+[periph.efuse]
+base = 0x60007000
+[periph.lp]
+base = 0x60008000
+# SENS（RTC 外设）基址 = Low-Power Management 基址 0x6000_8000 ＋ 0x800：
+# TRM **p.1487 §39.7.2** 原文「The addresses in this section are relative to the [Low Power
+# Management base address] provided in Table 4.3-3 in Chapter 4 … + 0x800」；基址本身见 **p.408**。
+# RTC ADC1 控制器（单次转换）的寄存器全在这块里（`SENS_SAR_MEAS1_*`，TRM p.1487-1492）。
+[periph.sens]
+base = 0x60008800
+# RTC IO MUX 基址 = Low-Power Management 基址 ＋ 0x400：TRM **p.499 §6.14.4** 原文
+# 「The addresses in this section are relative to (Low-Power Management base address … + 0x0400)」。
+# 模拟脚的 `RTC_IO_TOUCH_PADn_REG`（0x0084 + 4n）在这里；配置步骤见 TRM **p.480 §6.7.3**。
+[periph.rtc_io]
+base = 0x60008400
+# **GP-SPI2** 基址 `0x6002_4000`（TRM **p.409** Table 4.3-3「SPI Controller 2 0x6002_4000 ~
+# 0x6002_4FFF」）。通用 SPI 主机只能用它：SPI0/SPI1 是 flash/PSRAM 专用（TRM **p.1106 §30.1**
+# 原文「SPI0 and SPI1 controllers are primarily reserved for internal use to communicate with
+# external flash and PSRAM memory.」）。
+[periph.spi2]
+base = 0x60024000
+# SYSCON 基址 `0x6002_6000`（TRM **p.409**）。SPI2 的系统级时钟门/复位在
+# `SYSTEM_PERIP_CLK_EN0_REG (0x0018)` / `SYSTEM_PERIP_RST_EN0_REG (0x0020)` 的 bit6
+# （TRM **p.831 Register 17.4 / p.833 Register 17.6**；p.825 §17.3.5 要求"用之前必须先开时钟
+# 并解复位"）。
+[periph.syscon]
+base = 0x60026000
+
+[pin]
+# 引脚表还不完整：只能写 **Datasheet v2.2 p.16-17** 引脚表里逐行读到的脚（不猜）。
+# 2026-11-01 补了 GPIO2..GPIO10（ADC1_CH1..CH9）：Datasheet p.16 的 Pin 7..15 与
+# p.24 的 Table 2-8 两处都能对上 ⇒ 每一条都带页号；同批补了 GPIO34..GPIO37（GP-SPI2 的
+# CS0/MOSI/SCLK/MISO，TRM p.493 的 IO MUX Function2）。其它脚（GPIO11..GPIO33 等）仍缺。
+
+[image.esp_app]
+artifact        = "app.espimage.bin"
+chip_id         = 9
+flash_mode      = 0
+flash_size_freq = 0
+append_digest   = true
+mmu_page_align  = 0x10000
+irom_origin     = 0x42000000
+irom_len        = 0x2000000
+drom_origin     = 0x3C000000
+drom_len        = 0x2000000
+
+# 能力表说明：TRM v1.8 **p.477 §6.5.2 步骤 2** 原文
+# 「For an open drain output, set the bit GPIO_PINx_PAD_DRIVER in register GPIO_PINx_REG
+#   corresponding to GPIO pinX.」⇒ **每根输出脚**都能开漏；寄存器 `GPIO_PINn_REG (0x0074+0x4*n)`
+# 的 `PAD_DRIVER` 位在 **bit 2**（TRM **p.507** Register 6.18 的字段表：`... 4 3 SYNC1_BYPASS |
+# 2 PAD_DRIVER | 1 0 SYNC2_BYPASS`）。所以 ``Gpio.Output`` 的脚也标了 ``Gpio.OpenDrain``。
+#
+# **下拉输入**：IO_MUX 的 `FUN_WPD` 在 **bit 7**（TRM **p.514** Register 6.36 字段表：
+# `... 9 FUN_IE | 8 FUN_WPU | 7 FUN_WPD | ...`）⇒ `Gpio.InputPullUp` 的脚同时标了
+# `Gpio.InputPullDown`（2026-10-30）。
+# ─────────────────────────── 引导（IDF 契约值）───────────────────────────
+# **只放"与芯片无关、由 ESP-IDF 默认值决定"的那部分**：分区表偏移/对齐/默认单 app 表。
+# S3 的二级引导二进制**没有**入库（不像 C3 有 vendor 参考件）⇒ 这里不写 bootloader_*，
+# `--boot-chain` 会在 `boot_chain_complete()` 里点名"缺二级引导产物"。
+#
+# 事实出处（ESP-IDF **v5.1.4**，与 `esp32c3/chip.toml` 引的是同一批官方文件）：
+#   · 分区表默认偏移 0x8000：`components/partition_table/Kconfig.projbuild` 的
+#     `config PARTITION_TABLE_OFFSET`（`default 0x8000`）；同一偏移也是二级引导大小上限；
+#   · 二级引导在 Flash 偏移 0x0：`api-guides/startup.html`（"Second stage bootloader binary
+#     image is loaded from the start of flash at offset 0x0."）；
+#   · 默认单 app 表三条：`components/partition_table/partitions_singleapp.csv`
+#     （`nvs,data,nvs,0x9000,0x6000` / `phy_init,data,phy,0xF000,0x1000` /
+#     `factory,app,factory,0x10000,1M`）；
+#   · 对齐：`gen_esp32part.py` 的 `ALIGNMENT = {APP_TYPE: 0x10000, DATA_TYPE: 0x1000}`、
+#     `MAX_PARTITION_LENGTH = 0xC00`、`PARTITION_TABLE_SIZE = 0x1000`、MD5 条目格式。
+[boot.idf]
+bootloader_offset          = 0x0
+partition_table_offset     = 0x8000
+partition_table_flash_size = 0x1000
+app_align                  = 0x10000
+data_align                 = 0x1000
+source = "ESP-IDF v5.1.4：Kconfig.projbuild（PARTITION_TABLE_OFFSET 默认 0x8000）、partitions_singleapp.csv（nvs 0x9000/0x6000、phy_init 0xF000/0x1000、factory 0x10000/1M）、gen_esp32part.py（ALIGNMENT/MAX_PARTITION_LENGTH/PARTITION_TABLE_SIZE/MD5）、api-guides/startup.html（二级引导在 Flash 0x0）"
+
+# 默认单 app 表（`size` 明确写 1M，与 CSV 一致；不用"吃剩余全部"，好与官方表逐字节对拍）
+[boot.idf.partition.nvs]
+type    = "data"
+subtype = 0x02
+offset  = 0x9000
+size    = 0x6000
+
+[boot.idf.partition.phy_init]
+type    = "data"
+subtype = 0x01
+offset  = 0xF000
+size    = 0x1000
+
+[boot.idf.partition.factory]
+type    = "app"
+subtype = 0x00
+offset  = 0x10000
+size    = 0x100000
+
+# ─────────────────────────── 引脚 ───────────────────────────
+# **端口号是合成映射**（S3 没有 A/B 端口的概念，只有 GPIO 编号）：
+#   A = GPIO0..31，B = GPIO32..48。这样 ZL 的 `[pin.*]` schema（port/bit）能表达 S3，
+#   而 `port`+`bit` 到真实 GPIO 号的换算是 `A→n`、`B→32+n` ⇒ 40+n。
+# 事实出处：**Datasheet v2.2 第 16–17 页**的引脚表（Pin / Name / Power domain / At Reset / 备注）。
+[pin.gpio0]
+port = "A"
+bit = 0
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "PwmPair"]
+# Datasheet p.16：Pin 5，VDD3P3_RTC，复位 WPU/IE（**strapping** 引脚，Datasheet p.4 的 4 个之一）
+
+[pin.gpio1]
+port = "A"
+bit = 1
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "PwmPair"]
+# Datasheet p.16：Pin 6，VDD3P3_RTC，复位 IE，RTC IO MUX（模拟功能）
+# **ADC1_CH0**：Datasheet v2.2 **p.24** Table 2-8（Pin 6 = GPIO1 = `ADC1_CH0`）；
+# TRM **p.1468** Table 39.3-1 给同一映射；模拟脚配置按 TRM **p.480 §6.7.3**（`AdcFacts`）。
+
+[pin.gpio2]
+port = "A"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+# Datasheet p.16：Pin 7，VDD3P3_RTC，复位 IE，RTC IO MUX（**模拟功能**）
+# **ADC1_CH1**：Datasheet p.24 Table 2-8（Pin 7 = GPIO2 = `ADC1_CH1`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio3]
+port = "A"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm"]
+# Datasheet p.16：Pin 8，VDD3P3_RTC，复位 IE，RTC IO MUX（**模拟功能**）
+# **ADC1_CH2**：Datasheet p.24 Table 2-8（Pin 8 = GPIO3 = `ADC1_CH2`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio4]
+port = "A"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm", "PwmPair"]
+# Datasheet p.16：Pin 9，VDD3P3_RTC，RTC IO MUX（**模拟功能**）
+# **ADC1_CH3**：Datasheet p.24 Table 2-8（Pin 9 = GPIO4 = `ADC1_CH3`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio5]
+port = "A"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm", "PwmPair"]
+# Datasheet p.16：Pin 10，VDD3P3_RTC，RTC IO MUX（**模拟功能**）
+# **ADC1_CH4**：Datasheet p.24 Table 2-8（Pin 10 = GPIO5 = `ADC1_CH4`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio6]
+port = "A"
+bit = 6
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "Pwm", "PwmPair"]
+# Datasheet p.16：Pin 11，VDD3P3_RTC，RTC IO MUX（**模拟功能**）
+# **ADC1_CH5**：Datasheet p.24 Table 2-8（Pin 11 = GPIO6 = `ADC1_CH5`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio7]
+port = "A"
+bit = 7
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "PwmPair"]
+# Datasheet p.16：Pin 12，VDD3P3_RTC，RTC IO MUX（**模拟功能**）
+# **ADC1_CH6**：Datasheet p.24 Table 2-8（Pin 12 = GPIO7 = `ADC1_CH6`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio8]
+port = "A"
+bit = 8
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "PwmPair"]
+# Datasheet p.16：Pin 13，VDD3P3_RTC，复位 IE，RTC IO MUX（**模拟功能**）
+# **ADC1_CH7**：Datasheet p.24 Table 2-8（Pin 13 = GPIO8 = `ADC1_CH7`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio9]
+port = "A"
+bit = 9
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "PwmPair"]
+# Datasheet p.16：Pin 14，VDD3P3_RTC，复位 IE，RTC IO MUX（**模拟功能**）
+# **ADC1_CH8**：Datasheet p.24 Table 2-8（Pin 14 = GPIO9 = `ADC1_CH8`）＋ TRM p.1468 Table 39.3-1
+
+[pin.gpio10]
+port = "A"
+bit = 10
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Adc", "PwmPair", "PwmCapture"]
+# Datasheet p.16：Pin 15，VDD3P3_RTC，复位 IE，RTC IO MUX（**模拟功能**）
+# **ADC1_CH9**：Datasheet p.24 Table 2-8（Pin 15 = GPIO10 = `ADC1_CH9`）＋ TRM p.1468 Table 39.3-1
+#
+# **ADC2（GPIO11..GPIO20）故意不标 `Adc` 能力**：ADC2 要过 SAR ADC2 仲裁器（TRM p.1474
+# §39.3.8）、与 WiFi/PWDET 共用，且 TRM p.1466 的 Note 说 S3 的 DIG ADC2「doesn't work
+# properly」⇒ 后端不实现 ADC2（见 `crates/zl-cgen-xtensa/src/mir_lower.rs` 的 `AdcFacts`）。
+
+# ───────────── PWM 输出脚（**必须走 GPIO 矩阵**：LEDC 没有 IO MUX 直连输出）─────────────
+# 出处：TRM **p.485-486 Table 6.11-1** 的行 `73 ledc_ls_sig_out0` … `80 ledc_ls_sig_out7`
+# —— 它们的「Direct Output via IO MUX」列都是 **no**，而「Output enable signal when
+# GPIO_FUNCn_OEN_SEL=0」列是 **`1'd1`**（恒 1，输出一直使能）⇒ 只能经 GPIO 矩阵：
+# `GPIO_FUNCx_OUT_SEL_CFG` 的 OUT_SEL = 73+通道号 且 OEN_SEL=0（TRM **p.508** Register 6.20）；
+# 引脚 IO_MUX 用 **GPIO 功能**（`MCU_SEL=1`，TRM **p.477** §6.5.2 步骤 3 ＋ **p.514** Register 6.36）。
+# 引脚本身：Datasheet v2.2 **p.16** 的引脚表（Pin 16 = GPIO11，VDD3P3_RTC，复位 IE）。
+[pin.gpio11]
+port = "A"
+bit = 11
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "PwmPair", "PwmCapture"]
+# Datasheet p.16：Pin 16，VDD3P3_RTC，复位 IE
+# **GPIO11 作 PWM 输出**：经 GPIO 矩阵接 `ledc_ls_sig_out0`（信号 73，TRM p.485）
+
+# PWM 的更多输出脚（task-33 多通道）：LEDC 的输出**只能经 GPIO 矩阵**（TRM p.485-486
+# 的 `ledc_ls_sig_out0..7` 全是「Direct Output via IO MUX = no」），而 GPIO 矩阵能把外设
+# 输出接到 **GPIO0~21、26~48** 任意一根（TRM **p.476 §6.5.1** 原文），所以这些脚都只是
+# "经矩阵可用的普通 GPIO"（Datasheet **p.27 Table 2-9** 的 PWM 列同样是 `GPIOxx (P2)`）：
+#   GPIO12 = Datasheet **p.16** Pin 17；GPIO13 = **p.16** Pin 18；
+#   GPIO14 = Datasheet **p.17** Pin 19；GPIO21 = **p.17** Pin 27。
+[pin.gpio12]
+port = "A"
+bit = 12
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "PwmPair"]
+
+[pin.gpio13]
+port = "A"
+bit = 13
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "PwmPair"]
+
+[pin.gpio14]
+port = "A"
+bit = 14
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "PwmPair"]
+
+[pin.gpio21]
+port = "A"
+bit = 21
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Pwm", "PwmPair"]
+
+# ───────────── I²C0 的两根脚（**必须走 GPIO 矩阵**，I²C 没有 IO MUX 直连）─────────────
+# 出处：TRM **p.486 Table 6.11-1** 的两行
+#   `89 I2CEXT0_SCL_in 1 no I2CEXT0_SCL_out I2CEXT0_SCL_oe no`
+#   `90 I2CEXT0_SDA_in 1 no I2CEXT0_SDA_out I2CEXT0_SDA_oe no`
+# —— 「Direct Input/Output via IO MUX」都是 **no** ⇒ S3 的 I2C0 只能在 GPIO 矩阵里走线：
+#   输出 = `GPIO_FUNCx_OUT_SEL_CFG` 的 OUT_SEL = **89/90** 且 OEN_SEL=0（用外设 oe，TRM p.477/p.508）；
+#   输入 = `GPIO_FUNC89/90_IN_SEL_CFG` 的 FUNC_IN_SEL = 引脚号 且 SIG_IN_SEL=1（p.475/p.507）。
+# 引脚本身：Datasheet v2.2 **p.17** 的引脚表（Pin 23 = GPIO17、Pin 24 = GPIO18，VDD3P3_RTC，
+# 复位 IE）；Datasheet **p.27 Table 2-9** 的「I2C」列对这两个脚只标 `GPIOxx (P2)`
+# （= 经矩阵可用的普通脚，**没有 P1 直连**，与上面对 TRM 的解读一致）。
+# **开漏是电气要求**：两条线都是开漏（TRM **p.985 §27.1** 原文「Both SDA and SCL lines are
+# open-drain.」）；本批按 **p.990 §27.4.6** 的做法①（`CTR` 的 FORCE_OUT 两位 + `GPIO_PINn.
+# PAD_DRIVER=1`）。内部弱上拉（`FUN_WPU=1`）只是兜底，**不能替代外部上拉电阻**。
+[pin.gpio17]
+port = "A"
+bit = 17
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+# Datasheet p.17：Pin 23，VDD3P3_RTC，复位 IE
+# **I²C0 的 `SDA`**（信号 90，TRM p.486 Table 6.11-1）；本批固定 SDA = GPIO17
+
+[pin.gpio18]
+port = "A"
+bit = 18
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "I2c.Master"]
+# Datasheet p.17：Pin 24，VDD3P3_RTC，复位 IE
+# **I²C0 的 `SCL`**（信号 89，TRM p.486 Table 6.11-1）⇒ 语言层 `I2c.Master on chip.gpio18`
+
+# ───────────── GP-SPI2 的四根脚（IO MUX Function2 直连，不用 GPIO 矩阵）─────────────
+# 出处：TRM **p.493 Table 6.12-1「IO MUX Pin Functions」**：
+#   GPIO34 Function2 = `FSPICS0`、GPIO35 F2 = `FSPID`、GPIO36 F2 = `FSPICLK`、GPIO37 F2 = `FSPIQ`；
+#   `FSPID` = MOSI、`FSPIQ` = MISO、`FSPICLK` = 时钟、`FSPICS0` = 片选（TRM **p.1110 Table 30.5-2**）；
+#   **FSPI 前缀就是 GP-SPI2 的信号**（TRM **p.1107 Glossary**：原文「FSPI Fast SPI. The prefix of
+#   the signals for GP-SPI2.」）；这几个信号的「Direct Input/Output via IO MUX」都是 yes
+#   （TRM **p.486-487 Table 6.11-1** 的 Signal No. 101..105/110）⇒ 只需写 IO_MUX 的 `MCU_SEL`。
+# 引脚本身：Datasheet v2.2 **p.17** 引脚表（Pin 38..42 = GPIO33..37，VDD_SPI/VDD3P3_CPU，复位 IE）；
+# Datasheet **p.27 Table 2-9** 的「SPI2」列把 GPIO34..37 标成 FSPICS0/FSPID/FSPICLK/FSPIQ (P1)。
+# **限制（重要）**：Datasheet **p.26 §2.3.5** 把 GPIO33..37 列为 **P3** —— 这四根脚在 **8 线
+# flash/PSRAM** 的模组上是 SPI0/1 的高 4 位数据线，会被占用；非 8 线模组上可当普通 IO 用。
+# 语言层把 `Spi.Master` 绑在 **SCLK** 上（GPIO36），MOSI/MISO/CS0 是后端按芯片事实固定的。
+[pin.gpio34]
+port = "B"
+bit = 2
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+# Datasheet p.17：Pin 39，VDD_SPI/VDD3P3_CPU，复位 IE（P3：8 线 flash/PSRAM 模组上被占用）
+# **GP-SPI2 的 `FSPICS0`（CS0）**：TRM p.493 的 IO MUX Function2
+
+[pin.gpio35]
+port = "B"
+bit = 3
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+# Datasheet p.17：Pin 40，VDD_SPI/VDD3P3_CPU，复位 IE（同上 P3 限制）
+# **GP-SPI2 的 `FSPID`（MOSI）**：TRM p.493 的 IO MUX Function2
+
+[pin.gpio36]
+port = "B"
+bit = 4
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+# Datasheet p.17：Pin 41，VDD_SPI/VDD3P3_CPU，复位 IE（同上 P3 限制）
+# **GP-SPI2 的 `FSPICLK`（SCLK）**：TRM p.493 的 IO MUX Function2 ⇒ 语言层 `Spi.Master on chip.gpio36`
+
+[pin.gpio37]
+port = "B"
+bit = 5
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp", "Spi.Master"]
+# Datasheet p.17：Pin 42，VDD_SPI/VDD3P3_CPU，复位 IE（同上 P3 限制）
+# **GP-SPI2 的 `FSPIQ`（MISO）**：TRM p.493 的 IO MUX Function2
+
+[pin.gpio45]
+port = "B"
+bit = 13
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+# Datasheet p.17：Pin 51，VDD3P3_CPU，复位 WPD/IE（**strapping** 引脚）
+
+[pin.gpio46]
+port = "B"
+bit = 14
+caps = ["Gpio.InputPullDown", "Gpio.OpenDrain", "Gpio.Output", "Gpio.Input", "Gpio.InputPullUp"]
+# Datasheet p.17：Pin 52，VDD3P3_CPU，复位 WPD/IE（**strapping** 引脚）
+
+# **能力名必须是 `spec/stdlib.json` 里的种类路径**：Uart 族只有裸名 `Uart`
+# （`paths: ["Uart"]`），没有 `Uart.Tx`/`Uart.Rx` —— 以前这里写 `Uart.Tx`，
+# HIR 的能力检查（`E9010`，按种类路径精确比较/裸族名回退）永远匹配不上，
+# 于是这块板子的 UART 引脚**根本绑不上**（真 bug，2026-10-28 用 `zl build` 撞出来的）。
+# 方向由下面的注释说明（TX/RX 是引脚事实，不是能力名）。
+[pin.u0txd]
+port = "B"
+bit = 11
+caps = ["Gpio.OpenDrain", "Gpio.Output", "Uart"]
+# Datasheet p.17：Pin 49 U0TXD（发），VDD3P3_CPU，复位 WPU/IE（= GPIO43）；
+# IO_MUX Function 0 = U0TXD（TRM 物理页 494 §6.12）
+
+[pin.u0rxd]
+port = "B"
+bit = 12
+caps = ["Gpio.InputPullDown", "Gpio.Input", "Gpio.InputPullUp", "Uart"]
+# Datasheet p.17：Pin 50 U0RXD（收），VDD3P3_CPU，复位 WPU/IE（= GPIO44）

@@ -1,0 +1,13 @@
+# zhul/mfrc522 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/mfrc522"
+version     = "0.1.0"
+kind        = "driver"
+description = "NXP MFRC522（RC522 蓝板）NFC 驱动：SPI 逐字节事务、REQA/ANTICOLL/SELECT/HALT、MIFARE Classic 认证（LoadKey→MFAuthent，不实现 Crypto1）、读写块、数字自检；状态由调用方持有（包静态 RAM 0）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["nfc", "mfrc522", "rc522", "mifare", "spi"]
+
+[dependencies]
+"nxp/mfrc522" = { path = "../../../protocol/nxp/mfrc522" }

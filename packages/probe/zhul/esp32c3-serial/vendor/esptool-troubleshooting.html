@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Troubleshooting - ESP32 -  &mdash; esptool latest documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=a60756f2" />
+      <link rel="stylesheet" type="text/css" href="_static/theme_overrides.css?v=851bd809" />
+
+  
+    <link rel="canonical" href="https://docs.espressif.com/projects/esptool/en/stable/esp32/troubleshooting.html" />
+  <!--[if lt IE 9]>
+    <script src="_static/js/html5shiv.min.js"></script>
+  <![endif]-->
+  
+        <script src="_static/jquery.js?v=5d32c60e"></script>
+        <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+        <script data-url_root="./" id="documentation_options" src="_static/documentation_options.js?v=becddca3"></script>
+        <script src="_static/doctools.js?v=888ff710"></script>
+        <script src="_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="_static/js/theme.js"></script>
+
+    
+        
+
+    <script type="text/javascript">
+        DOCUMENTATION_OPTIONS.PAGENAME = 'troubleshooting';
+        DOCUMENTATION_OPTIONS.PROJECT_SLUG = 'esptool';
+        DOCUMENTATION_OPTIONS.LATEST_BRANCH_NAME = 'master';
+        DOCUMENTATION_OPTIONS.VERSIONS_URL = '././_static/esptool_versions.js';
+        DOCUMENTATION_OPTIONS.LANGUAGES = ["en"];
+        DOCUMENTATION_OPTIONS.IDF_TARGET = 'esp32';
+        DOCUMENTATION_OPTIONS.HAS_IDF_TARGETS = ["esp8266", "esp32", "esp32s2", "esp32s3", "esp32c3", "esp32c2", "esp32c6", "esp32h2", "esp32h4", "esp32p4", "esp32c5", "esp32c61", "esp32h21", "esp32s31"]
+        DOCUMENTATION_OPTIONS.RELEASE = 'latest';
+        DOCUMENTATION_OPTIONS.LANGUAGE_URL = 'en';
+
+    </script>
+
+    <script type="text/javascript" src="././_static/esptool_versions.js"></script>
+    <link rel="author" title="About these documents" href="about.html" />
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Contributions Guide" href="contributing.html" />
+    <link rel="prev" title="Boot Mode Selection" href="advanced-topics/boot-mode-selection.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            esptool
+              <img src="_static/espressif-logo.svg" class="logo" alt="Logo"/>
+          </a>
+
+          
+            <div class="selectors">
+              <select id="target-select" style="width: 150px;" hidden>
+                <option value="" disabled selected>Choose target...</option>
+              </select>
+            </div>
+          
+
+          <div class="selectors">
+            <select id="version-select" style="width: 150px;" hidden>
+              <option value="" disabled selected>Choose version...</option>
+            </select>
+          </div>
+
+          
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="esptool/index.html">Esptool</a></li>
+<li class="toctree-l1"><a class="reference internal" href="espefuse/index.html">Espefuse</a></li>
+<li class="toctree-l1"><a class="reference internal" href="espsecure/index.html">Espsecure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="remote-serial-ports.html">Remote Serial Ports</a></li>
+<li class="toctree-l1"><a class="reference internal" href="advanced-topics/index.html">Advanced Topics</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Troubleshooting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#bootloader-won-t-respond">Bootloader Won’t Respond</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#writing-to-flash-fails-part-way-through">Writing to Flash Fails Part Way Through</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#slow-flashing-with-a-merged-binary">Slow Flashing with a Merged Binary</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#writing-to-flash-succeeds-but-program-doesn-t-run">Writing to Flash Succeeds but Program Doesn’t Run</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#wrong-flash-mode">Wrong Flash Mode</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#insufficient-power">Insufficient Power</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#insufficient-capacitance">Insufficient Capacitance</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#power-supply-rating">Power Supply Rating</a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="#missing-bootloader">Missing Bootloader</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#spi-pins-which-must-be-disconnected">SPI Pins Which Must Be Disconnected</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#early-stage-crash">Early Stage Crash</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#serial-terminal-programs">Serial Terminal Programs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#tracing-esptool-interactions">Tracing Esptool Interactions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configuration-file">Configuration File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#common-errors">Common Errors</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#no-serial-data-received">No serial data received.</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#wrong-boot-mode-detected-0xxx-the-chip-needs-to-be-in-download-mode">Wrong boot mode detected (0xXX)! The chip needs to be in download mode.</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#download-mode-successfully-detected-but-getting-no-sync-reply-the-serial-tx-path-seems-to-be-down">Download mode successfully detected, but getting no sync reply: The serial TX path seems to be down.</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#invalid-head-of-packet-0xxx-possible-serial-noise-or-corruption">Invalid head of packet (0xXX): Possible serial noise or corruption.</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#a-serial-exception-error-occurred">A serial exception error occurred</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#failed-to-write-to-target-ram-result-was-0107-operation-timed-out">Failed to write to target RAM (result was 0107: Operation timed out)</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#installation-fails-on-unknown-project-name">Installation Fails on Unknown Project Name</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#known-limitations-and-issues">Known Limitations and Issues</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#flash-and-external-memory-support-limitations">Flash and External Memory Support Limitations</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#secure-download-mode-limitations">Secure Download Mode Limitations</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#watchdog-reset-limitations">Watchdog Reset Limitations</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#leaving-download-mode-in-usb-serial-jtag-mode">Leaving Download Mode in USB-Serial/JTAG Mode</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="contributing.html">Contribute</a></li>
+<li class="toctree-l1"><a class="reference internal" href="versions.html">Versions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="migration-guide.html">Migration Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resources.html">Resources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="about.html">About</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">esptool</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Troubleshooting</li>
+      <li class="wy-breadcrumbs-aside">
+              <a href="https://github.com/espressif/esptool/blob/e01f84fd/docs/en/troubleshooting.rst" class="fa fa-github"> Edit on GitHub</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="troubleshooting">
+<span id="id1"></span><h1>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permalink to this heading"></a></h1>
+<p>Flashing problems can be fiddly to troubleshoot. The underlying issue can be caused by the drivers, OS, hardware, or even a combination of these. If your board is a custom design, check the <a class="reference external" href="https://docs.espressif.com/projects/esp-hardware-design-guidelines/">ESP Hardware Design Guidelines</a> or consider using our <a class="reference external" href="https://www.espressif.com/en/contact-us/circuit-schematic-pcb-design-review">free-of-charge schematic and PCB review service</a>.</p>
+<p>Try the following suggestions if your issues persist:</p>
+<section id="bootloader-won-t-respond">
+<h2>Bootloader Won’t Respond<a class="headerlink" href="#bootloader-won-t-respond" title="Permalink to this heading"></a></h2>
+<p>If you see errors like “Failed to connect” then your chip is probably not entering the bootloader properly:</p>
+<ul class="simple">
+<li><p>Check you are passing the correct serial port on the command line.</p></li>
+<li><p>Check you have permissions to access the serial port, and other software (such as modem-manager on Linux) is not trying to interact with it. A common pitfall is leaving a serial terminal accessing this port open in another window and forgetting about it.</p></li>
+<li><p>Check the chip is receiving 3.3V from a stable power source (see <a class="reference internal" href="#insufficient-power">Insufficient Power</a> for more details.)</p></li>
+<li><p>Check that all pins are connected as described in <a class="reference internal" href="advanced-topics/boot-mode-selection.html#boot-mode"><span class="std std-ref">Boot Mode Selection</span></a>. Check the voltages at each pin with a multimeter, “high” pins should be close to 3.3V and “low” pins should be close to 0V.</p></li>
+<li><p>If you have connected other devices to GPIO pins, try removing them and see if esptool starts working.</p></li>
+<li><p>Try using a slower baud rate (<code class="docutils literal notranslate"><span class="pre">-b</span> <span class="pre">9600</span></code> is a very slow value that you can use to verify it’s not a baud rate problem).</p></li>
+</ul>
+</section>
+<section id="writing-to-flash-fails-part-way-through">
+<h2>Writing to Flash Fails Part Way Through<a class="headerlink" href="#writing-to-flash-fails-part-way-through" title="Permalink to this heading"></a></h2>
+<p>If flashing fails with random errors part way through, retry with a lower baud rate.</p>
+<p>Power stability problems may also cause this (see <a class="reference internal" href="#insufficient-power">Insufficient Power</a>.)</p>
+</section>
+<section id="slow-flashing-with-a-merged-binary">
+<h2>Slow Flashing with a Merged Binary<a class="headerlink" href="#slow-flashing-with-a-merged-binary" title="Permalink to this heading"></a></h2>
+<p>If flashing a file created with <a class="reference internal" href="esptool/basic-commands.html#merge-bin"><span class="std std-ref">merge-bin</span></a> is slow, or erases flash between the original images, the file was probably created in the default raw format. Raw format pads gaps with <code class="docutils literal notranslate"><span class="pre">0xFF</span></code>, so those padding bytes are sent over the serial link and written to flash. That slows flashing and erases the sectors in between.</p>
+<p>Re-run <code class="docutils literal notranslate"><span class="pre">merge-bin</span></code> on the original input files with <code class="docutils literal notranslate"><span class="pre">--format</span> <span class="pre">hex</span></code> (do not convert an already merged raw binary), or flash the original files individually.</p>
+</section>
+<section id="writing-to-flash-succeeds-but-program-doesn-t-run">
+<h2>Writing to Flash Succeeds but Program Doesn’t Run<a class="headerlink" href="#writing-to-flash-succeeds-but-program-doesn-t-run" title="Permalink to this heading"></a></h2>
+<p>If esptool can flash your module with <code class="docutils literal notranslate"><span class="pre">write-flash</span></code> but your program doesn’t run, check the following:</p>
+<section id="wrong-flash-mode">
+<h3>Wrong Flash Mode<a class="headerlink" href="#wrong-flash-mode" title="Permalink to this heading"></a></h3>
+<p>Some devices only support the <code class="docutils literal notranslate"><span class="pre">dio</span></code> flash mode. Writing to flash with <code class="docutils literal notranslate"><span class="pre">qio</span></code> mode will succeed but the chip can’t read the flash back to run - so nothing happens on boot. Try passing the <code class="docutils literal notranslate"><span class="pre">-fm</span> <span class="pre">dio</span></code> option to <code class="docutils literal notranslate"><span class="pre">write-flash</span></code>.</p>
+<p>See the <a class="reference internal" href="advanced-topics/spi-flash-modes.html#spi-flash-modes"><span class="std std-ref">SPI Flash Modes</span></a> page for a full description of the flash modes and how to determine which ones are supported on your device.</p>
+</section>
+<section id="insufficient-power">
+<h3>Insufficient Power<a class="headerlink" href="#insufficient-power" title="Permalink to this heading"></a></h3>
+<p>The 3.3V power supply for the ESP chip has to supply large amounts of current (up to 70mA continuous, 200-300mA peak, might be slightly higher). You also need sufficient capacitance on the power circuit to meet large spikes of power demand.</p>
+<section id="insufficient-capacitance">
+<h4>Insufficient Capacitance<a class="headerlink" href="#insufficient-capacitance" title="Permalink to this heading"></a></h4>
+<p>If you’re using a pre-made development board or module then the built-in power regulator &amp; capacitors are usually good enough, provided the input power supply is adequate.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>This is not true for some very simple pin breakout modules - <a class="reference external" href="https://user-images.githubusercontent.com/205573/30140831-9da417a6-93ba-11e7-95c3-f422744967de.jpg">similar to this</a>. These breakouts do not integrate enough capacitance to work reliably without additional components.
+Surface mount OEM modules like ESP-WROOM02 and ESP-WROOM32 require an external bulk capacitor on the PCB to be reliable, consult the module datasheet.</p>
+</div>
+</section>
+<section id="power-supply-rating">
+<h4>Power Supply Rating<a class="headerlink" href="#power-supply-rating" title="Permalink to this heading"></a></h4>
+<p>It is possible to have a power supply that supplies enough current for the serial bootloader stage with esptool, but not enough for normal firmware operation. You may see the 3.3V VCC voltage droop down if you measure it with a multimeter, but you can have problems even if this isn’t happening.</p>
+<p>Try swapping in a 3.3V supply with a higher current rating, add capacitors to the power line, and/or shorten any 3.3V power wires.</p>
+<p>The 3.3V output from FTDI FT232R chips/adapters or Arduino boards <em>do not</em> supply sufficient current to power an ESP chip (it may seem to work sometimes, but it won’t work reliably). Other USB TTL/serial adapters may also be marginal.</p>
+</section>
+</section>
+<section id="missing-bootloader">
+<h3>Missing Bootloader<a class="headerlink" href="#missing-bootloader" title="Permalink to this heading"></a></h3>
+<p><a class="reference external" href="https://github.com/espressif/esp-idf">ESP-IDF</a> and uses a small firmware bootloader program. The hardware bootloader in ROM loads this firmware bootloader from flash, and then it runs the program.
+On ESP32, the bootloader image should be flashed by ESP-IDF at offset 0x1000.</p>
+<p>Refer to ESP-IDF documentation for details regarding which binaries need to be flashed at which offsets.</p>
+</section>
+<section id="spi-pins-which-must-be-disconnected">
+<h3>SPI Pins Which Must Be Disconnected<a class="headerlink" href="#spi-pins-which-must-be-disconnected" title="Permalink to this heading"></a></h3>
+<p>Compared to the ROM bootloader that esptool talks to, a running firmware uses more of the chip’s pins to access the SPI flash.</p>
+<p>If you set “Quad I/O” mode (<code class="docutils literal notranslate"><span class="pre">-fm</span> <span class="pre">qio</span></code>, the esptool default) then GPIOs 7, 8, 9 &amp; 10 are used for reading the SPI flash and must be otherwise disconnected.</p>
+<p>If you set “Dual I/O” mode (<code class="docutils literal notranslate"><span class="pre">-fm</span> <span class="pre">dio</span></code>) then GPIOs 7 &amp; 8 are used for reading the SPI flash and must be otherwise disconnected.</p>
+<p>Try disconnecting anything from those pins (and/or swap to Dual I/O mode if you were previously using Quad I/O mode but want to attach things to GPIOs 9 &amp; 10). Note that if GPIOs 9 &amp; 10 are also connected to input pins on the SPI flash chip, they may still be unsuitable for use as general purpose I/O.</p>
+<p>In addition to these pins, GPIOs 6 &amp; 11 are also used to access the SPI flash (in all modes). However flashing will usually fail completely if these pins are connected incorrectly.</p>
+</section>
+</section>
+<section id="early-stage-crash">
+<h2>Early Stage Crash<a class="headerlink" href="#early-stage-crash" title="Permalink to this heading"></a></h2>
+<p>Use any of <a class="reference internal" href="#serial-terminal-programs">serial terminal programs</a> to view the boot log. (ESP32 baud rate is 115200bps). See if the program is crashing during early startup or outputting an error message.</p>
+</section>
+<section id="serial-terminal-programs">
+<h2>Serial Terminal Programs<a class="headerlink" href="#serial-terminal-programs" title="Permalink to this heading"></a></h2>
+<p>There are many serial terminal programs suitable for debugging &amp; serial interaction. The pySerial module (which is required for <code class="docutils literal notranslate"><span class="pre">esptool</span></code>) includes one such command line terminal program - miniterm.py. For more details <a class="reference external" href="https://pyserial.readthedocs.io/en/latest/tools.html#module-serial.tools.miniterm">see the related pySerial documentation</a> or run <code class="docutils literal notranslate"><span class="pre">miniterm</span> <span class="pre">-h</span></code>.
+For exact serial port configuration values, see <a class="reference internal" href="esptool/serial-connection.html#serial-port-settings"><span class="std std-ref">Serial Port Settings</span></a>.</p>
+</section>
+<section id="tracing-esptool-interactions">
+<h2>Tracing Esptool Interactions<a class="headerlink" href="#tracing-esptool-interactions" title="Permalink to this heading"></a></h2>
+<p>Running <code class="docutils literal notranslate"><span class="pre">esptool</span> <span class="pre">--trace</span></code> will dump all serial interactions to the standard output (this is <em>a lot</em> of output). This can be helpful when debugging issues with the serial connection, or when providing information for bug reports.</p>
+<p>See <a class="reference internal" href="advanced-topics/serial-protocol.html#tracing-communications"><span class="std std-ref">the related Advanced Topics page</span></a> for more information.</p>
+</section>
+<section id="configuration-file">
+<h2>Configuration File<a class="headerlink" href="#configuration-file" title="Permalink to this heading"></a></h2>
+<p>Although <code class="docutils literal notranslate"><span class="pre">esptool</span></code> has been tuned to work in the widest possible range of environments, an incompatible combination of hardware, OS, and drivers might cause it to fail. If you suspect this is the case, a custom configuration of internal variables might be necessary.</p>
+<p>These variables and options can be specified in a configuration file. See <a class="reference internal" href="esptool/configuration-file.html#config"><span class="std std-ref">the related Configuration File page</span></a> for more information.</p>
+</section>
+<section id="common-errors">
+<h2>Common Errors<a class="headerlink" href="#common-errors" title="Permalink to this heading"></a></h2>
+<p>This is a non-exhaustive list of the most common esptool errors together with explanations of possible causes and fixes. Before reading any error-specific advice, it is highly recommended to go through all of the <a class="reference internal" href="#troubleshooting">Troubleshooting</a> section first.</p>
+<section id="no-serial-data-received">
+<h3>No serial data received.<a class="headerlink" href="#no-serial-data-received" title="Permalink to this heading"></a></h3>
+<p>Esptool didn’t receive any byte of data or a successful <a class="reference internal" href="advanced-topics/serial-protocol.html#low-level-protocol"><span class="std std-ref">slip packet</span></a>. This error usually implies some kind of a hardware issue. This may be because the hardware is not working properly at all, the RX/TX serial lines are not connected, or because there is some problem with <a class="reference internal" href="advanced-topics/boot-mode-selection.html#boot-mode"><span class="std std-ref">resetting into the download mode</span></a>.</p>
+</section>
+<section id="wrong-boot-mode-detected-0xxx-the-chip-needs-to-be-in-download-mode">
+<h3>Wrong boot mode detected (0xXX)! The chip needs to be in download mode.<a class="headerlink" href="#wrong-boot-mode-detected-0xxx-the-chip-needs-to-be-in-download-mode" title="Permalink to this heading"></a></h3>
+<p>Communication with the chip works (the ROM boot log is detected), but it is not being reset into the download mode automatically.</p>
+<p>To resolve this, check the autoreset circuitry (if your board has it), or try resetting into the download mode manually. See <a class="reference internal" href="advanced-topics/boot-mode-selection.html#manual-bootloader"><span class="std std-ref">Manual Bootloader</span></a> for instructions.</p>
+</section>
+<section id="download-mode-successfully-detected-but-getting-no-sync-reply-the-serial-tx-path-seems-to-be-down">
+<h3>Download mode successfully detected, but getting no sync reply: The serial TX path seems to be down.<a class="headerlink" href="#download-mode-successfully-detected-but-getting-no-sync-reply-the-serial-tx-path-seems-to-be-down" title="Permalink to this heading"></a></h3>
+<p>The chip successfully resets into the download mode and sends data to the host computer, but doesn’t receive any response sent by <code class="docutils literal notranslate"><span class="pre">esptool</span></code>. This implies a problem with the TX line running from the host to the ESP device. Double-check your board or breadboard circuit for any problems.</p>
+</section>
+<section id="invalid-head-of-packet-0xxx-possible-serial-noise-or-corruption">
+<h3>Invalid head of packet (0xXX): Possible serial noise or corruption.<a class="headerlink" href="#invalid-head-of-packet-0xxx-possible-serial-noise-or-corruption" title="Permalink to this heading"></a></h3>
+<p>This error is usually caused by one of the following reasons:</p>
+<p><ul class="simple">
+<li><p>Using bad quality USB cable.</p></li>
+<li><p>Sometimes breadboards can short the SPI flash pins on the board and cause this kind of problem. Try removing your development board from the breadboard.</p></li>
+<li><p>The chip might be browning out during flashing. FTDI chips’ internal 3.3V regulator is not enough to power an ESP, see <a class="reference internal" href="#insufficient-power">Insufficient Power</a>.</p></li>
+</ul>
+</p>
+<p>Other things to try:</p>
+<p><ul class="simple">
+<li><p>Try to sync and communicate at a much lower baud rate, e.g. <code class="docutils literal notranslate"><span class="pre">esptool</span> <span class="pre">--baud</span> <span class="pre">9600</span> <span class="pre">...</span></code>.</p></li>
+<li><p>Try <a class="reference external" href="TracingEsptoolInteractions">tracing the interactions</a> running <code class="docutils literal notranslate"><span class="pre">esptool</span> <span class="pre">--trace</span> <span class="pre">...</span></code> and see if anything is received back at all.</p></li>
+<li><p>Try skipping chip autodetection by specifying the chip type, run <code class="docutils literal notranslate"><span class="pre">esptool</span> <span class="pre">--chip</span> <span class="pre">ESP32</span> <span class="pre">...</span></code>.</p></li>
+</ul>
+</p>
+<p>If none of the above mentioned fixes help and your problem persists, please <a class="reference external" href="https://github.com/espressif/esptool/issues/new/choose">open a new issue</a>.</p>
+</section>
+<section id="a-serial-exception-error-occurred">
+<h3>A serial exception error occurred<a class="headerlink" href="#a-serial-exception-error-occurred" title="Permalink to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">esptool</span></code> uses the <a class="reference external" href="https://pyserial.readthedocs.io/en/latest/">pySerial</a> Python module for accessing the serial port.
+If pySerial cannot operate normally, it raises an error and terminates.</p>
+<p>An example of a pySerial error:</p>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>A serial exception error occurred: read failed: [Errno 6] Device not configured
+</pre></div>
+</div>
+<p>Errors originating from pySerial are, therefore, not a problem with <code class="docutils literal notranslate"><span class="pre">esptool</span></code>, but are usually caused by a problem with hardware or drivers.</p>
+<p>Some of the most common pySerial error causes are:</p>
+<p><ul class="simple">
+<li><p>The port is being already used by other software.</p></li>
+<li><p>The port doesn’t exist.</p></li>
+<li><p>The device gets unexpectedly disconnected.</p></li>
+<li><p>The necessary serial port drivers are not installed or are faulty.</p></li>
+<li><p>You don’t have permission to access the port.</p></li>
+</ul>
+</p>
+<p>On Linux, read and write access the serial port over USB is necessary. You can add your user to the <code class="docutils literal notranslate"><span class="pre">dialout</span></code> or <code class="docutils literal notranslate"><span class="pre">uucp</span></code> group to grant access to the serial port. See <a class="reference external" href="https://docs.espressif.com/projects/esp-idf/en/stable/get-started/establish-serial-connection.html#adding-user-to-dialout-or-uucp-on-linux">Adding user to dialout or uucp on Linux</a>.</p>
+</section>
+<section id="failed-to-write-to-target-ram-result-was-0107-operation-timed-out">
+<h3>Failed to write to target RAM (result was 0107: Operation timed out)<a class="headerlink" href="#failed-to-write-to-target-ram-result-was-0107-operation-timed-out" title="Permalink to this heading"></a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">esptool</span></code> requires a working and stable serial connection to the target. This connection can be affected by various factors, one of them being the OS drivers.
+Some USB-to-Serial drivers exhibit unstable behavior in certain situations. This becomes especially apparent when transferring larger data packets (e.g., uploading the flasher stub or writing to flash).</p>
+<p>This specific issue can sometimes be mitigated by:</p>
+<p><ul class="simple">
+<li><p>Using a <a class="reference internal" href="esptool/configuration-file.html#config"><span class="std std-ref">configuration file</span></a> to increase esptool internal timeout values (mainly <code class="docutils literal notranslate"><span class="pre">timeout</span></code> and <code class="docutils literal notranslate"><span class="pre">mem_end_rom_timeout</span></code>).</p></li>
+<li><p>Updating or changing the USB-to-Serial drivers.</p></li>
+<li><p>Using a different USB-to-Serial adapter.</p></li>
+<li><p>Shortening the Host–&gt;ESP serial communication path as much as possible (e.g., getting rid of USB hubs, using a shorter properly shielded cable, etc.).</p></li>
+</ul>
+</p>
+</section>
+</section>
+<section id="installation-fails-on-unknown-project-name">
+<h2>Installation Fails on Unknown Project Name<a class="headerlink" href="#installation-fails-on-unknown-project-name" title="Permalink to this heading"></a></h2>
+<p>If you see errors like this:</p>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>$ pip install esptool==5.1.0
+Collecting esptool==5.1.0
+....
+WARNING: Generating metadata for package esptool produced metadata for project name unknown. Fix your #egg=esptool fragments.
+Discarding https://files.pythonhosted.org/packages/.../esptool-5.1.0.tar.gz (from https://pypi.org/simple/esptool/) (requires-python:&gt;=3.10): Requested unknown from https://files.pythonhosted.org/packages/.../esptool-5.1.0.tar.gz has inconsistent name: filename has 'esptool', but metadata has 'unknown'
+ERROR: Could not find a version that satisfies the requirement esptool==5.1.0 (from versions: 4.0, 4.0.1, 4.1, 4.2, 4.2.1, 4.3, 4.4, 4.5, 4.5.1, 4.6, 4.6.1, 4.6.2, 4.7.0, 4.8.0, 4.8.1, 4.9.0, 4.10.0, 4.11.0, 5.0.0, 5.0.1, 5.0.2, 5.1.0)
+ERROR: No matching distribution found for esptool==5.1.0
+</pre></div>
+</div>
+<p>or you are not able to install <code class="docutils literal notranslate"><span class="pre">esptool</span></code> version <code class="docutils literal notranslate"><span class="pre">4.8.0</span></code> or higher, then please make sure that your version of <code class="docutils literal notranslate"><span class="pre">setuptools</span></code> is at least <code class="docutils literal notranslate"><span class="pre">64.0.0</span></code>. If you need to upgrade, you can run <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">setuptools&gt;=64</span></code>.
+Make sure that you are using a virtual environment and followed the installation instructions in the <a class="reference internal" href="installation.html#installation"><span class="std std-ref">How to Install</span></a> section.</p>
+</section>
+<section id="known-limitations-and-issues">
+<h2>Known Limitations and Issues<a class="headerlink" href="#known-limitations-and-issues" title="Permalink to this heading"></a></h2>
+<p>This section documents the currently known limitations and issues affecting esptool:</p>
+<section id="flash-and-external-memory-support-limitations">
+<h3>Flash and External Memory Support Limitations<a class="headerlink" href="#flash-and-external-memory-support-limitations" title="Permalink to this heading"></a></h3>
+<p>esptool has the following limitations when working with external flash and memory devices:</p>
+<p><ul class="simple">
+<li><p>NAND flash is currently not supported. Only NOR flash chips are supported.</p></li>
+<li><p>PSRAM access is not supported - esptool cannot read from or write to PSRAM.</p></li>
+<li><p>Octal (OPI) flash is supported only on ESP32-S3 devices.</p></li>
+<li><p>Accessing flash chip areas beyond 16MB (32-bit addressing) is not supported on ESP32.</p></li>
+</ul>
+</p>
+</section>
+<section id="secure-download-mode-limitations">
+<span id="sdm-limitations"></span><h3>Secure Download Mode Limitations<a class="headerlink" href="#secure-download-mode-limitations" title="Permalink to this heading"></a></h3>
+<p>When Secure Download Mode is enabled, the available serial protocol commands are restricted. In addition to being unable to read flash data or read/write RAM, the following limitations apply:</p>
+<p><ul>
+<li><p>The entire flash cannot be <a class="reference internal" href="esptool/basic-commands.html#erase-flash"><span class="std std-ref">erased</span></a> using <code class="docutils literal notranslate"><span class="pre">erase-flash</span></code>. Only flash regions aligned to multiples of <code class="docutils literal notranslate"><span class="pre">4096</span></code> (flash sector size) can be erased using <code class="docutils literal notranslate"><span class="pre">erase-region</span></code>.</p>
+<blockquote>
+<div><ul class="simple">
+<li><p>Writing a binary with purely <code class="docutils literal notranslate"><span class="pre">0xFF</span></code> bytes can be used as a workaround to essentially erase flash if necessary, but this is slow and achieves the same result as <code class="docutils literal notranslate"><span class="pre">erase-region</span></code>.</p></li>
+</ul>
+</div></blockquote>
+</li>
+<li><p>Flash write or erase operations might fail with the <code class="docutils literal notranslate"><span class="pre">0164</span></code> or <code class="docutils literal notranslate"><span class="pre">0106</span></code> error codes.</p>
+<blockquote>
+<div><ul class="simple">
+<li><p>This is usually caused by incorrect flash size settings. Since the actual flash size cannot be detected in Secure Download Mode, the ROM bootloader defaults to a flash size of 2MB. Trying to access flash regions larger than 2MB will then fail.</p></li>
+<li><p>The flash size must be set manually using the <code class="docutils literal notranslate"><span class="pre">--flash-size</span></code> <a class="reference internal" href="esptool/flash-modes.html#flash-modes"><span class="std std-ref">option</span></a> in CLI mode, or by calling the <code class="docutils literal notranslate"><span class="pre">flash_set_parameters</span></code> function when using the <a class="reference internal" href="esptool/scripting.html#scripting"><span class="std std-ref">esptool API</span></a>.</p></li>
+<li><p>Esptool prints a warning about this whenever possible.</p></li>
+</ul>
+</div></blockquote>
+</li>
+</ul>
+</p>
+</section>
+<section id="watchdog-reset-limitations">
+<span id="wdt-reset-limitations"></span><h3>Watchdog Reset Limitations<a class="headerlink" href="#watchdog-reset-limitations" title="Permalink to this heading"></a></h3>
+<p>The <code class="docutils literal notranslate"><span class="pre">--after</span> <span class="pre">watchdog-reset</span></code> <a class="reference internal" href="esptool/advanced-options.html#after-reset"><span class="std std-ref">reset mode</span></a> mechanism was introduced to help to solve certain situations where the classic <code class="docutils literal notranslate"><span class="pre">DTR</span></code>/<code class="docutils literal notranslate"><span class="pre">RTS</span></code> reset lines are not available or not working properly. By its nature, it is a hack (hijacking the RTC WDT to trigger immediately and cause a full system reset).</p>
+<p>Since it is not a standard reset mechanism, esptool uses it only when it is safe and beneficial. In other situations, it can be unstable or not available at all:</p>
+<p><ul class="simple">
+<li><p>Works and allows resetting out of download mode when USB-OTG is used for communication.</p></li>
+<li><p>Disabled on the ESP32-C6 because it can cause a full system freeze requiring a power cycle to recover.</p></li>
+<li><p>Not available at all on the ESP8266, ESP32, ESP32-H2, ESP32-H4, and ESP32-E22 because of hardware limitations.</p></li>
+<li><p>Cannot be used in Secure Download Mode (SDM).</p></li>
+<li><p>Can change its behavior between different chip ECO revisions.</p></li>
+<li><p>Cannot be used to enter the download mode programmatically, the boot strapping pins have to still be physically pulled low.</p></li>
+</ul>
+</p>
+</section>
+<section id="leaving-download-mode-in-usb-serial-jtag-mode">
+<h3>Leaving Download Mode in USB-Serial/JTAG Mode<a class="headerlink" href="#leaving-download-mode-in-usb-serial-jtag-mode" title="Permalink to this heading"></a></h3>
+<p>If USB-Serial/JTAG is used for communication and the download mode is <a class="reference internal" href="advanced-topics/boot-mode-selection.html#manual-bootloader"><span class="std std-ref">entered manually</span></a> (typically by pressing the <strong>EN</strong> button while holding the <strong>Boot</strong> button on a DevKit), esptool cannot exit download mode using the default reset behavior.</p>
+<p>Specifically, the USB-Serial/JTAG peripheral can only trigger a <strong>core reset</strong>, which does not re-sample the state of the boot strapping pin. As a result, the state of the boot pin remains sampled as LOW, even if it is physically released, and the chip stays in download mode instead of entering SPI boot mode (which requires the boot pin to be sampled as HIGH).</p>
+<p>To automatically leave the download mode, the <code class="docutils literal notranslate"><span class="pre">--after</span> <span class="pre">watchdog-reset</span></code> option must be used. This triggers a full <strong>system reset</strong>, forcing the boot strapping pins to be re-sampled and allowing normal boot to proceed. This behavior is not enabled automatically, as doing so could introduce the issues described above.</p>
+<p>Triggering a system reset manually is as easy as pressing the <strong>EN</strong> button on the DevKit or power-cycling it.</p>
+</section>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="advanced-topics/boot-mode-selection.html" class="btn btn-neutral float-left" title="Boot Mode Selection" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="contributing.html" class="btn btn-neutral float-right" title="Contributions Guide" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2016 - 2026, Espressif Systems (Shanghai) Co., Ltd.</p>
+  </div>
+
+  <ul class="footer">
+        <li>
+	    
+            
+            Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/espressif/sphinx_idf_theme">theme</a>  based on <a href="https://github.com/readthedocs/sphinx_rtd_theme">Read the Docs Sphinx Theme</a>.
+         </li>
+
+  </ul> 
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

@@ -1,0 +1,13 @@
+[package]
+name        = "esp8266-at"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP8266EX AT 驱动示例：脚本化回包（FakeUart(rx = [...])）逐字节断言 AT 流程，不需要模块与 AP"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp8266", "at", "wifi", "test"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"espressif/esp8266ex" = { path = "../../packages/driver/espressif/esp8266ex" }

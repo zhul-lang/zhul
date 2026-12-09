@@ -1,0 +1,14 @@
+[package]
+name        = "lora-sx1278"
+version     = "0.1.0"
+kind        = "app"
+description = "SX1278（Ra-01/Ra-02）LoRa 示例：SPI1 + 片选 + 复位，初始化/发一包/收一包，FakeSpi 逐字节回放断言"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["lora", "sx1278", "ra-01", "spi", "radio"]
+
+[dependencies]
+"st/stm32f103c8t6" = { path = "../../packages/chip/st/stm32f103c8t6" }
+"zhul/sx1278" = { path = "../../packages/driver/zhul/sx1278" }
+"zhul/sx127x" = { path = "../../packages/protocol/zhul/sx127x" }

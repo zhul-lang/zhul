@@ -1,0 +1,40 @@
+[package]
+name = "zl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "zhul平台命令行（build / check / flash / sim / svd / hw / fmt / explain …）"
+
+[[bin]]
+name = "zl"
+path = "src/main.rs"
+
+[dependencies]
+zl-text.workspace = true
+zl-syntax.workspace = true
+zl-diag.workspace = true
+zl-hir.workspace = true
+zl-mir.workspace = true
+zl-arm.workspace = true
+zl-cgen.workspace = true
+zl-cgen-8051.workspace = true
+zl-cgen-avr.workspace = true
+zl-cgen-xtensa.workspace = true
+zl-rt.workspace = true
+zl-link.workspace = true
+zl-esp-image.workspace = true
+zl-rp-boot.workspace = true
+zl-pkg.workspace = true
+zl-probe.workspace = true
+zl-svd.workspace = true
+zl-sim.workspace = true
+zl-hw.workspace = true
+zl-lsp.workspace = true
+
+[dev-dependencies]
+zl-json.workspace = true
+zl-swd.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+// devebox/stm32g474ret6 —— DEV EBOX STM32G474RET6 核心板（docs/07 §5）
+//
+// **本包只有一条板级事实**：板载 LED **D1 = PC13**（用户真板目视二分确认，见 ../SOURCE）。
+// 除此之外一个 periph 都不绑：晶振频率、按键、USB-TTL 接线没有原理图可证 ⇒ 不写。
+//
+// 为什么不在这里 `pub periph led`：板级包 import 芯片包会撞 E9132（一次构建至多一个
+// chip 包）；由应用自己写 `periph led: Gpio.Output on chip.pc13`。

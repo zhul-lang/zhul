@@ -1,0 +1,17 @@
+# 板级包：DEV EBOX STM32G474RET6 核心板
+#
+# 本包只写**有来源的板级事实**（逐条见 SOURCE）；没来源的一条都不写：
+#   · 板载 LED **D1 = PC13** —— 由用户【真板目视二分确认】：PA5/PB0/PC13/PC6 四选一
+#     逐个二分，只有 PC13 那版会让 D1 闪（2026-10-21）。
+#   · `[clock]` **不写**：这块核心板的晶振频率没有原理图可证，晶振/按键/串口都没写。
+#   · 不 import 芯片包（包图按 import 路径判重，会撞 E9132）；应用自己 `on chip.pc13`。
+[package]
+name        = "devebox/stm32g474ret6"
+version     = "0.1.0"
+kind        = "board"
+description = "DEV EBOX STM32G474RET6 核心板（板载 LED D1 = PC13；其余板级事实无来源不写）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"st/stm32g474ret6" = { path = "../../../chip/st/stm32g474ret6" }

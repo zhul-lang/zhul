@@ -1,0 +1,36 @@
+# ESP32-C6 真机示例：**BLE 广播**（手机蓝牙列表里出现 `ZL-C6-BLE`）
+#
+# 与 `examples/wifi-ap-c6` 是同一个形状，只把射频换成蓝牙：语言层声明 `Bluetooth` 外设 ⇒
+# `zl build` 走芯片包 `espressif/esp32c6` 的 `vendor/idf/` 那条链，并**只在这时**把三份
+# BT 归档（`libbt.a` / `libble_app.a` / `libbtbb.a`）追加进链接 —— 出处 / commit /
+# 每份 SHA-256 见该包 `vendor/idf/SOURCE.md`。
+#
+# **接管条件**：`vendor/idf/idf.toml` 的 `trigger = ["Wifi", "Net", "Bluetooth", "Ieee802154"]`
+# —— 只有**程序声明了这四个族之一**的构建才走 IDF 那条链。不用射频的 C6 示例
+# （`examples/blink-c6`）产物逐字节不变。
+#
+# 跑法（真板，CH343 在 /dev/cu.usbmodem5CCD0033801）：
+#   target/release/zl build --release --target zhul/rv32imac \
+#     --cc /opt/homebrew/opt/llvm/bin/clang examples/ble-advertise-c6/src/main.zl
+#   cd examples/ble-advertise-c6
+#   ../../target/release/zl flash ../../target/zl-build/rv32imac-release-src-main/app.espimage.bin \
+#     --probe zhul/esp32c6-serial --port /dev/cu.usbmodem5CCD0033801 --format text
+#
+# 验证：串口打印 `BLE advertising as ZL-C6-BLE`，手机打开蓝牙、"扫描设备"里看到
+# **ZL-C6-BLE**（见 README 的「真板」一节 —— 哪部分是实测、哪部分要人验收，写清楚）。
+
+[package]
+name        = "examples/ble-advertise-c6"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C6 真机：BLE 广播（Bluedroid，手机蓝牙列表里出现 ZL-C6-BLE）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["esp32c6", "riscv", "bluetooth", "ble", "advertising"]
+
+[dependencies]
+# 芯片包：BLE HAL（`bt.c`）＋ `vendor/idf/` 的三份 BT 预编译归档 ＋ 应用镜像格式
+"espressif/esp32c6" = { path = "../../packages/chip/espressif/esp32c6" }
+# 板级包：这台实验板实测到的两条事实（16 MiB Flash、CH343 控制台）
+"zhul/esp32c6_ch343_16mb" = { path = "../../packages/board/zhul/esp32c6_ch343_16mb" }

@@ -1,0 +1,571 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://zhul.invalid/schema/chip-toml.json",
+ "title": "zhul芯片包数据（chip.toml）",
+ "description": "社区包标准见 spec/packages.md §4。`zl svd` 生成寄存器/中断数据，[pin.*] 与 cpu_hz 可手写（生成时保留）。",
+ "type": "object",
+ "required": [
+  "chip"
+ ],
+ "properties": {
+  "chip": {
+   "type": "object",
+   "required": [
+    "name",
+    "target",
+    "cpu",
+    "flash_origin",
+    "flash_len",
+    "ram_origin",
+    "ram_len"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_.-]{1,63}/[a-z][a-z0-9_-]{1,63}$"
+    },
+    "target": {
+     "type": "string",
+     "examples": [
+      "thumbv7m-none-eabi"
+     ]
+    },
+    "cpu": {
+     "type": "string",
+     "examples": [
+      "cortex-m3"
+     ]
+    },
+    "flash_origin": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "flash_len": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "ram_origin": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "ram_len": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "has_thumb2": {
+     "type": "boolean"
+    },
+    "has_hw_divide": {
+     "type": "boolean"
+    },
+    "has_fpu": {
+     "type": "boolean"
+    },
+    "has_bitband": {
+     "type": "boolean"
+    },
+    "cpu_hz": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_sysclk_hz": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "image": {
+     "type": "string",
+     "description": "该芯片额外要产出的镜像种类（spec/packages.md §4.5）。目前只认 \"esp-app\"（ESP 应用镜像，多产 app.espimage.bin）；不认识的取值会在构建期报 E8001。",
+     "enum": [
+      "esp-app"
+     ]
+    }
+   }
+  },
+  "image": {
+   "type": "object",
+   "description": "镜像打包规则（每颗芯片一份；内核只读数值，不认识芯片名）。`esp_app` = ESP 应用镜像的段表打包规则（spec/packages.md §4.5），`[chip] image = \"esp-app\"` 指向它。",
+   "additionalProperties": false,
+   "properties": {
+    "esp_app": {
+     "type": "object",
+     "description": "ESP 应用镜像的段表打包规则（来源 esptool 的 bin_image.py 与 targets/*.py）。缺字段由 `zl build` 点名 E8001 并列出缺项，不补默认值。",
+     "additionalProperties": false,
+     "required": [
+      "artifact",
+      "chip_id",
+      "mmu_page_align",
+      "irom_origin",
+      "irom_len",
+      "drom_origin",
+      "drom_len",
+      "source"
+     ],
+     "properties": {
+      "artifact": {
+       "type": "string",
+       "description": "产物文件名（与 app.bin 并列放在构建目录）。",
+       "examples": [
+        "app.espimage.bin"
+       ]
+      },
+      "chip_id": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 65535,
+       "description": "扩展头的 IMAGE_CHIP_ID（esptool targets/*.py 的 IMAGE_CHIP_ID）。"
+      },
+      "flash_mode": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 255,
+       "description": "公共头的 flash_mode 字节（esptool FLASH_MODES：qio=0/qout=1/dio=2/dout=3）。应用镜像的头不被 ROM 使用，elf2image 缺省 0。"
+      },
+      "flash_size_freq": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 255,
+       "description": "公共头的 flash_size|flash_freq 字节（高 4 位容量、低 4 位频率）。应用镜像里同样不被 ROM 使用，elf2image 缺省 0。"
+      },
+      "append_digest": {
+       "type": "boolean",
+       "description": "是否在末尾附 SHA-256（esptool 的 append_digest，缺省 true）。"
+      },
+      "mmu_page_align": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "flash 段的 MMU 页对齐（esptool bin_image.py 的 IROM_ALIGN = 65536）。`.data` 的装载镜像要单独占一页，否则两个 flash 段同页、镜像打不出来。",
+       "examples": [
+        65536
+       ]
+      },
+      "irom_origin": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "IROM 映射窗口起始（esptool targets/*.py 的 IROM_MAP_START）。"
+      },
+      "irom_len": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "IROM 映射窗口长度。"
+      },
+      "drom_origin": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "DROM 映射窗口起始（DROM_MAP_START）。"
+      },
+      "drom_len": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "DROM 映射窗口长度。"
+      },
+      "source": {
+       "type": "string",
+       "description": "事实来源（esptool 的文件 + 行 / 官方文档）——必须写。"
+      }
+     }
+    }
+   }
+  },
+  "entry": {
+   "type": "object",
+   "description": "入口契约：有外部二级引导时入口落在 SRAM/IRAM（不在 Flash），符号与窗口是芯片事实。没声明 = 按通用规则查 Flash（STM32 那一套）。",
+   "additionalProperties": false,
+   "properties": {
+    "boot_symbol": {
+     "type": "string",
+     "description": "有外部二级引导时的入口符号（链接脚本 ENTRY(...)；ESP32-C3 = call_start_cpu0，带 IRAM_ATTR）。",
+     "examples": [
+      "call_start_cpu0"
+     ]
+    },
+    "iram_origin": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "IRAM 窗口起始（DRAM 别名：0x3FC80000 + 0x700000 = 0x40380000）。"
+    },
+    "iram_len": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "IRAM 窗口长度。"
+    },
+    "source": {
+     "type": "string",
+     "description": "事实来源（IDF 源码文件:行 / 数据手册）——必须写。"
+    }
+   }
+  },
+  "boot": {
+   "type": "object",
+   "description": "ROM 引导的**每型号**事实（`zl svd` 重生成 chip.toml 时原样保留）。两个子段：`uart` = ST 系统存储器串口引导条件（spec/probes.md §6.4，来源 ST AN2606）；`esp-rom` = ESP ROM 下载协议（spec/probes.md §6.8，来源 espressif/esptool）。拿不到就不猜、不套用别的型号。",
+   "properties": {
+    "esp-rom": {
+     "type": "object",
+     "description": "ESP ROM 下载协议的每型号事实（spec/packages.md §4.7 / spec/probes.md §6.8）。来源 espressif/esptool 的 targets/esp32c3.py 与 loader.py。缺字段不补默认值，由后端点名 E9320（detail.missing = \"boot.esp-rom\"）。",
+     "additionalProperties": false,
+     "required": [
+      "app_offset",
+      "magic_reg",
+      "magic",
+      "chip_id",
+      "source"
+     ],
+     "properties": {
+      "app_offset": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "应用镜像的烧写偏移（字节；esp-idf 默认分区表是 0x10000）。",
+       "examples": [
+        65536
+       ]
+      },
+      "magic_reg": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "芯片识别魔数寄存器的地址（loader.py:275 的 CHIP_DETECT_MAGIC_REG_ADDR）。",
+       "examples": [
+        1073745920
+       ]
+      },
+      "magic": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "description": "该型号的合法魔数表（targets/esp32c3.py 的 CHIP_DETECT_MAGIC_VALUE）。"
+      },
+      "chip_id": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 65535,
+       "description": "GET_SECURITY_INFO 期望的 chip_id（targets/esp32c3.py 的 IMAGE_CHIP_ID）。"
+      },
+      "usb_serial_jtag": {
+       "type": "boolean",
+       "description": "是否通过内置 USB Serial/JTAG 烧写（决定 DTR/RTS 复位序列与 UARTDEV_BUF_NO == 3 时的看门狗寄存器写）。"
+      },
+      "activation": {
+       "type": "string",
+       "description": "怎么进下载模式（给人看的操作说明 + 出处）。"
+      },
+      "source": {
+       "type": "string",
+       "description": "事实来源（esptool 的文件 + 行号 / 官方文档章节）——必须写。"
+      }
+     }
+    },
+    "idf": {
+     "type": "object",
+     "description": "引导链装配事实（spec/packages.md §4.5）。与 `esp-rom`（怎么把镜像灌进芯片）分工不同：这一段说的是「Flash 上怎么摆才能启动」，读它的是 `zl build --boot-chain`；缺字段用不了 --boot-chain（E8004），不补默认值。",
+     "additionalProperties": false,
+     "required": [
+      "bootloader_offset",
+      "partition_table_offset",
+      "partition_table_flash_size",
+      "app_align",
+      "data_align",
+      "source"
+     ],
+     "properties": {
+      "bootloader_offset": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "ROM 从哪个 Flash 偏移取二级引导（ESP32-C3 = 0x0；esp-idf v5.1.4 api-guides/startup.html 原文）。",
+       "examples": [
+        0
+       ]
+      },
+      "partition_table_offset": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "分区表偏移，同时也是二级引导的大小上限（缺省 0x8000；esp-idf partition_table/Kconfig.projbuild）。",
+       "examples": [
+        32768
+       ]
+      },
+      "partition_table_flash_size": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "分区表占的 Flash 空间（一个擦除扇区；gen_esp32part.py 的 PARTITION_TABLE_SIZE = 0x1000）。",
+       "examples": [
+        4096
+       ]
+      },
+      "app_align": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "app 分区偏移的对齐（gen_esp32part.py 的 ALIGNMENT[APP_TYPE] = 0x10000）。",
+       "examples": [
+        65536
+       ]
+      },
+      "data_align": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "data 分区偏移的对齐（ALIGNMENT[DATA_TYPE] = 0x1000）。",
+       "examples": [
+        4096
+       ]
+      },
+      "bootloader_file": {
+       "type": "string",
+       "description": "期望的二级引导文件名（在 <工程>/.zl/boot/ 里找它）。"
+      },
+      "bootloader_url": {
+       "type": "string",
+       "description": "二级引导产物的下载地址（外部二进制，本仓库不收录；见 spec/packages.md §4.5.1）。"
+      },
+      "bootloader_ref": {
+       "type": "string",
+       "description": "版本引用：仓库 + 分支/标签 + commit。"
+      },
+      "bootloader_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "description": "期望的 SHA-256（小写十六进制）——缓存目录里那一份必须命中它。"
+      },
+      "bootloader_license": {
+       "type": "string",
+       "description": "许可证说明（没有就说没有，不许含糊）。"
+      },
+      "bootloader_flash_mode": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 255,
+       "description": "从 ELF 打引导镜像时写的 flash_mode 字节（esptool FLASH_MODES：qio=0/qout=1/dio=2/dout=3）。"
+      },
+      "bootloader_flash_size_freq": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 255,
+       "description": "从 ELF 打引导镜像时写的 flash_size|flash_freq 字节（esptool FLASH_SIZES 的高 4 位 + FLASH_FREQUENCY 的低 4 位）。"
+      },
+      "partition": {
+       "type": "object",
+       "description": "分区表条目（键是标签）。按 `offset` 升序使用、必须首尾相接；**恰好一条** `type = \"app\"` 且**恰好一条**省略 `size`（吃剩余全部）。",
+       "additionalProperties": {
+        "type": "object",
+        "required": [
+         "type",
+         "offset"
+        ],
+        "properties": {
+         "type": {
+          "type": "string",
+          "enum": [
+           "app",
+           "data"
+          ]
+         },
+         "subtype": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 254,
+          "description": "子类型（gen_esp32part.py 的 SUBTYPES：data/nvs = 0x02、data/phy = 0x01、app/factory = 0x00）。"
+         },
+         "offset": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "大小；省略 = 剩余全部（板载 Flash 容量 − 偏移）。"
+         }
+        }
+       }
+      },
+      "source": {
+       "type": "string",
+       "description": "事实来源（IDF 文档章节 / gen_esp32part.py 的行）——必须写。"
+      }
+     }
+    },
+    "rp": {
+     "type": "object",
+     "description": "RP 系列引导 ROM 的**数值契约**（spec/packages.md §4.6）。RP2040 读 Flash 偏移 0 的 boot2（末 4 字节是引导 ROM 口径的校验和）；RP2350 不要 boot2，但镜像前 N 字节内要有 IMAGE_DEF。内核只按这些数干活。",
+     "additionalProperties": false,
+     "required": [
+      "boot2_offset",
+      "boot2_len",
+      "checksum",
+      "source"
+     ],
+     "properties": {
+      "boot2_offset": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "二级引导在镜像里的偏移（RP2040 = 0x0）。"
+      },
+      "boot2_len": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "二级引导的字节数（RP2040 = 0x100；RP2350 = 0 = 不需要）。"
+      },
+      "vector_offset": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "向量表相对镜像起始的偏移（= boot2_len；引导 ROM 把 VTOR 指到这里）。"
+      },
+      "checksum": {
+       "type": "string",
+       "description": "二级引导末 4 字节的校验算法名（算法实现是代码，名字是配置；不认识的取值在包解析时点名报错）。",
+       "enum": [
+        "none",
+        "rp2040-pad-checksum"
+       ]
+      },
+      "image_def_window": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "IMAGE_DEF 块允许出现的窗口（字节；RP2350 = 0x1000 = 前 4 KiB）。"
+      },
+      "image_def": {
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255
+       },
+       "description": "IMAGE_DEF 块的字节内容（RP2350 数据手册 §5.9.5.1 Table 503 的 20 字节最小 Arm 块）。"
+      },
+      "source": {
+       "type": "string",
+       "description": "事实来源（数据手册章节 / pico-sdk 文件）——必须写。"
+      }
+     }
+    },
+    "uart": {
+     "type": "object",
+     "description": "ST 系统存储器（ROM）串口引导条件（spec/probes.md §6.4）。来源 ST AN2606。",
+     "properties": {
+     "peripheral": {
+      "type": "string",
+      "examples": [
+       "USART1"
+      ]
+     },
+     "rx_pin": {
+      "type": "string",
+      "description": "设备侧 RX 引脚（主机 TX 接它）。",
+      "examples": [
+       "PA10"
+      ]
+     },
+     "tx_pin": {
+      "type": "string",
+      "description": "设备侧 TX 引脚（主机 RX 接它）。",
+      "examples": [
+       "PA9"
+      ]
+     },
+     "activation": {
+      "type": "string",
+      "description": "怎么进引导。",
+      "examples": [
+       "BOOT0=1, BOOT1=0"
+      ]
+     },
+     "frame": {
+      "type": "string",
+      "description": "帧格式（8 位/偶校验/1 停止位 = 8E1）。",
+      "examples": [
+       "8E1"
+      ]
+     },
+     "id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535,
+      "description": "`Get ID` 期望的 PID（AN2606 Table 226）；不写就不校验。"
+     },
+     "bl_version": {
+      "type": "string",
+      "examples": [
+       "V2.2"
+      ]
+     },
+     "baud_min": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "baud_max": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string",
+      "description": "事实来源（AN2606 的章节与页码）——必须写，否则这些数字就成了猜的。"
+     }
+    },
+     "required": [
+      "peripheral",
+      "rx_pin",
+      "tx_pin",
+      "activation",
+      "source"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "peripheral": {
+   "type": "object",
+   "description": "外设基址（由 `zl svd` 生成）。键是外设名。",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "base": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "required": [
+     "base"
+    ]
+   }
+  },
+  "pin": {
+   "type": "object",
+   "description": "引脚能力表。caps 的取值来自 spec/stdlib.md 的外设种类路径。",
+   "additionalProperties": {
+    "type": "object",
+    "required": [
+     "port",
+     "bit",
+     "caps"
+    ],
+    "properties": {
+     "port": {
+      "type": "string",
+      "pattern": "^[A-Z]$"
+     },
+     "bit": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 31
+     },
+     "caps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string",
+       "examples": [
+        "Gpio.Output",
+        "Gpio.Input",
+        "Gpio.InputPullUp",
+        "Gpio.OpenDrain",
+        "Gpio.Exti",
+        "Adc",
+        "Pwm",
+        "Uart",
+        "Timer.Capture"
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

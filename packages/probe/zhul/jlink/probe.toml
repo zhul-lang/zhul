@@ -1,0 +1,43 @@
+# 探针能力描述（spec/packages.md §4.1）
+#
+# JLinkExe 不能只靠命令行参数完成烧写，需要一份命令文件（CommanderScript）。
+# 所以这个包多声明一个 `script`：那些行会写进临时文件，路径由 `{script}` 传给命令。
+#
+[probe]
+name      = "zhul/jlink"
+tool      = "JLinkExe"
+artifact  = "bin"
+interface = "swd"
+
+command   = ["JLinkExe", "-device", "{chip}", "-if", "SWD", "-speed", "4000",
+             "-autoconnect", "1", "-CommanderScript", "{script}"]
+
+script    = ["loadbin {artifact}, {addr}", "r", "g", "qc"]
+
+version_args = ["-?", "-nogui", "1"]
+notes = "需要 SEGGER J-Link 软件包（JLinkExe 在 PATH 里）；{chip} 用芯片包的型号名"
+
+# ── debug 的 GDB 联动（spec/probes.md §6.6）──
+# `gdb` 是客户端（缺省 arm-none-eabi-gdb）；`gdb_port` = JLinkGDBServer 的 `-port`（缺省 2331）。
+gdb      = ["arm-none-eabi-gdb"]
+gdb_port = 2331
+
+# ── 能力（不止烧写）──
+
+[probe.capability.reset]
+tool    = "JLinkExe"
+command = ["JLinkExe", "-device", "{chip}", "-if", "SWD", "-speed", "4000",
+           "-autoconnect", "1", "-CommanderScript", "{script}"]
+script  = ["r", "g", "qc"]
+
+[probe.capability.erase]
+tool    = "JLinkExe"
+command = ["JLinkExe", "-device", "{chip}", "-if", "SWD", "-speed", "4000",
+           "-autoconnect", "1", "-CommanderScript", "{script}"]
+script  = ["erase", "qc"]
+
+[probe.capability.debug]
+tool    = "JLinkGDBServer"
+command = ["JLinkGDBServer", "-device", "{chip}", "-if", "SWD", "-speed", "4000",
+           "-port", "{gdb_port}", "-silent"]
+notes   = "起 GDB server（JLinkGDBServer 的 -port，缺省 2331），随后由 zl 用 gdb 连上去读符号"

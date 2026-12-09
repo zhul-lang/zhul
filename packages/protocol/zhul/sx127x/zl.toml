@@ -1,0 +1,10 @@
+# zhul/sx127x 的包身份（spec/packages.md §3）
+[package]
+name        = "zhul/sx127x"
+version     = "0.1.0"
+kind        = "protocol"
+description = "Semtech SX1276/77/78/79 的 LoRa 寄存器表、频率/带宽/扩频因子/编码率/功率/前导码的编码公式、FIFO 与状态机、DIO 映射与有界等待判据（纯计算、不碰硬件）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["lora", "sx127x", "sx1278", "spi", "semtech"]

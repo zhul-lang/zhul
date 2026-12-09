@@ -1,0 +1,10 @@
+# maxim/ds3231 的包身份（spec/packages.md §3）
+[package]
+name        = "maxim/ds3231"
+version     = "0.1.0"
+kind        = "driver"
+description = "DS3231（高精度 I²C RTC + TCXO）：BCD 时间读写、温度读取、OSF 判据，具名错误码"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["ds3231", "rtc", "i2c", "driver"]

@@ -1,0 +1,12 @@
+[package]
+name = "zl-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "源文件、`Span`、行索引、增量编辑"
+
+[dependencies]
+
+[lints]
+workspace = true

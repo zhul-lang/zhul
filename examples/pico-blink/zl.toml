@@ -1,0 +1,16 @@
+# Pico 1（RP2040）的闪烁示例：验的是**引导契约完全不同**的那一档
+#（RP2040 要求 Flash 偏移 0 的 256 字节是二级引导、向量表在 +0x100）。
+[package]
+name        = "examples/pico-blink"
+version     = "0.1.0"
+kind        = "app"
+description = "Pico 1（RP2040）闪烁：板载 LED 在 GPIO25，拖 app.uf2 进 BOOTSEL 盘即烧"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+
+target      = "zhul/cortex-m0plus"
+
+[dependencies]
+"raspberrypi/pico" = { path = "../../packages/board/raspberrypi/pico" }
+"raspberrypi/rp2040" = { path = "../../packages/chip/raspberrypi/rp2040" }

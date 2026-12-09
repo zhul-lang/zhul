@@ -1,0 +1,9 @@
+# 多文件示例：应用 + 包内模块（无硬件依赖，纯逻辑，方便看模块系统）
+[package]
+name        = "multi-file"
+version     = "0.1.0"
+kind        = "app"
+description = "多文件示例：应用 + 包内模块（纯逻辑，无硬件依赖）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]

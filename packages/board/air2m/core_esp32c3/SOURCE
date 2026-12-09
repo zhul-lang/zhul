@@ -1,0 +1,104 @@
+板级包：合宙 AirM2M「CORE ESP32-C3」核心板（`air2m_core_esp32c3`）
+来源：**合宙官方 LuatOS wiki**《ESP32C3-CORE开发板》——
+      `https://wiki-zh.luatos.org/chips/esp32c3/board.html`（2026-10-17 抓取，HTTP 200，
+      102781 字节，SHA-256 `de3a8ed37f535a6ea09fcf7efa386b345c0fe88e0ae03e8117a23c9ff1973226`）
+      **入库副本** `vendor/luatos-esp32c3-core.html`（逐字节；下面每条事实都标了要 `grep` 哪个词）；
+      交叉核对：`platformio/platform-espressif32` 的板定义
+      `boards/airm2m_core_esp32c3.json`（ref = commit `ac95e7aa3b0e5f309359a028706f809f03ffa612`，
+      750 字节，SHA-256 `0c3a864f995fb08594a54de570f7b7341b3ad0bde6dddce09cb33212b154c49a`，
+      入库副本 `vendor/platformio-airm2m_core_esp32c3.json`）—— 它的 `name` 正是
+      `AirM2M CORE ESP32C3`、`vendor` = `AirM2M`、`url` 指回上面那个 wiki 页，所以两者是同一个板子。
+      芯片级事实（strapping/GPIO、内置 USB Serial/JTAG）另见芯片包
+      `packages/chip/espressif/esp32c3/SOURCE` 与探针包
+      `packages/probe/zhul/esp32c3-serial/SOURCE`（esptool 原文 + Espressif 文档）。
+许可证：MIT OR Apache-2.0（本包自身）；板级事实引用厂商资料，见上。
+生成：手写（板级事实不能从 SVD 生成）
+
+## 1 入库副本（逐字节；URL + ref + SHA-256）
+
+| 入库路径 | URL | ref | 字节 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `vendor/luatos-esp32c3-core.html` | `https://wiki-zh.luatos.org/chips/esp32c3/board.html` | 页面本身没有版本号（厂商 wiki，2026-10-17 抓取，HTTP 200） | 102781 | `de3a8ed37f535a6ea09fcf7efa386b345c0fe88e0ae03e8117a23c9ff1973226` |
+| `vendor/platformio-airm2m_core_esp32c3.json` | `https://raw.githubusercontent.com/platformio/platform-espressif32/ac95e7aa3b0e5f309359a028706f809f03ffa612/boards/airm2m_core_esp32c3.json` | commit `ac95e7aa3b0e5f309359a028706f809f03ffa612`（`platform-espressif32` 的 `master`，2026-09-11） | 750 | `0c3a864f995fb08594a54de570f7b7341b3ad0bde6dddce09cb33212b154c49a` |
+
+复核办法：`shasum -a 256 packages/board/air2m/core_esp32c3/vendor/*`（上面两个值必须逐字符相同）。
+平台方的 `url` 字段指回 wiki，`name` = `AirM2M CORE ESP32C3`、`vendor` = `AirM2M` ⇒ 与 wiki 是同一块板子。
+
+## 2 板级事实与出处（逐条）
+
+- **板载两颗 LED：D4 = GPIO12、D5 = GPIO13，且都是"高电平有效"** ✓
+  - 出处：wiki「四、功能介绍 → 2. LED控制 → 表 4-1」（原表格三列：`LED 编号 | 对应GPIO | 管脚功能 | 描述`，
+    行 `D4 | IO12 | GPIO12配置 | 高电平有效`、`D5 | IO13 | GPIO13配置 | 高电平有效`）。
+    复核：`grep -n "高电平有效" vendor/luatos-esp32c3-core.html`（页面上出现两次，都在表 4-1 里）。
+  - 因此板级包用 `Gpio.Output`（`active_low` 缺省 `false` = 高电平有效），**不是** `active_low = true`。
+    这一点与 `espressif/esp32c3_supermini`（同一个芯片、**不同的板子**）**相反** —— 那块的 LED 在
+    GPIO8 且多数版本低电平点亮。**这正是"板级事实按板写、不能按芯片推"的例子。**
+  - **额外一条必须说清的板级事实**：wiki「附表 4-4 使用注意事项」写明
+    "IO12（GPIO12）、IO13（GPIO13）在QIO模式下为SPI信号SPIHD和SPIWP复用……开发板选择采用
+    **2线SPI的DIO模式**，IO12、IO13并未连接flash" ⇒ **这两脚能当 LED 用正因为板子用 DIO**（不是 QIO）。
+    我们的 ESP 应用镜像头里 `flash_mode = 0`（= QIO，`spec/packages.md` §4.5 与
+    `zl_link::image` 的注释：应用镜像这两个字节**不被 ROM 使用**，二级引导从自己的头部取 SPI 参数），
+    板上的二级引导按厂商出厂设置跑 DIO ⇒ 不冲突；**但"我们的镜像 + 官方二级引导一起跑"未验证**（见下）。
+- **BOOT 按键 = GPIO9（按下为低，进下载模式）；RST 按键 = 芯片复位（低电平有效）** ✓
+  - 出处：wiki「四、功能介绍 → 3. 按键介绍 → 表 4-2」（`BOOT/GPIO9 | 按键按下时，芯片进入下载模式 | 低电平有效`、
+    `RST | 按键按下时，芯片复位 | 低电平有效`）；管脚定义表里 30 号脚写着 `BOOT | GPIO09,输入 | BOOTMODE`。
+    复核：`grep -n "GPIO09\|BOOT/GPIO9" vendor/luatos-esp32c3-core.html`。
+  - 板级包绑 `btn1: Gpio.InputPullUp on chip.gpio9`（按下拉低 ⇒ 上拉输入）。**RST 按键不是 GPIO**
+    （它接芯片的复位脚）⇒ **不绑成外设**（绑了就是编造）。
+  - **下载模式的操作步骤**（写进了探针的 `download-mode` 点名错误里）：**按住 BOOT → 点一下 RST → 松开 BOOT**
+    （Espressif ESP-IDF 文档原话 "press and hold the BOOT button and then press the RESET button once.
+    After that release the BOOT button."，入库副本见探针包 `vendor/espidf-establish-serial.html`）。
+- **USB-C 直连芯片内置 USB Serial/JTAG（免驱）** ✓
+  - 出处：wiki「特别注意」第 2 条："新款（USB直连）可以直接烧录，Win8及以上系统无需安装驱动……
+    **GPIO18/19会被占用为USB脚**, 应避免使用"；管脚定义表 05/06 号脚：`IO18 = USB_D-`、`IO19 = USB_D+`。
+    复核：`grep -n "USB_D-\|USB_D+\|无需安装驱动" vendor/luatos-esp32c3-core.html`。
+  - 本机实测：插上后枚举出 **`/dev/tty.usbmodem3101`**（**免驱**），用我们的实现 `SYNC` 成功、
+    读到魔数 `0x1B31506F`、`chip_id = 5`、`UARTDEV_BUF_NO = 3`（= 内置 USB Serial/JTAG）——
+    见 `docs/15` §6.8 与 `crates/zl/tests/esp32c3_serial.rs` 的实测输出。
+- **板载 4MB SPI Flash** ✓（`[flash] len = 0x400000`）
+  - 出处：wiki「二、硬件资源」第 1 条："1路SPI FLASH，**板载4MB**，支持最高 16MB"。
+    复核：`grep -n "板载4MB" vendor/luatos-esp32c3-core.html`。
+  - 交叉核对：PlatformIO 板定义的 `upload.flash_size = "4MB"`、`upload.maximum_size = 4194304` ✓。
+  - **必须说清的两件事**：①wiki 同页的「外置SPI FLASH控制」注里写着
+    "CORE ESP32核心板搭载ESP32-C3是**不带内置FLASH**版本，默认贴装**外置** SPI FLASH" ⇒
+    这个容量是**模组/板级**事实，不是芯片事实；②"支持最高 16MB"是**同一句里的上限**（换料才能到），
+    本包按**实测这批料的 4MB** 写；**若你的板子贴的是别的容量，改这一行**（并有范围检查兜底）。
+- **UART0：U0_TX = GPIO21、U0_RX = GPIO20** ✓
+  - 出处：wiki 管脚定义表 09/08 号脚（`U0_TX | GPIO21 | UART0_TX`、`U0_RX | GPIO20 | UART0_RX`）。
+    板级包绑 `uart1: Uart on chip.gpio21`（与 `esp32c3_supermini` 同一个绑法）。
+- **模组/芯片**：ESP32-C3（RISC-V rv32imc）—— 芯片包 `packages/chip/espressif/esp32c3`；
+  PlatformIO 板定义的 `build.mcu = "esp32c3"`、`f_cpu = "160000000L"`、`f_flash = "80000000L"`、
+  `flash_mode = "dio"`、`extra_flags` 里有 `-DARDUINO_USB_MODE=1`（= Arduino 的 HW CDC / USB Serial/JTAG 模式）✓。
+- **板子尺寸 21mm×51mm、邮票孔、2.4G PCB 天线、5 路 12bit ADC、1 路 SPI/IIC、4 路 PWM**：
+  wiki「一、产品描述 / 二、硬件资源」—— **与软件无关**，只作背景，不写进清单。
+
+## 本包**故意没有**写的（缺来源，不猜）
+
+- **`[clock]`**：ESP32-C3 的 CPU 时钟树配置序列（SYSTEM/RTC_CNTL 寄存器）**没有来源**；
+  系统时基走 SYSTIMER（XTAL 40MHz ÷ 2.5），**与 CPU 主频无关**。写了会得到"看起来配了时钟、
+  其实没配"的假事实 ⇒ 不写（与 `esp32c3_supermini` 同一条理由）。
+- **排针上的 PWM / I2C / SPI 绑定**：wiki 的管脚定义表列出了每脚**可复用**的功能，但"你在排针上
+  接了什么"是**外接**事实 ⇒ 不绑（板级包只绑**板载器件**：两颗 LED、BOOT 键、UART0 的引脚）。
+- **RST 按键**：接芯片复位脚，不是 GPIO ⇒ 不绑（它不是可编程外设）。
+- **GPIO11 的 VDD_SPI 解锁 / IO12·IO13 的 QIO 复用**：wiki 有说明，但那是**应用**的选择
+  （烧 eFuse 不可逆）⇒ 本包不替用户决定，只在上面记事实。
+- **完整 32 脚排针丝印表**：wiki 的管脚定义表是**模组**的编号顺序（32…01），与本板丝印的对应
+  需要实物核对 ⇒ **未验证**（不照抄成"板级引脚表"）。
+- **原理图 / PCB 源文件**：wiki 里有「硬件资料」子页（`https://wiki-zh.luatos.org/chips/esp32c3/hardware.html`），
+  但 2026-10-17 实测该页 HTTP 200 返回的却是对象存储的 **404 页面**（"Object not found / This object
+  does not exist or is not publicly accessible"，82791 字节）⇒ **原理图没有取得** ✗。所以本包的
+  板级事实**只有**厂商 wiki 正文 + PlatformIO 板定义两处出处；丝印、限流电阻、上下拉这类只写在原理图上的
+  东西**一律不写**（缺来源不猜）。找到可公开访问的原理图后按同样的办法入库并补 SHA-256。
+
+## 未验证（如实标注）
+
+- **"烧完复位真的跑起我们的 app"** ✗：本仓库的应用镜像**缺少引导链**
+  （`spec/packages.md` §4.5 的三层表：镜像格式 ✅ / 烧写偏移 ✅ / 板上启动 ❌）。
+  本机实测到的是"进下载模式 ✓、只读识别 ✓（魔数 `0x1B31506F`、`chip_id = 5`）、
+  真烧一次 + 读回逐字节对账 ✓"。
+- **经典款（板上焊了 CH343 USB-TTL 的那种版本）**：wiki 说那种要装 CH343 驱动才能下载固件。
+  **本机这块是"新款 USB 直连"**（枚举为 `/dev/tty.usbmodem3101`）⇒ CH343 那条路**未验证**。
+- **LED 在真板上真的亮**：`led1.high()` 的寄存器写有单元/生成断言，但**没有在真板上用眼睛看过**
+  （我们烧的是一个不带 LED 逻辑的镜像）⇒ 未验证。
+- **`[flash] len = 4MB` 与实际器件一致**：来源是厂商 wiki + PlatformIO 板定义的交叉一致；
+  没有读 `RDID` 或读回整片去实测（ROM 的 `flash_id` 需要 SPI 寄存器操作，不在本轮范围）。

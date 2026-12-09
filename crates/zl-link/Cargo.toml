@@ -1,0 +1,21 @@
+[package]
+name = "zl-link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "调用 arm-none-eabi-*、解析 map、资源与调度报告"
+
+[dependencies]
+zl-rt.workspace = true
+zl-diag.workspace = true
+# SHA-256 只有一份（`zl-pkg/src/sha256.rs`，NIST 向量验过）—— 镜像的附加摘要与
+# `zl.lock` 的内容校验和（`zl-pkg/src/lock.rs`）用的是**同一个**实现，不在这里再抄一遍。
+zl-pkg.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# 例子 `compare_with_esptool` 对着官方 esptool 对拍镜像：格式实现在 `zl-esp-image`。
+zl-esp-image.workspace = true

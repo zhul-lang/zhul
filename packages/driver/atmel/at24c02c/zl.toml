@@ -1,0 +1,10 @@
+# atmel/at24c02c 的包身份（spec/packages.md §3）
+[package]
+name        = "atmel/at24c02c"
+version     = "0.1.0"
+kind        = "driver"
+description = "AT24C02C（2 Kbit I²C EEPROM）：地址探测/随机读/页写，具名错误码"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+authors     = ["Zhul"]
+keywords    = ["at24c02", "eeprom", "i2c", "driver"]

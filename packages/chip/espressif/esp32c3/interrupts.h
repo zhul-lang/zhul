@@ -1,0 +1,74 @@
+/* 由 `zl svd` 生成 —— 请勿手工编辑（改中断请改 SVD 后重新生成） */
+/* 来源：ESP32-C3（62 条中断） */
+#ifndef ZL_CHIP_INTERRUPTS_H
+#define ZL_CHIP_INTERRUPTS_H
+
+/* 外设中断号（IRQ0 起；向量表下标 = 16 + 中断号） */
+#define ZL_IRQ_AES 48
+#define ZL_IRQ_APB_ADC 43
+#define ZL_IRQ_APB_CTRL 14
+#define ZL_IRQ_ASSIST_DEBUG 54
+#define ZL_IRQ_BAK_PMS_VIOLATE 60
+#define ZL_IRQ_BT_BB 5
+#define ZL_IRQ_BT_BB_NMI 6
+#define ZL_IRQ_BT_MAC 4
+#define ZL_IRQ_CACHE_CORE0_ACS 61
+#define ZL_IRQ_CACHE_IA 36
+#define ZL_IRQ_CORE0_DRAM0_PMS 57
+#define ZL_IRQ_CORE0_IRAM0_PMS 56
+#define ZL_IRQ_CORE0_PIF_PMS 58
+#define ZL_IRQ_CORE0_PIF_PMS_SIZE 59
+#define ZL_IRQ_DMA_APBPERI_PMS 55
+#define ZL_IRQ_DMA_CH0 44
+#define ZL_IRQ_DMA_CH1 45
+#define ZL_IRQ_DMA_CH2 46
+#define ZL_IRQ_EFUSE 24
+#define ZL_IRQ_FROM_CPU_INTR0 50
+#define ZL_IRQ_FROM_CPU_INTR1 51
+#define ZL_IRQ_FROM_CPU_INTR2 52
+#define ZL_IRQ_FROM_CPU_INTR3 53
+#define ZL_IRQ_GPIO 16
+#define ZL_IRQ_GPIO_NMI 17
+#define ZL_IRQ_I2C_EXT0 29
+#define ZL_IRQ_I2C_MASTER 11
+#define ZL_IRQ_I2S0 20
+#define ZL_IRQ_ICACHE_PRELOAD0 41
+#define ZL_IRQ_ICACHE_SYNC0 42
+#define ZL_IRQ_LEDC 23
+#define ZL_IRQ_RMT 28
+#define ZL_IRQ_RSA 47
+#define ZL_IRQ_RTC_CORE 27
+#define ZL_IRQ_RWBLE 8
+#define ZL_IRQ_RWBLE_NMI 10
+#define ZL_IRQ_RWBT 7
+#define ZL_IRQ_RWBT_NMI 9
+#define ZL_IRQ_SHA 49
+#define ZL_IRQ_SLC0 12
+#define ZL_IRQ_SLC1 13
+#define ZL_IRQ_SPI1 18
+#define ZL_IRQ_SPI2 19
+#define ZL_IRQ_SPI_MEM_REJECT_CACHE 40
+#define ZL_IRQ_SYSTIMER_TARGET0 37
+#define ZL_IRQ_SYSTIMER_TARGET1 38
+#define ZL_IRQ_SYSTIMER_TARGET2 39
+#define ZL_IRQ_TG0_T0_LEVEL 32
+#define ZL_IRQ_TG0_WDT_LEVEL 33
+#define ZL_IRQ_TG1_T0_LEVEL 34
+#define ZL_IRQ_TG1_WDT_LEVEL 35
+#define ZL_IRQ_TIMER1 30
+#define ZL_IRQ_TIMER2 31
+#define ZL_IRQ_TWAI0 25
+#define ZL_IRQ_UART0 21
+#define ZL_IRQ_UART1 22
+#define ZL_IRQ_UHCI0 15
+#define ZL_IRQ_USB_DEVICE 26
+#define ZL_IRQ_WIFI_BB 3
+#define ZL_IRQ_WIFI_MAC 0
+#define ZL_IRQ_WIFI_MAC_NMI 1
+#define ZL_IRQ_WIFI_PWR 2
+
+/* 最大中断号与向量表规模（16 个内核异常 + 外设中断） */
+#define ZL_IRQ_MAX 61
+#define ZL_VECTOR_COUNT 78
+
+#endif /* ZL_CHIP_INTERRUPTS_H */

@@ -1,0 +1,11 @@
+[package]
+name        = "bme280-c3"
+version     = "0.1.0"
+kind        = "app"
+description = "ESP32-C3 上的 BME280 最小示例：I²C 走 GPIO matrix（SCL=IO4 / SDA=IO5）"
+license     = "MIT OR Apache-2.0"
+zl          = ">=0.3.0"
+
+[dependencies]
+"espressif/esp32c3"  = { path = "../../packages/chip/espressif/esp32c3" }
+"bosch/bme280"       = { path = "../../packages/driver/bosch/bme280" }

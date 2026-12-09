@@ -1,0 +1,23 @@
+// 记录类型：定长、按声明序布局、名义等价（两个字段相同的记录**不兼容**）。
+//
+// 演示：记录声明 / 构造式 `Point(x = …)`（**没有**记录字面量）/ 字段读写 /
+//       记录作为函数参数与返回值。跑法： zl build --run examples/record-point/main.zl
+type Point = { x: i16
+               y: i16 }
+
+// 记录按值传递与返回（本语言没有指针/引用可选传参，记录直接按值）
+fn shift(p: Point, dx: i16) -> Point {
+  Point(x = p.x +% dx, y = p.y)
+}
+
+state S = {
+  p: Point = Point(x = 1i16, y = 2i16)   // 初值必须是编译期常量
+  sum: i16 = 0
+  steps: u16 = 0
+}
+
+every 100ms {
+  state.p = shift(state.p, 2i16)
+  state.sum = state.p.x + state.p.y
+  state.steps = state.steps +% 1
+}

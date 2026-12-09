@@ -1,0 +1,319 @@
+// invensense/mpu6050 —— MPU-6050（六轴 IMU：三轴加速度 + 三轴陀螺 + 温度）的**纯协议驱动**
+//
+// 分工（与 atmel/at24c02c 同一套）：
+//   · 本包只描述**器件协议**：7 位地址（0x68/0x69）、寄存器地址、WHO_AM_I 判据、
+//     14 字节块读的形状、量程换算、具名错误码。
+//   · 不认识任何芯片包/板级包：每条函数收一个 `I2c.Master` 句柄（句柄形参机制）。
+//   · 真机档的 `I2c.Master` 由芯片包实现（`packages/chip/st/stm32f103c8t6`）。
+//
+// 器件事实的出处（**两份文档，一份入库一份点名缺**，详见同目录 SOURCE）：
+//   · 入库：vendor/MPU-6050A-DataSheet-V3.4.pdf = InvenSense PS-MPU-6000A-00 Rev 3.4（08/19/2013）
+//       - 7 位从地址：AD0 = 0 ⇒ `1101000`（0x68）；AD0 = 1 ⇒ `1101001`（0x69）
+//         出处：该 PDF「Electrical Characteristics」表里的 `I2C ADDRESS` 两行（p.7），
+//               以及「AD0 / SDO」引脚说明与「b1101000 / b1101001」正文（p.30 §9.3）
+//       - 陀螺灵敏度 131 / 65.5 / 32.8 / 16.4 LSB/(º/s)（FS_SEL = 0..3）：
+//         出处：同 PDF「Gyroscope Specifications」表（Sensitivity Scale Factor 四行）
+//       - 加速度灵敏度 16384 / 8192 / 4096 / 2048 LSB/g（AFS_SEL = 0..3）：
+//         出处：同 PDF「Accelerometer Specifications」表（Sensitivity Scale Factor 四行）
+//       - I²C 速率上限 400 kHz（Fast-mode）：同 PDF「I2C Operating Frequency」一行
+//   · **未入库（点名缺）**：InvenSense《MPU-6000/MPU-6050 Register Map and Descriptions》
+//     RM-MPU-6000A-00 —— 寄存器地址（0x75 / 0x3B / 0x41 / 0x43 / 0x6B / 0x1A..0x1C 等）
+//     与 WHO_AM_I 的复位值 0x68 都出自那份文档。TDK 把它移到了需要表单的文档门户，
+//     `curl` 拿到的是一张 HTML 页面（172 KB），**没有拿到 PDF 原件** ⇒ 本仓库不谎称入库。
+//     寄存器常量旁注的「RM §」是那份文档里的**寄存器名与编号**（如 `WHO_AM_I` = 117 = 0x75），
+//     不是本仓库核对过的行号 —— README/SOURCE 里如实标成「原件未入库」。
+//
+// 为什么返回 `u8` **具名错误码**：`Nack`/`Timeout`/`ArbitrationLost`/`ERR_BAD_ADDR`（地址拼错）/
+// `ERR_BAD_ID`（WHO_AM_I 不是 0x68：接线错、器件不是 MPU-6050、或总线串了别的从机）必须分得开。
+
+// ── 仅供本文件末尾的 `test` 块 `bind` 用（不被应用继承，见 ds3231 的同一段注释）─────
+periph bus: I2c.Master(speed = Fast)
+
+/// AD0 接地时的 7 位地址（`1101000`）—— PS-MPU-6000A-00「I2C ADDRESS」表
+pub const ADDR_LOW: u8 = 0x68
+/// AD0 接 VDDIO 时的 7 位地址（`1101001`）—— 同上
+pub const ADDR_HIGH: u8 = 0x69
+
+/// WHO_AM_I 的**复位值**（bits 6:1 = I²C 地址的低 6 位）—— RM-MPU-6000A-00（原件未入库）
+pub const ID_MPU6050: u8 = 0x68
+
+// ── 寄存器地址（RM-MPU-6000A-00；编号为文档里的寄存器序号）──────────────────
+/// `SMPLRT_DIV`（25 = 0x19）：采样率分频
+pub const REG_SMPLRT_DIV: u8 = 0x19
+/// `CONFIG`（26 = 0x1A）：DLPF 配置
+pub const REG_CONFIG: u8 = 0x1A
+/// `GYRO_CONFIG`（27 = 0x1B）：FS_SEL 量程
+pub const REG_GYRO_CONFIG: u8 = 0x1B
+/// `ACCEL_CONFIG`（28 = 0x1C）：AFS_SEL 量程
+pub const REG_ACCEL_CONFIG: u8 = 0x1C
+/// `ACCEL_XOUT_H`（59 = 0x3B）：从这里起 6 字节加速度 + 2 字节温度 + 6 字节陀螺
+pub const REG_ACCEL_XOUT_H: u8 = 0x3B
+/// `TEMP_OUT_H`（65 = 0x41）
+pub const REG_TEMP_OUT_H: u8 = 0x41
+/// `GYRO_XOUT_H`（67 = 0x43）
+pub const REG_GYRO_XOUT_H: u8 = 0x43
+/// `PWR_MGMT_1`（107 = 0x6B）
+pub const REG_PWR_MGMT_1: u8 = 0x6B
+/// `WHO_AM_I`（117 = 0x75）
+pub const REG_WHO_AM_I: u8 = 0x75
+
+/// `PWR_MGMT_1` 的位：DEVICE_RESET(bit7) / SLEEP(bit6) / CYCLE(bit5) / CLKSEL(bits 2:0)
+pub const PWR_DEVICE_RESET: u8 = 0x80
+pub const PWR_SLEEP: u8 = 0x40
+/// CLKSEL = 001：用 X 轴陀螺的 PLL 作时钟源（数据手册推荐的唤醒配置）
+pub const PWR_CLKSEL_PLL_XGYRO: u8 = 0x01
+
+/// 一次块读的长度：加速度 6 + 温度 2 + 陀螺 6 = **14 字节**（0x3B..0x48）
+pub const RAW_BYTES: u8 = 14
+
+/// 具名返回码（前三个对应 `I2c.Master` 的结果变体）
+pub const OK: u8 = 0
+pub const ERR_NACK: u8 = 0xE1
+pub const ERR_TIMEOUT: u8 = 0xE2
+pub const ERR_ARBITRATION_LOST: u8 = 0xE3
+pub const ERR_BAD_ADDR: u8 = 0xE4
+pub const ERR_BAD_ID: u8 = 0xE6
+
+/// 寄存器指针
+pub type Reg = u8[1]
+/// 14 字节原始读数：`[0..6)` = AX/AY/AZ（高字节在前），`[6..8)` = 温度，`[8..14)` = GX/GY/GZ
+pub type Raw = u8[14]
+/// 单字节
+pub type One = u8[1]
+/// 双字节（写寄存器用：地址 + 值）
+pub type Two = u8[2]
+
+/// 地址是否合法（0x68 或 0x69，取决于 AD0 接法）
+pub fn valid_addr(addr: u8) -> bool {
+  addr == ADDR_LOW or addr == ADDR_HIGH
+}
+
+/// 大端两字节 → 有符号 16 位（器件寄存器都是高字节在前）。
+///
+/// 注意：`as i16` 从 u8 转是**零扩展**，所以符号位必须手写补。
+pub fn be16(hi: u8, lo: u8) -> i16 {
+  let u: u16 = ((hi as u16) << 8) or (lo as u16)
+  if u >= 0x8000u16 { ((u as i32) - 65536) as i16 } else { u as i16 }
+}
+
+/// 加速度原始值 → **毫 g**（1 g = 1000 mg）。`afs` = `ACCEL_CONFIG` 的 AFS_SEL（0..3）。
+///
+/// 灵敏度出处（PS-MPU-6000A-00「Accelerometer Specifications」表）：
+/// AFS_SEL 0/1/2/3 ⇒ 16384 / 8192 / 4096 / 2048 LSB/g。
+/// 超出 0..3 的 `afs` 按 0 处理（`ACCEL_CONFIG` 只有 2 位，不会出现别的值）。
+pub fn accel_mg(raw: i16, afs: u8) -> i32 {
+  let lsb_per_g: i32 = if afs == 1u8 { 8192 } else if afs == 2u8 { 4096 } else if afs == 3u8 { 2048 } else { 16384 }
+  ((raw as i32) * 1000) / lsb_per_g
+}
+
+/// 陀螺灵敏度 ×10（LSB/(º/s) ×10）：FS_SEL 0..3 ⇒ 1310 / 655 / 328 / 164。
+///
+/// 出处（PS-MPU-6000A-00「Gyroscope Specifications」表）：131 / 65.5 / 32.8 / 16.4 LSB/(º/s)。
+/// 用 ×10 的整数是为了**不引入浮点**（Cortex-M3 没有 FPU，软浮点会把代码拖进几十 KB）。
+pub fn gyro_sens_x10(fs: u8) -> i32 {
+  if fs == 1u8 { 655 } else if fs == 2u8 { 328 } else if fs == 3u8 { 164 } else { 1310 }
+}
+
+/// 陀螺原始值 → **0.01 º/s**（`raw = 131`、FS_SEL = 0 时 = 100 = 1.00 º/s）。
+///
+/// 换算：`dps = raw / (sens_x10 / 10)` ⇒ `dps_x100 = raw * 1000 / sens_x10`。
+pub fn gyro_dps_x100(raw: i16, fs: u8) -> i32 {
+  ((raw as i32) * 1000) / gyro_sens_x10(fs)
+}
+
+/// 从 14 字节原始读数里取某一轴的 i16：`i` 是字节下标（0/2/4 = 加速度，8/10/12 = 陀螺，6 = 温度）。
+pub fn axis(in raw: Raw, i: u8) -> i16 {
+  be16(raw[i], raw[i + 1u8])
+}
+
+/// 读一个寄存器：`S <addr>+W <reg> Sr <addr>+R <1 字节> P`
+pub fn read_reg(dev: I2c.Master, addr: u8, in reg: Reg, inout out: One) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 校验芯片身份：读 `WHO_AM_I`（0x75），值必须是 0x68。
+///
+/// 返回值的分层（**不让"读到 0x00"冒充成功**）：
+///   `OK` = 读到 0x68；`ERR_BAD_ID` = 读到了别的值（`out[0]` 里是实测值，便于点名）；
+///   `ERR_NACK`/`ERR_TIMEOUT`/`ERR_ARBITRATION_LOST` = 总线层面的失败；`ERR_BAD_ADDR` = 地址拼错。
+pub fn verify_id(dev: I2c.Master, addr: u8, in reg: Reg, inout out: One) -> u8 {
+  let rc: u8 = read_reg(dev, addr, reg, out)
+  if rc == OK {
+    if out[0] == ID_MPU6050 { OK } else { ERR_BAD_ID }
+  } else {
+    rc
+  }
+}
+
+/// 写一个寄存器：`S <addr>+W <reg> <value> P`（寄存器地址是普通 `u8`，不用数组）
+pub fn write_reg(dev: I2c.Master, addr: u8, reg: u8, val: u8) -> u8 {
+  if valid_addr(addr) {
+    let buf: Two = [0u8, 0u8]
+    buf[0] = reg
+    buf[1] = val
+    match dev.write(addr, buf) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+/// 唤醒并选时钟源：`PWR_MGMT_1 = 0x01`（清 SLEEP，CLKSEL = X 轴陀螺 PLL）。
+pub fn wake(dev: I2c.Master, addr: u8) -> u8 {
+  write_reg(dev, addr, REG_PWR_MGMT_1, PWR_CLKSEL_PLL_XGYRO)
+}
+
+/// 设量程：`ACCEL_CONFIG = afs << 3`、`GYRO_CONFIG = fs << 3`（两位字段在 bit4:3）。
+///
+/// 出处（RM-MPU-6000A-00；原件未入库）：两个寄存器的 FS_SEL/AFS_SEL 都在 bit4:3。
+pub fn set_range(dev: I2c.Master, addr: u8, afs: u8, fs: u8) -> u8 {
+  let rc1: u8 = write_reg(dev, addr, REG_ACCEL_CONFIG, ((afs and 0x03u8) << 3))
+  let rc2: u8 = write_reg(dev, addr, REG_GYRO_CONFIG, ((fs and 0x03u8) << 3))
+  if rc1 == OK { rc2 } else { rc1 }
+}
+
+/// 一次块读 14 字节：`S <addr>+W <0x3B> Sr <addr>+R <14 字节> P`
+///
+/// 为什么一次读完：加速度/陀螺/温度是**同一采样时刻**的一组量；分开读会把两组不同时刻的
+/// 数据拼在一起（而且总线事务数 ×3）。顺序见 `REG_ACCEL_XOUT_H` 的注释。
+pub fn read_raw(dev: I2c.Master, addr: u8, in reg: Reg, inout out: Raw) -> u8 {
+  if valid_addr(addr) {
+    match dev.write_read(addr, reg, inout out) {
+      Ok => OK
+      Nack => ERR_NACK
+      Timeout => ERR_TIMEOUT
+      ArbitrationLost => ERR_ARBITRATION_LOST
+    }
+  } else {
+    ERR_BAD_ADDR
+  }
+}
+
+// ── 语言级单元测试（`zl test`；正常构建里不会编进去）─────────────────────
+// 全部宿主档：`bind bus = FakeI2c(...)` 逐字节对账，不需要硬件。
+
+test "WHO_AM_I：读到 0x68 才算认到器件（地址+W / 寄存器 / 重复起始 / 地址+R）" {
+  bind bus = FakeI2c(rx = [0x68u8])
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_LOW, reg, id) == OK
+  assert id[0] == 0x68u8
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 1u32
+  assert bus.served() == 1u32
+}
+
+test "WHO_AM_I 值不对：具名 ERR_BAD_ID（0xE6），实测值留在缓冲里" {
+  bind bus = FakeI2c(rx = [0x70u8])
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_LOW, reg, id) == ERR_BAD_ID
+  assert id[0] == 0x70u8
+  assert bus.transactions() == 1u32
+}
+
+test "器件无应答：具名 NACK（0xE1）" {
+  bind bus = FakeI2c()
+  bus.nak(ADDR_LOW)
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_LOW, reg, id) == ERR_NACK
+  assert bus.bytes() == 0u32
+}
+
+test "应答脚本取完：具名 TIMEOUT（0xE2），不静默补 0" {
+  bind bus = FakeI2c()
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_LOW, reg, id) == ERR_TIMEOUT
+  assert bus.served() == 0u32
+}
+
+test "地址拼错（0x70）：ERR_BAD_ADDR，一次事务都不发" {
+  bind bus = FakeI2c(rx = [0x68u8])
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, 0x70u8, reg, id) == ERR_BAD_ADDR
+  assert bus.transactions() == 0u32
+}
+
+test "AD0 = 1（0x69）也是合法地址：事务里的地址字节跟着变" {
+  bind bus = FakeI2c(rx = [0x68u8])
+  let reg: u8[1] = [0x75u8]
+  let id: u8[1] = [0u8]
+  assert verify_id(bus, ADDR_HIGH, reg, id) == OK
+  assert bus.transactions() == 1u32
+}
+
+test "14 字节块读：加速度/温度/陀螺一次读完（逐字节）" {
+  bind bus = FakeI2c(rx = [0x0Fu8, 0xA0u8, 0xF0u8, 0x60u8, 0x00u8, 0x00u8, 0x0Fu8, 0x00u8, 0xFFu8, 0x9Cu8, 0x00u8, 0x83u8, 0x7Fu8, 0xFFu8])
+  let reg: u8[1] = [0x3Bu8]
+  let raw: u8[14] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+  assert read_raw(bus, ADDR_LOW, reg, raw) == OK
+  assert axis(raw, 0u8) == 4000
+  assert axis(raw, 2u8) == -4000
+  assert axis(raw, 4u8) == 0
+  assert axis(raw, 6u8) == 3840
+  assert axis(raw, 8u8) == -100
+  assert axis(raw, 10u8) == 131
+  assert axis(raw, 12u8) == 32767
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 1u32
+  assert bus.served() == 14u32
+}
+
+test "量程换算：加速度 16384/8192/4096/2048 LSB/g ⇒ 1 g 都是 1000 mg" {
+  assert accel_mg(16384, 0u8) == 1000
+  assert accel_mg(8192, 1u8) == 1000
+  assert accel_mg(4096, 2u8) == 1000
+  assert accel_mg(2048, 3u8) == 1000
+  assert accel_mg(4000, 0u8) == 244
+  assert accel_mg(0, 0u8) == 0
+  assert accel_mg(-16384, 0u8) == -1000
+}
+
+test "量程换算：陀螺 131/65.5/32.8/16.4 LSB/(º/s) ⇒ 131 个 LSB 在 FS_SEL=0 时是 1.00 º/s" {
+  assert gyro_sens_x10(0u8) == 1310
+  assert gyro_sens_x10(1u8) == 655
+  assert gyro_sens_x10(2u8) == 328
+  assert gyro_sens_x10(3u8) == 164
+  assert gyro_dps_x100(131, 0u8) == 100
+  assert gyro_dps_x100(655, 1u8) == 1000
+  assert gyro_dps_x100(328, 2u8) == 1000
+  assert gyro_dps_x100(-164, 3u8) == -1000
+}
+
+test "唤醒：PWR_MGMT_1 = 0x01（清 SLEEP，CLKSEL = X 轴陀螺 PLL）" {
+  bind bus = FakeI2c()
+  assert wake(bus, ADDR_LOW) == OK
+  assert bus.transactions() == 1u32
+  assert bus.bytes() == 2u32
+}
+
+test "设量程：AFS_SEL/FS_SEL 写到 bit4:3（两次写，逐字节）" {
+  bind bus = FakeI2c()
+  assert set_range(bus, ADDR_LOW, 2u8, 1u8) == OK
+  assert bus.transactions() == 2u32
+  assert bus.bytes() == 4u32
+}
+
+test "大端拼字节：0x0F 0xA0 = 4000，0xF0 0x60 = -4000（符号扩展手写）" {
+  assert be16(0x0Fu8, 0xA0u8) == 4000
+  assert be16(0xF0u8, 0x60u8) == -4000
+  assert be16(0x00u8, 0x00u8) == 0
+  assert be16(0x7Fu8, 0xFFu8) == 32767
+  assert be16(0x80u8, 0x00u8) == (0i16 - 32767 - 1)
+}
