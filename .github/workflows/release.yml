@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin-arm64
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - name: 构建并从零解包验证发行包
+        run: python3 tools/release-package.py --platform ${{ matrix.platform }}
+      - name: 校验发行版本一致性
+        run: python3 tools/check-release.py
+      - name: 上传平台发行包
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/zl-*-${{ matrix.platform }}.tar.gz
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: 生成顶层 SHA256SUMS 并校验 tag 与版本一致
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER="$(python3 -c 'import tools.check_release' 2>/dev/null || grep -A5 '^\[workspace.package\]' Cargo.toml | grep '^version' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          test "$TAG_VER" = "$CARGO_VER"
+          cd release-artifacts
+          sha256sum zl-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/zl-*.tar.gz
+            release-artifacts/SHA256SUMS
