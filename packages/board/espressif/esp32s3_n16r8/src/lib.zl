@@ -1,2 +1,15 @@
-// ESP32-S3 N16R8 板级包（ZL 侧）。
-// 本批只落板级清单（见 ../zl.toml 与 ../SOURCE）；引脚绑定要等原理图，属后续批次。
+// ESP32-S3 N16R8 板级包（ZL 侧）：把芯片引脚绑定为板级名（docs/07 §5）。
+//
+// 出处：
+//   - packages/chip/espressif/esp32s3/chip.toml（GPIO10/11/12 能力声明）
+//   - ESP32-S3 Datasheet v2.2 p.16（Pin 15 = GPIO10、Pin 16 = GPIO11、Pin 17 = GPIO12）
+//   - ESP32-S3 TRM 第 36 章（MCPWM 互补对 p.1338 / 硬件捕获 §36.3.4 p.1359-1361）与 GPIO 矩阵 p.485-486
+
+import "espressif/esp32s3" as chip
+
+pub periph pwm_pair1: PwmPair(hz = 20_000, dead_time_ns = 1_000) on (chip.gpio11, chip.gpio12)
+// edge = 1（上升沿捕获，TRM p.1402 CAPx_MODE bits 2:1）
+pub periph pwm_cap1: PwmCapture(edge = 1) on chip.gpio10
+// 供应用以 `on (board.pwm_a, board.pwm_b)` 绑定的 MCPWM 互补对自由脚（Datasheet v2.2 p.16 Pin 4/5 = GPIO4/GPIO5，chip.toml:183,189）
+pub periph pwm_a: Gpio.Output on chip.gpio4
+pub periph pwm_b: Gpio.Output on chip.gpio5

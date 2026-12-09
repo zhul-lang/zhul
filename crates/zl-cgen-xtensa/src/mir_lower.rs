@@ -5466,9 +5466,11 @@ impl<'a> Cg<'a> {
                 });
             }
         }
-        self.emit(Instr::Call0 {
-            target: Target::Label(fn_label(self.program, "main")),
-        });
+        if self.program.fns.iter().any(|f| f.name == "main") {
+            self.emit(Instr::Call0 {
+                target: Target::Label(fn_label(self.program, "main")),
+            });
+        }
         if self.tasks.is_empty() {
             let spin = self.fresh_label("spin");
             self.asm.label(&spin);
@@ -13349,16 +13351,16 @@ pub fn lower(program: &Program, target: &LowerTarget) -> Result<Lowered, Vec<Dia
         Ok(i) => i,
         Err(e) => return Err(vec![unsupported(format!("汇编回填失败：{e}"))]),
     };
-    let Some(&main_entry) = entries.get("main") else {
-        return Err(vec![unsupported(
-            "程序里没有 `fn main`（下译入口；本批只支持应用入口函数）".to_string(),
-        )]);
-    };
     // 有启动垫片时：**入口 = 镜像起点**（ESP 应用镜像的约定：ROM/二级引导跳到第一段首字节，
     // 那 3 个字节是 `j code_origin`）；否则入口就是 `fn main`（语义测试用）。
     let entry = if target.startup.is_some() {
         target.origin
     } else {
+        let Some(&main_entry) = entries.get("main") else {
+            return Err(vec![unsupported(
+                "程序里没有 `fn main`（下译入口；本批只支持应用入口函数）".to_string(),
+            )]);
+        };
         main_entry
     };
 
