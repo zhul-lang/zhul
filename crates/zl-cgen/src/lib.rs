@@ -4114,6 +4114,11 @@ impl<'a> Gen<'a> {
             BinOp::Xor => "^",
             other => other.c_op(),
         };
+        // 回绕运算（`+%` / `-%` / `*%`）：C 对 u8/u16/i8/i16 会做整数提升（int），
+        // 必须显式强转回目标位宽以保证按类型模回绕（如 250u8 +% 20u8 == 14u8）。
+        if matches!(op, BinOp::AddWrap | BinOp::SubWrap | BinOp::MulWrap) && ty.is_int() {
+            return format!("({})({ls} {op_str} {rs})", ty.c_name());
+        }
         format!("({ls} {op_str} {rs})")
     }
 

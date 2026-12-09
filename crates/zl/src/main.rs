@@ -75,6 +75,8 @@ zl —— zhul平台命令行（嵌入式 ZL 语言的编译、校验与测试�
                                   构建确定性网表并运行电气规则检查（ERC）
   zl hw export <文件或工程> --out <目录>
                                   导出硬件一期交接物（netlist.json / 接线表 / 引脚图 / BOM 草稿 / ERC 报告）
+  zl sim run <文件.zl> [--stats] [--ms <N>] [--max-steps <N>]
+                                  在 MIR 确定性解释器中运行程序（虚拟时间推进，--stats 打印步数/栈深/虚拟时间）
   zl explain <错误码>             解释一个错误码（如 E3007）
   zl explain --all [--json]       列出全部错误码
   zl --version                    打印版本（`zl <版本>`，供脚本与插件解析）\n  zl --help                       显示本帮助
@@ -103,6 +105,7 @@ fn main() -> ExitCode {
         },
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("hw") => cmd_hw(&args[1..]),
+        Some("sim") => cmd_sim(&args[1..]),
         Some("explain") => cmd_explain(&args[1..]),
         Some("--version" | "-V") => {
             // 机器可读：脚本与编辑器插件会解析这一行
@@ -5701,6 +5704,105 @@ fn cmd_hw(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => usage_error("用法：zl hw check [--json] <路径> ｜ zl hw export <路径> --out <目录>"),
+    }
+}
+
+/// `zl sim run <文件.zl> [--stats] [--ms <N>] [--max-steps <N>]`：运行 `zl-sim` 确定性 MIR 解释器。
+fn cmd_sim(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("run") {
+        return usage_error("用法：zl sim run <文件.zl> [--stats] [--ms <N>] [--max-steps <N>]");
+    }
+    let mut show_stats = false;
+    let mut opts = zl_sim::SimOptions::default();
+    let mut target: Option<&str> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--stats" => show_stats = true,
+            "--ms" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) else {
+                    return usage_error("zl sim run 的 --ms 需要非负整数（毫秒）");
+                };
+                opts.virtual_ms = v;
+            }
+            "--max-steps" => {
+                i += 1;
+                let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) else {
+                    return usage_error("zl sim run 的 --max-steps 需要正整数");
+                };
+                opts.max_steps = v;
+            }
+            s if s.starts_with('-') => {
+                return usage_error(&format!("zl sim run 不认识选项 `{s}`"));
+            }
+            s => {
+                if target.is_some() {
+                    return usage_error("zl sim run 一次只接受一个 .zl 文件");
+                }
+                target = Some(s);
+            }
+        }
+        i += 1;
+    }
+
+    let Some(raw) = target else {
+        return usage_error("zl sim run 需要指定 .zl 文件路径");
+    };
+    let entry = match resolve_entry_file(raw) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("错误：{e}");
+            return ExitCode::from(1);
+        }
+    };
+    let Some(entry_str) = entry.to_str() else {
+        eprintln!("错误：路径不是合法 UTF-8：{}", entry.display());
+        return ExitCode::from(1);
+    };
+
+    let mut map = SourceMap::new();
+    let (_ds, lowered, _info) = match compile_project(&mut map, entry_str, false, true) {
+        Ok(ok) => ok,
+        Err(ds) => {
+            eprint!("{}", zl_diag::render_text(ds.items(), &map));
+            return ExitCode::from(1);
+        }
+    };
+
+    let outcome = zl_sim::run_mir_with(&lowered.program, opts);
+    for line in &outcome.trace {
+        println!("{line}");
+    }
+    if show_stats {
+        println!(
+            "stats: steps={} max_stack_depth={} virtual_time_ms={}",
+            outcome.steps, outcome.max_stack_depth, outcome.virtual_time_ms
+        );
+        for (k, v) in &outcome.state {
+            println!("state.{k}={v:?}");
+        }
+    }
+
+    match outcome.exit {
+        zl_sim::SimExit::Ok | zl_sim::SimExit::Return(_) => ExitCode::SUCCESS,
+        zl_sim::SimExit::Unsupported(reason) => {
+            eprintln!("error: 仿真能力不支持：{reason}");
+            ExitCode::from(5)
+        }
+        zl_sim::SimExit::Trap(msg) => {
+            eprintln!("error: 仿真 trap：{msg}");
+            ExitCode::from(1)
+        }
+        zl_sim::SimExit::Panic(msg) => {
+            eprintln!("error: 仿真 panic：{msg}");
+            ExitCode::from(1)
+        }
+        zl_sim::SimExit::StepLimitExceeded => {
+            eprintln!("error: 仿真步数超过上限 {}", opts.max_steps);
+            ExitCode::from(1)
+        }
     }
 }
 
