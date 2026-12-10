@@ -14,7 +14,7 @@
   --vp-home-hero-image-filter: blur(44px);
 }
 
-dark {
+.dark {
   --vp-c-brand-1: #a78bfa;
   --vp-c-brand-2: #8b5cf6;
   --vp-c-brand-3: #7c3aed;

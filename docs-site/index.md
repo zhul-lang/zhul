@@ -5,6 +5,9 @@ hero:
   name: "zhul"
   text: "面向裸机 MCU 的现代嵌入式语言"
   tagline: "编译速度比 clang 快 3.3×–3.5×，引脚与硬件能力编译期检查，零外部工具链直接产出固件"
+  image:
+    src: /logo.svg
+    alt: zhul logo
   actions:
     - theme: brand
       text: 快速开始

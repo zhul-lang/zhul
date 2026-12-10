@@ -16,8 +16,10 @@ const ebnfGrammar = JSON.parse(
   readFileSync(fileURLToPath(new URL('./grammars/ebnf.tmLanguage.json', import.meta.url)), 'utf8'),
 )
 
+const base = process.env.VITEPRESS_BASE || '/'
+
 export default defineConfig({
-  base: process.env.VITEPRESS_BASE || '/',
+  base,
   lang: 'zh-CN',
   title: 'zhul',
   description:
@@ -25,6 +27,7 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }],
     ['meta', { name: 'theme-color', content: '#7c3aed' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:title', content: 'zhul 官方文档' }],
