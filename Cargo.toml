@@ -40,7 +40,7 @@ members = [
 version      = "0.3.0"
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
-repository   = "https://example.invalid/zhul"
+repository   = "https://github.com/zhul-lang/zhul"
 rust-version = "1.85"
 publish      = false
 
