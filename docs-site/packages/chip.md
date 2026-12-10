@@ -134,7 +134,7 @@ __attribute__((section(".isr_vector"), used)) const void *const
 
 ## 接入新芯片并贡献给社区
 
-zhul 已内置 **21 个官方芯片包** 与 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、Espressif、WCH、GigaDevice 等 16 家厂商）。欢迎开发者为自己常用的芯片或开发板提交 PR：
+zhul 已内置 **21 个官方芯片包** 与 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、Espressif、WCH、GigaDevice、ArteryTek 等 16 家厂商），同时 **Nordic nRF52/53、NXP i.MX RT、Renesas RA、TI MSPM0/MSP430、STM8、PIC、RL78、ESP32 (LX6) 及 RISC-V 原生后端** 均在持续推进中。完整进展见 [架构与能力矩阵](/reference/capabilities)。欢迎开发者认领并提交 PR：
 
 | 方式 | 适用 | 做法 |
 | --- | --- | --- |

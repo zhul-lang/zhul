@@ -107,8 +107,13 @@ zl build --target thumbv7m-none-eabi --backend zl examples/native-backend/main.z
 | **Xtensa** (LX7 / LX106) | ESP32-S3、ESP8266 | ✅ | ✅ (`zl-cgen-xtensa`) |
 | **AVR** (8-bit) | ATmega328P（Arduino Uno） | ✅ | ✅ (`zl-cgen-avr`) |
 | **8051 / MCS-51** (8-bit) | STC8H8K64U（直出 Intel HEX） | — | ✅ (`zl-cgen-8051`) |
+| **RISC-V 原生后端** (`zl-riscv`) | ESP32-C3/C6、CH32V003、GD32VF103、BL616 | ✅ | 🚧 开发中 |
+| **MSP430** (16-bit) | TI MSP430G2 / FR 系列超低功耗 MCU | 🚧 开发中 | 🚧 规划中 |
+| **PIC / dsPIC** (8/16-bit) | Microchip PIC16 / PIC18 / PIC24 | 🚧 开发中 | 🚧 规划中 |
+| **STM8** (8-bit) | ST STM8S / STM8L 经典低成本 MCU | 🚧 开发中 | 🚧 规划中 |
+| **RL78 / MIPS / 复古架构** | Renesas RL78、PIC32 (MIPS)、ESP32 (Xtensa LX6)、Z80 / 6502 | 🚧 探索中 | 🚧 欢迎认领 |
 
-此外，仓库 `packages/community/` 已基于厂商 SVD 预置 **1,483 个社区芯片包**，覆盖 **ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、ArteryTek、Atmel、Cypress、Espressif、GigaDevice、Raspberry Pi、Freescale** 等 16 家主流芯片厂商。
+**芯片包生态**：已内置 **21 个官方芯片包**、**14 个官方板级包**，并在 `packages/community/` 预置 **1,483 个社区芯片包**（覆盖 **ST、NXP、Nordic nRF52/53、TI MSPM0、Renesas RA、Infineon、Silicon Labs、ArteryTek 雅特力 AT32、Atmel、Cypress、Espressif、GigaDevice、Raspberry Pi** 等 16 家厂商，其中 Nordic / NXP / TI / Renesas / 雅特力等主流芯片的完整外设驱动与真板验证正在持续推进中）。
 
 ### 欢迎加入适配更多芯片与指令集 Package
 

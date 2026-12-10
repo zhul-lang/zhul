@@ -18,6 +18,20 @@ description: zhul 支持的目标 MCU 架构、语言特性与双后端能力支
 | **8051 (8-bit)** | STC8H8K64U / 经典 8051 | `mcs51-unknown-none` | — | ✅（`zl-cgen-8051`） |
 | **宿主仿真（本机）** | macOS / Linux / Windows | 默认（`--run`） | ✅ | — |
 
+### 正在开发中 / 欢迎社区认领
+
+以下主流与特色指令集/芯片正在持续适配中，欢迎开发者通过 Issue 认领或提交 PR：
+
+| 指令集 / 芯片家族 | 代表型号 | 当前状态 |
+| --- | --- | --- |
+| **RISC-V 原生后端 (`zl-riscv`)** | ESP32-C3/C6、CH32V003、GD32VF103、博流 BL616 | 🚧 开发中（免外部工具链直出 RV32 机器码） |
+| **主流 ARM Cortex-M 芯片深化** | Nordic nRF52840/nRF5340、NXP LPC / i.MX RT、Renesas RA4M1（Uno R4）、TI MSPM0、雅特力 AT32、国民技术 N32 | 🚧 社区包外设驱动完善中 |
+| **Xtensa LX6** | ESP32 经典款 | 🚧 开发中 |
+| **MSP430 (16-bit)** | TI MSP430G2 / FR 超低功耗系列 | 🚧 开发中 |
+| **PIC / dsPIC (8/16-bit)** | Microchip PIC16 / PIC18 / PIC24 | 🚧 开发中 |
+| **STM8 (8-bit)** | ST STM8S / STM8L | 🚧 开发中 |
+| **RL78 / PIC32 / 复古架构** | Renesas RL78、PIC32 (MIPS)、Z80 / 6502 | 🚧 探索中（欢迎社区认领） |
+
 ::: tip 1,500+ 芯片包生态与社区贡献
 除上述 **21 个官方芯片包** 与 **14 个官方板级包**外，仓库 `packages/community/` 已预置 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、ArteryTek、Atmel、Cypress、Espressif、GigaDevice 等 16 家厂商）。欢迎使用 `zl svd` 适配并提交更多芯片与板级包，详见 [芯片包指南](/packages/chip)。
 :::
