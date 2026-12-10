@@ -1,4 +1,15 @@
-# zhul（Zhul）
+<p align="center">
+  <a href="https://zhul-lang.github.io/zhul/">
+    <img src="assets/logo.svg" width="120" height="120" alt="zhul logo" />
+  </a>
+</p>
+
+<h1 align="center">zhul</h1>
+
+<p align="center">
+  面向裸机 MCU 的现代嵌入式语言与高速原生 Rust 工具链<br />
+  <a href="https://zhul-lang.github.io/zhul/">官方文档</a> · <a href="https://zhul-lang.github.io/zhul/guide/getting-started">快速开始</a> · <a href="https://zhul-lang.github.io/zhul/toolchain/performance">性能对比</a>
+</p>
 
 面向嵌入式系统的静态编译语言与工具链：**Rust 单栈**（编译器 + 包平台 + 仿真 + 硬件产出 + LSP）。
 一个闭环软件 = 一个产品：

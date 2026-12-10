@@ -1,90 +1,79 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="zhul">
   <title>zhul</title>
   <defs>
-    <!-- 外框：电光紫 → 深靛蓝 -->
-    <linearGradient id="zhul-hex-bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+    <!-- 主棱镜：电光紫 → 皇家靛蓝 → 深紫夜 -->
+    <linearGradient id="zhul-hex-bg" x1="18" y1="10" x2="110" y2="118" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#8B5CF6"/>
-      <stop offset="52%" stop-color="#6D28D9"/>
-      <stop offset="100%" stop-color="#3B0764"/>
+      <stop offset="48%" stop-color="#6D28D9"/>
+      <stop offset="100%" stop-color="#2E1065"/>
     </linearGradient>
 
-    <!-- 左侧高光切面 -->
-    <linearGradient id="zhul-facet-l" x1="20" y1="18" x2="64" y2="114" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#C4B5FD" stop-opacity="0.32"/>
+    <!-- 上半棱镜玻璃反光 -->
+    <linearGradient id="zhul-facet-l" x1="20" y1="14" x2="72" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DDD6FE" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#7C3AED" stop-opacity="0.0"/>
     </linearGradient>
 
-    <!-- 外框边缘描边高光 -->
+    <!-- 外边框渐变高光 -->
     <linearGradient id="zhul-stroke" x1="20" y1="10" x2="108" y2="118" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#DDD6FE" stop-opacity="0.75"/>
-      <stop offset="50%" stop-color="#A78BFA" stop-opacity="0.25"/>
-      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.55"/>
+      <stop offset="0%" stop-color="#EDE9FE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#A78BFA" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.48"/>
     </linearGradient>
 
-    <!-- 闪电 Z 主体：暖金 → 琥珀橙（与品牌渐变完全统一） -->
-    <linearGradient id="zhul-z-main" x1="34" y1="24" x2="94" y2="104" gradientUnits="userSpaceOnUse">
+    <!-- 闪电 Z 主体：暖金 → 琥珀金 -->
+    <linearGradient id="zhul-z-main" x1="34" y1="26" x2="94" y2="102" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FEF08A"/>
-      <stop offset="45%" stop-color="#FBBF24"/>
+      <stop offset="46%" stop-color="#FBBF24"/>
       <stop offset="100%" stop-color="#F59E0B"/>
     </linearGradient>
 
-    <!-- 闪电 Z 折面阴影（营造 Vite/Vue 式立体折叠感） -->
-    <linearGradient id="zhul-z-fold" x1="42" y1="54" x2="92" y2="102" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#D97706"/>
+    <!-- 闪电 Z 下折面阴影（立体折叠） -->
+    <linearGradient id="zhul-z-fold" x1="48" y1="78" x2="94" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
     </linearGradient>
 
-    <!-- 芯片引脚微光 -->
-    <linearGradient id="zhul-pin" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#A78BFA"/>
-      <stop offset="100%" stop-color="#7C3AED"/>
+    <!-- 顶部折面高光 -->
+    <linearGradient id="zhul-z-top" x1="36" y1="34" x2="92" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#FEF08A" stop-opacity="0.06"/>
     </linearGradient>
 
-    <!-- 柔光阴影 -->
-    <filter id="zhul-glow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#1E0638" flood-opacity="0.45"/>
+    <filter id="zhul-glow" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="5" stdDeviation="4.5" flood-color="#1E0638" flood-opacity="0.48"/>
     </filter>
   </defs>
 
-  <!-- 极简芯片引脚刻度（左右各 2 枚，克制精致，小尺寸同样清晰） -->
-  <g fill="url(#zhul-pin)" opacity="0.85">
-    <rect x="6" y="48" width="10" height="6" rx="3"/>
-    <rect x="6" y="74" width="10" height="6" rx="3"/>
-    <rect x="112" y="48" width="10" height="6" rx="3"/>
-    <rect x="112" y="74" width="10" height="6" rx="3"/>
-  </g>
-
-  <!-- 主体：圆角六边形硅片棱镜 -->
+  <!-- 主体：极简几何六边形硅片棱镜 -->
   <path
-    d="M58.5 11.4 C61.9 9.5 66.1 9.5 69.5 11.4 L106.5 32.8 C109.9 34.8 112 38.4 112 42.3 V85.7 C112 89.6 109.9 93.2 106.5 95.2 L69.5 116.6 C66.1 118.5 61.9 118.5 58.5 116.6 L21.5 95.2 C18.1 93.2 16 89.6 16 85.7 V42.3 C16 38.4 18.1 34.8 21.5 32.8 Z"
+    d="M58.2 9.4 C61.8 7.3 66.2 7.3 69.8 9.4 L108.8 31.9 C112.4 34.0 114.6 37.8 114.6 42.0 V86.0 C114.6 90.2 112.4 94.0 108.8 96.1 L69.8 118.6 C66.2 120.7 61.8 120.7 58.2 118.6 L19.2 96.1 C15.6 94.0 13.4 90.2 13.4 86.0 V42.0 C13.4 37.8 15.6 34.0 19.2 31.9 Z"
     fill="url(#zhul-hex-bg)"
     stroke="url(#zhul-stroke)"
     stroke-width="2.2"
   />
 
-  <!-- 几何棱面高光 -->
+  <!-- 棱镜斜切高光面 -->
   <path
-    d="M58.5 11.4 C61.9 9.5 66.1 9.5 69.5 11.4 L106.5 32.8 C108.4 33.9 109.8 35.5 110.7 37.4 L17.3 90.6 C16.4 89.1 16 87.4 16 85.7 V42.3 C16 38.4 18.1 34.8 21.5 32.8 Z"
+    d="M58.2 9.4 C61.8 7.3 66.2 7.3 69.8 9.4 L108.8 31.9 C110.8 33.1 112.3 34.8 113.3 36.8 L14.7 91.2 C13.9 89.6 13.4 87.8 13.4 86.0 V42.0 C13.4 37.8 15.6 34.0 19.2 31.9 Z"
     fill="url(#zhul-facet-l)"
   />
 
-  <!-- 核心标志：锐利折叠感闪电 Z -->
+  <!-- 核心标志：立体折叠感闪电 Z -->
   <g filter="url(#zhul-glow)">
-    <!-- 上半段与主斜杠 -->
     <path
       d="M40 34 H89 C91.8 34 93.4 37.2 91.6 39.4 L60.2 78 H88 C90.2 78 92 79.8 92 82 V90 C92 92.2 90.2 94 88 94 H39 C36.2 94 34.6 90.8 36.4 88.6 L67.8 50 H40 C37.8 50 36 48.2 36 46 V38 C36 35.8 37.8 34 40 34 Z"
       fill="url(#zhul-z-main)"
     />
-    <!-- 下横折面加深，强化 3D 折叠光影（折痕与斜杠共线） -->
+    <!-- 上横折面轻高光（折痕与斜杠共线） -->
+    <path
+      d="M40 34 H80.8 L67.8 50 H40 C37.8 50 36 48.2 36 46 V38 C36 35.8 37.8 34 40 34 Z"
+      fill="url(#zhul-z-top)"
+    />
+    <!-- 下横折面加深（折痕与斜杠共线） -->
     <path
       d="M60.2 78 H88 C90.2 78 92 79.8 92 82 V90 C92 92.2 90.2 94 88 94 H47.2 L60.2 78 Z"
       fill="url(#zhul-z-fold)"
-    />
-    <!-- 顶部极细高光折线 -->
-    <path
-      d="M40 35.5 H88.5 L79.5 46.5 H68.5 L82 37.5 H40 Z"
-      fill="#FFFFFF"
-      opacity="0.38"
     />
   </g>
 </svg>

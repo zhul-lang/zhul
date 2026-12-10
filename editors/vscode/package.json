@@ -1,6 +1,6 @@
 {
   "name": "zhul-zl",
-  "displayName": "zhul Zhul",
+  "displayName": "zhul",
   "description": "zhul（Zhul）语言支持：语法高亮、诊断、补全、悬停、跳转、大纲与格式化（经由 zl lsp）",
   "version": "0.1.0",
   "publisher": "zhul",
@@ -13,7 +13,7 @@
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://example.invalid/zhul.git"
+    "url": "https://github.com/zhul-lang/zhul.git"
   },
   "main": "./dist/extension.js",
   "activationEvents": ["onLanguage:zl", "workspaceContains:**/*.zl"],
