@@ -15,8 +15,12 @@ description: zhul 支持的目标 MCU 架构、语言特性与双后端能力支
 | **RISC-V (RV32)** | ESP32-C3、ESP32-C6、CH32V003、GD32VF103 | `riscv32imc-unknown-none-elf` / `riscv32ec-unknown-none-elf` | ✅ | — |
 | **Xtensa LX7** | ESP32-S3 | `xtensa-esp32s3-none-elf` | ✅ | ✅（`zl-cgen-xtensa`） |
 | **AVR (8-bit)** | ATmega328P (Arduino Uno) | `avr-unknown-unknown` | ✅ | ✅（`zl-cgen-avr`） |
-| **8051 (8-bit)** | STC89C52 / 经典 8051 | `mcs51-unknown-none` | — | ✅（`zl-cgen-8051`） |
+| **8051 (8-bit)** | STC8H8K64U / 经典 8051 | `mcs51-unknown-none` | — | ✅（`zl-cgen-8051`） |
 | **宿主仿真（本机）** | macOS / Linux / Windows | 默认（`--run`） | ✅ | — |
+
+::: tip 1,500+ 芯片包生态与社区贡献
+除上述 **21 个官方芯片包** 与 **14 个官方板级包**外，仓库 `packages/community/` 已预置 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、ArteryTek、Atmel、Cypress、Espressif、GigaDevice 等 16 家厂商）。欢迎使用 `zl svd` 适配并提交更多芯片与板级包，详见 [芯片包指南](/packages/chip)。
+:::
 
 ## 语言特性支持总览
 

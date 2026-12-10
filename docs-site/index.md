@@ -30,8 +30,8 @@ features:
     details: "穷尽 match 保证状态机不漏分支；every 100ms / after 1s / interrupt / critical 直接内置为语言原语，结构一目了然。"
   - title: 无硬件即可宿主仿真
     details: "zl build --run 直接在本机运行逻辑并打印状态与 GPIO 轨迹，先验证业务与状态机，再一键构建烧录到真机。"
-  - title: 芯片包可从官方 SVD 生成
-    details: "zl svd 自动从芯片厂商的 CMSIS-SVD 文件生成寄存器映射与中断向量表，覆盖 ARM Cortex-M、RISC-V、ESP32、AVR 与 8051。"
+  - title: 一套语言覆盖 5 大 MCU 指令集
+    details: "统一支持 ARM Cortex-M、RISC-V、Xtensa、AVR 与 8051；内置 21 个官方芯片包、14 个板级包及 1,483 个社区芯片包（16 家主流厂商），欢迎通过 SVD 贡献更多芯片包。"
 ---
 
 ## 为什么选择 zhul 原生编译器
@@ -103,5 +103,5 @@ $ zl build --target thumbv7m-none-eabi --backend zl src/main.zl     # 自研原�
 | 查语法、类型、关键字与运算符 | [语言总览](/language/) ｜ [关键字速查](/language/keywords) ｜ [运算符速查](/language/operators) |
 | 看可直接运行的示例代码 | [示例导览](/guide/examples) |
 | 使用 GPIO / ADC / PWM / UART | [外设与引脚绑定](/language/peripherals) ｜ [外设类型与方法](/stdlib/peripherals) |
-| 为新芯片生成芯片包 | [由 SVD 生成芯片包](/packages/svd) |
+| 为新芯片生成芯片包 / 参与社区适配 | [由 SVD 生成芯片包](/packages/svd) ｜ [芯片包指南](/packages/chip) |
 | 查询报错信息 | [错误码速查](/reference/diagnostics) ｜ `zl explain <码>` |

@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://zhul-lang.github.io/zhul/"><img src="https://img.shields.io/badge/docs-zhul--lang.github.io-7c3aed?style=flat-square" alt="Documentation" /></a>
   <a href="https://github.com/zhul-lang/zhul/releases"><img src="https://img.shields.io/github/v/release/zhul-lang/zhul?style=flat-square&color=f59e0b" alt="Release" /></a>
+  <a href="https://zhul-lang.github.io/zhul/reference/capabilities"><img src="https://img.shields.io/badge/ISAs-ARM%20%7C%20RISC--V%20%7C%20Xtensa%20%7C%20AVR%20%7C%208051-10b981?style=flat-square" alt="Supported ISAs" /></a>
   <a href="https://github.com/zhul-lang/zhul/blob/main/LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License" /></a>
 </p>
 
@@ -29,6 +30,7 @@
 
 ## 核心特性
 
+- **一套语言覆盖 5 大 MCU 指令集**：ARM Cortex-M、RISC-V、Xtensa、AVR、8051 共用同一套语法与 `zl` 工具链，已内置 **21 个官方芯片包**、**14 个官方板级包** 与 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Espressif、WCH、GigaDevice 等 16 家厂商）。
 - **极速自研原生后端（比 `clang` 快 3.3×–3.5×）**：单进程 Rust 直接完成 `MIR → 目标机器码 → 自包含 ELF/BIN/HEX`，跳过 C 转译、LLVM 管线与外部链接器，零外部工具链依赖。
 - **引脚与硬件能力编译期检查**：`periph led: Gpio.Output on board.led1` 在构建期静态校验引脚能力（`E9010`）与引脚冲突（`E9011`），不把接线错误留到上电排查。
 - **显式溢出语义**：`+` / `+%` / `+|` / `+?` 明确区分默认检查、环绕、饱和与强制检查，算术行为不依赖编译器开关。
@@ -94,15 +96,34 @@ zl build --target thumbv7m-none-eabi --release examples/blink/main.zl
 zl build --target thumbv7m-none-eabi --backend zl examples/native-backend/main.zl
 ```
 
-## 支持的目标架构
+## 支持的指令集与芯片生态
 
-| 架构家族 | 代表芯片 / 开发板 | `clang` 后端 | `zl` 原生后端 |
+**zhul** 用一套统一的语言和工具链打通从 8 位经典单片机到 32 位高性能 MCU 的 **5 大主流指令集**：
+
+| 指令集架构（ISA） | 官方已适配代表芯片 / 开发板 | `clang` 后端 | `zl` 原生后端 |
 | --- | --- | --- | --- |
-| **ARM Cortex-M** | STM32F1/F4/G0/G4/H7、GD32F103、APM32F103、RP2040/RP2350 | ✅ | ✅ (`zl-arm`) |
-| **RISC-V (RV32)** | ESP32-C3、ESP32-C6、CH32V003、GD32VF103 | ✅ | — |
-| **Xtensa LX7** | ESP32-S3 | ✅ | ✅ (`zl-cgen-xtensa`) |
-| **AVR (8-bit)** | ATmega328P (Arduino Uno) | ✅ | ✅ (`zl-cgen-avr`) |
-| **8051 (8-bit)** | STC8H / STC89C52 | — | ✅ (`zl-cgen-8051`) |
+| **ARM Cortex-M** (M0+/M3/M4/M7/M33) | STM32F1/F4/G0/G4/H7、GD32F103、RP2040/RP2350（BluePill、Pico / Pico 2） | ✅ | ✅ (`zl-arm`) |
+| **RISC-V** (RV32IMC / RV32EC) | ESP32-C3、ESP32-C6、CH32V003、CH592F、GD32VF103（Longan Nano） | ✅ | — |
+| **Xtensa** (LX7 / LX106) | ESP32-S3、ESP8266 | ✅ | ✅ (`zl-cgen-xtensa`) |
+| **AVR** (8-bit) | ATmega328P（Arduino Uno） | ✅ | ✅ (`zl-cgen-avr`) |
+| **8051 / MCS-51** (8-bit) | STC8H8K64U（直出 Intel HEX） | — | ✅ (`zl-cgen-8051`) |
+
+此外，仓库 `packages/community/` 已基于厂商 SVD 预置 **1,483 个社区芯片包**，覆盖 **ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、ArteryTek、Atmel、Cypress、Espressif、GigaDevice、Raspberry Pi、Freescale** 等 16 家主流芯片厂商。
+
+### 欢迎加入适配更多芯片与指令集 Package
+
+zhul 将「芯片事实」与「语言/业务」彻底解耦，让适配一颗新芯片像写一个轻量包一样简单，**非常欢迎社区开发者提交 PR 贡献更多芯片包与板级包**：
+
+```bash
+# 1. 用芯片厂商官方 CMSIS-SVD 自动生成寄存器映射与中断表
+zl svd vendor/YOUR_CHIP.svd --name <vendor>/<chip> -o packages/chip
+
+# 2. 在 chip.toml 补齐封装引脚能力表 [pin.*]，按需补充板级包 packages/board/
+# 3. 校验包规范并提交 Pull Request
+zl pkg check packages/chip/<vendor>/<chip>
+```
+
+详细适配教程见 [芯片包开发指南](https://zhul-lang.github.io/zhul/packages/chip) 与 [由 SVD 生成芯片包](https://zhul-lang.github.io/zhul/packages/svd)。
 
 ## 生态与仓库结构
 

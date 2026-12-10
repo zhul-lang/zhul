@@ -132,12 +132,21 @@ __attribute__((section(".isr_vector"), used)) const void *const
 | 时钟等待带超时 | HSE/PLL 起振失败进入 `zl_panic`，不静默继续 |
 | 只用 32 位算术 | 真机档是 `-nostdlib`，64 位除法会引入未定义的 `__aeabi_*` |
 
-## 接入新芯片的两条路
+## 接入新芯片并贡献给社区
+
+zhul 已内置 **21 个官方芯片包** 与 **1,483 个社区芯片包**（覆盖 ST、NXP、Nordic、TI、Renesas、Infineon、Silicon Labs、Espressif、WCH、GigaDevice 等 16 家厂商）。欢迎开发者为自己常用的芯片或开发板提交 PR：
 
 | 方式 | 适用 | 做法 |
 | --- | --- | --- |
-| 官方有 SVD | 推荐 | `zl svd 官方.svd --name 厂商/型号 -o packages/chip` 生成映射，再手写引脚表与驱动 |
-| 没有 SVD | 小芯片 | 全文手写 `chip.toml` + `registers.h` + `drivers.h`/`registers.c` |
+| 官方有 SVD | **推荐** | `zl svd 官方.svd --name <厂商>/<型号> -o packages/chip` 自动生成寄存器与中断表，再补齐 `[pin.*]` 引脚能力与驱动 |
+| 没有 SVD | 8 位/小芯片 | 使用 `zl pkg init <厂商>/<型号> --kind chip` 生成合规骨架后手写寄存器与驱动 |
+
+提交前运行校验并附上最小可编译示例即可提 PR：
+
+```console
+$ zl pkg check packages/chip/<厂商>/<型号>
+$ zl svd vendor/<芯片>.svd --name <厂商>/<型号> -o packages/chip --check
+```
 
 ## 相关
 
