@@ -59,7 +59,7 @@ error[E9131]: chip.toml 与 SVD 不一致（生成后手改过？）
 ```
 
 许可证会从已有 `SOURCE` 读回，因此回归检查不必重复传 `--license`。
-建议在 CI 里跑 `--check`（本仓库的门禁就是这么做的）。
+建议在 CI 中运行 `--check`，确保生成文件未被意外手动修改。
 
 ## 接入厂商官方 SVD
 
@@ -67,7 +67,7 @@ error[E9131]: chip.toml 与 SVD 不一致（生成后手改过？）
 2. 运行 `zl svd … -o packages/chip`（已存在的 `[pin.*]` 与手写段会保留）；
 3. 检查 `git diff`：确认基址、中断号与手册一致；
 4. 补齐**手写**部分：引脚能力表、`drivers.h` / `registers.c`；
-5. 跑门禁：`zl svd … --check`、示例真机档构建、向量表逐槽核对。
+5. 验证：`zl svd … --check`、示例真机档构建与向量表核对。
 
 ::: warning 本仓库的 SVD 是"最小手写夹具"
 `packages/chip/st/stm32f103c8t6/vendor/STM32F103xx.svd` 是**手写的最小寄存器子集**

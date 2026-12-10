@@ -2,15 +2,12 @@
   "name": "zhul-docs",
   "private": true,
   "type": "module",
-  "description": "zhul（Zhul）官方技术文档 —— VitePress 站点",
+  "description": "zhul 官方文档手册 —— VitePress 站点",
   "scripts": {
-    "sync": "python3 ../tools/gen-docs-site.py",
-    "sync:check": "python3 ../tools/gen-docs-site.py --check",
-    "snippets:check": "python3 ../tools/check-doc-snippets.py",
-    "dev": "bun run sync && vitepress dev",
-    "build": "bun run sync && vitepress build",
+    "dev": "vitepress dev",
+    "build": "vitepress build",
     "preview": "vitepress preview",
-    "check": "bun run sync:check && bun run snippets:check"
+    "snippets:check": "python3 ../tools/check-doc-snippets.py"
   },
   "devDependencies": {
     "vitepress": "^1.6.3"

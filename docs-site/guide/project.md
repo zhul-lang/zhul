@@ -59,13 +59,12 @@ backend = "clang"
 | --- | --- | --- |
 | `[package]` | `name` | 包名。官方命名空间是 `zhul/`；厂商芯片包按 `厂商/型号`（如 `st/stm32f103c8t6`） |
 | | `version` | 语义化版本 |
-| `[dependencies]` | `"包名" = { path = "…" }` | 路径依赖（当前唯一形式） |
+| `[dependencies]` | `"包名" = { path = "…" }` 或 `{ git = "…" }` | 支持本地路径依赖、Git 仓库依赖与 `zl.lock` 锁文件 |
 | `[build]` | `backend` | `clang` 或 `zl`；也可被 `--backend` 覆盖，或由芯片包 `[chip] backend` 给出默认值 |
 | `[clock]` | `hse_hz` / `sysclk_hz` | **只有板级包**写：外部晶振与实际系统时钟（见 [板级包](/packages/board)） |
 
-::: warning 依赖形式的现状
-目前只实现了 **path 依赖**。版本约束求解（`zl.lock`）与从包平台拉取依赖属于设计中的能力，
-见 [包、依赖与构建](/packages/#依赖求解的现状)。
+::: tip 依赖管理与锁文件
+使用 `zl pkg install --path ...` 或 `zl pkg install gh:owner/repo --tag v0.1.0` 安装依赖时，工具链会自动写入 `zl.toml` 并生成确定性的 `zl.lock` 校验锁文件。详见 [包、依赖与构建](/packages/)。
 :::
 
 ## 后端选择的三层优先级

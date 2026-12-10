@@ -102,7 +102,7 @@ periph console: Uart(baud = 115_200, data_bits = 8, parity = None, stop = One, f
 参数全集（含默认值）见 [外设类型与方法 § 配置参数](/stdlib/peripherals#配置参数)。
 
 ::: warning 配置参数的后端支持面（2026-11-02）
-参数在**语言层**都合法（`spec/stdlib.json` 校验名字/类型），但"后端支持与否"要按目标看：
+参数在语言层均由编译器静态校验名字与类型，具体后端支持情况如下：
 
 - **Xtensa（ESP32-S3）**：`Pwm` 的 `hz`/`invert` 已实现；`Adc` 的 `resolution_bits` 接受 9..=12，
   `continuous` 声明级点名；`Pwm` 的 `complementary`/`dead_time_ns` 声明级点名（LEDC 无死区硬件，
