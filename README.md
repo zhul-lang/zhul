@@ -14,6 +14,7 @@
   <a href="https://zhul-lang.github.io/zhul/"><img src="https://img.shields.io/badge/docs-zhul--lang.github.io-7c3aed?style=flat-square" alt="Documentation" /></a>
   <a href="https://github.com/zhul-lang/zhul/releases"><img src="https://img.shields.io/github/v/release/zhul-lang/zhul?style=flat-square&color=f59e0b" alt="Release" /></a>
   <a href="https://zhul-lang.github.io/zhul/reference/capabilities"><img src="https://img.shields.io/badge/ISAs-ARM%20%7C%20RISC--V%20%7C%20Xtensa%20%7C%20AVR%20%7C%208051-10b981?style=flat-square" alt="Supported ISAs" /></a>
+  <a href="https://github.com/zhul-lang/zhul/discussions"><img src="https://img.shields.io/badge/community-Discussions-8b5cf6?style=flat-square" alt="Community Discussions" /></a>
   <a href="https://github.com/zhul-lang/zhul/blob/main/LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License" /></a>
 </p>
 
@@ -21,7 +22,8 @@
   <a href="https://zhul-lang.github.io/zhul/">官方文档</a> ·
   <a href="https://zhul-lang.github.io/zhul/guide/getting-started">快速开始</a> ·
   <a href="https://zhul-lang.github.io/zhul/guide/examples">示例导览</a> ·
-  <a href="https://zhul-lang.github.io/zhul/toolchain/performance">性能对比</a>
+  <a href="https://zhul-lang.github.io/zhul/toolchain/performance">性能对比</a> ·
+  <a href="https://github.com/zhul-lang/zhul/discussions">社区讨论</a>
 </p>
 
 ---
@@ -180,9 +182,11 @@ zhul/
 └── spec/         # 语言文法、标准库与诊断码权威规范
 ```
 
-## 参与贡献
+## 社区与贡献
 
-欢迎提交 Issue 和 Pull Request！贡献前请先阅读 [CONTRIBUTING.md](https://github.com/zhul-lang/.github/blob/main/CONTRIBUTING.md)。
+- **社区讨论（Q&A / 芯片适配需求 / 作品展示）**：[GitHub Discussions](https://github.com/zhul-lang/zhul/discussions)
+- **提交 Bug 或认领开发板适配**：[GitHub Issues](https://github.com/zhul-lang/zhul/issues/new/choose)
+- **贡献指南**：请先阅读 [CONTRIBUTING.md](https://github.com/zhul-lang/.github/blob/main/CONTRIBUTING.md) 与 [SUPPORT.md](https://github.com/zhul-lang/.github/blob/main/SUPPORT.md)
 
 ```bash
 # 运行完整测试套件
