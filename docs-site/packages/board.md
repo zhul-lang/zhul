@@ -124,4 +124,3 @@ every 100ms {
 
 - [芯片包](/packages/chip)
 - [外设与引脚绑定](/language/peripherals)
-- [硬件产出与电气检查（设计）](/design/13-硬件产出与电气检查)

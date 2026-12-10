@@ -55,4 +55,4 @@
 ## 相关
 
 - [外设类型与方法](/stdlib/peripherals)
-- [标准库规范原文](/reference/stdlib-spec)
+- [语言总览](/language/)

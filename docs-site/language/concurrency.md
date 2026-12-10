@@ -5,22 +5,6 @@ description: every / after / interrupt / critical 与事件处理器
 
 # 中断、周期任务与并发
 
-<!-- capabilities:page-status -->
-
-::: info 本页能力状态（由脚本实测生成）
-下面这些能力都出现在本页。状态来自 [能力矩阵](/reference/capabilities)，每一行都有对应的编译/构建断言，不是手写的。
-
-| 能力 | clang 后端 | zl 后端 | 说明 |
-| --- | --- | --- | --- |
-| 并发：every / after / interrupt / critical | ✅ | ✅ | 调度是语言的一部分，两个后端都支持：`critical`（临界区，自研后端用 MRS/CPSID/MSR PRIMASK 保存-关闭-恢复），`every` / `after`（自研后端自带 SysTick 节拍与 main 上下文调度），`interrupt`（自研后端按芯片包的中断表装向量并在 NVIC 使能）。clang 后端另有宿主档的 `--irq` 注入用于测试 |
-| 停滞看门狗 `on stall(state.x, 5s)` | ✅ | ⛔ | 某个状态量在给定时间内没有「喂狗」就触发处理器（示例见 examples/stall-watchdog） |
-| 自研后端的周期任务：`every` / `after` + SysTick 节拍 | ✅ | ✅ | 自研后端自己装 SysTick：`SYST_RVR = sysclk/1000 - 1`、`SYST_CVR = 0`、`SYST_CSR = 7`，中断只把节拍加一，真正的活留给 main 上下文的 `zl_tick_body`（语义与 C 后端逐字对齐：`every` 用 `now % period == 0`，`after` 用一次性标志 + `now >= delay`）。系统时钟来自板级包 `zl.toml` 的 `[clock]`，**只有该包被 import 进源码时才会被登记**；没有时钟又用了任务 → 明确报错（不静默按错的频率走） |
-| 自研后端的外设中断：`interrupt NAME priority N` | ✅ | ✅ | 向量号从**芯片包的 `interrupts.h`** 读（由 `zl svd` 从 SVD 生成，C 后端与自研后端同一份事实），向量表下标 = 16 + 向量号，`zl_init` 负责在 NVIC 里使能并按高 4 位写优先级；中断体就是普通函数（异常返回由硬件的 EXC_RETURN 完成）。芯片包**必须在源码里被 import**，它的构建事实才会被登记；名字查不到就点名报错，不猜向量号 |
-| 中断链：登记 → 中断控制器使能 → 分发 → 语言层 ISR | ✅ | ⛔ | 三处真缺口（都会让编译链接门禁全绿、中断就是不来）：①cgen 发的中断号是**声明序**、而向量表/陷阱入口用的是**芯片号**（interrupts.h）—— 只有第一个声明的恰好是 EXTI0 时才歪打正着；②**中断控制器那一侧从来没人使能**（Arm 缺 NVIC_ISERn、WCH 缺 PFIC->IENR）；③Arm 的固定启动文件只声明了 EXTI0/TIM2 两个槽位、分发序号还写死成 0/1，别的 interrupt X 在真机档**根本没有槽位**。修法：运行时新增挂钩 zl_chip_irq_route_enable(idx)（登记时调用；Arm 默认写 NVIC_ISER，非 Arm 由芯片包实现，缺了就是链接期点名缺符号）；Arm 向量表的**所有外设槽位**共用 zl_irq_dispatch_generic（读 ICSR.VECTACTIVE 再按芯片号分发，槽位数按 ZL_IRQ_MAX 开）；cgen 的 ZL_IRQ_* 改用芯片号（zl build 解析 interrupts.h 后传入，与自研后端同一个解析器）；CH32V003 按**厂商机制**走内存向量表 + 硬件压栈（mstatus = 0x1880、csrw 0x804, 3、mtvec = 表\\|3，表由芯片包提供、槽位全指向同一个入口），并补上 PFIC 的 IENR 使能链。**可执行断言**（interrupt_chain.rs 2 条，Arm 那条是**真跑**）：在 Thumb 解释器里调 zl_rt_register_irq(37, &zl_irq_USART1)，断言 NVIC_ISER1 的第 5 位真的被置起；再调 zl_irq_dispatch(37)，断言**语言层 ISR 体真的跑了**（state.hits +1）；另外断言 IRQ 6/28/37/最大值四个槽位都指向通用入口、生成代码里 ZL_IRQ_EXTI0 = 6 / ZL_IRQ_USART1 = 37（芯片号）；CH32V003 那一半断言向量表存在、.zl_vector 段长 = (ZL_IRQ_MAX+1)*4、每个槽位都指向同一个入口。**硅上未验证**；CH32V003 的模式 3 硬件语义取自厂商向量表的形状（手册的中断章节仍未到手）。 |
-:::
-
-<!-- capabilities:page-status:end -->
-
 
 zhul没有"线程"和"锁"：并发面只有三样东西——
 **周期任务**、**一次性延时**、**中断服务程序**，加上保护共享状态的 `critical`。
@@ -229,4 +213,3 @@ every 500ms {
 
 - [状态与状态机](/language/state)
 - [外设与引脚绑定](/language/peripherals)
-- [语义规范：并发与中断](/reference/language-semantics)

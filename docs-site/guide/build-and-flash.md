@@ -81,4 +81,3 @@ $ openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
 
 - [命令行参考](/toolchain/cli)
 - [代码生成后端](/toolchain/backends)
-- [测试与质量（设计）](/design/09-测试与质量)

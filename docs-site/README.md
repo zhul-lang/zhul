@@ -1,6 +1,6 @@
 # zhul官方文档站（VitePress）
 
-这是zhul（Zhulong）的官方技术文档站，用 **VitePress** + **bun** 构建。
+这是zhul的官方技术文档站，用 **VitePress** + **bun** 构建。
 
 ## 快速开始
 

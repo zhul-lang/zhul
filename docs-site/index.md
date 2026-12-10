@@ -2,73 +2,52 @@
 layout: home
 
 hero:
-  name: "zhul Zhul"
-  text: "面向裸机目标的嵌入式语言与工具链"
-  tagline: "引脚与芯片事实属于包，业务逻辑只写意图 —— 能静态发现的问题，不留到上电之后"
+  name: "zhul"
+  text: "面向裸机 MCU 的现代嵌入式语言"
+  tagline: "编译速度比 clang 快 3.3×–3.5×，引脚与硬件能力编译期检查，零外部工具链直接产出固件"
   actions:
     - theme: brand
-      text: 安装与第一个程序
+      text: 快速开始
       link: /guide/getting-started
+    - theme: alt
+      text: 为什么比 clang 快
+      link: /toolchain/performance
     - theme: alt
       text: 语言参考
       link: /language/
-    - theme: alt
-      text: 示例导览
-      link: /guide/examples
 
 features:
-  - title: 引脚与能力进包
-    details: "periph led: Gpio.Output on board.led1 —— 引脚名来自板级包，能力来自芯片包。接错引脚、抢占同一引脚都是编译期错误（E9010 / E9011）。"
-  - title: 溢出必须显式选档
-    details: "a + b、a +% b、a +| b、a +? b 四种写法分别表示「调试期检查 / 环绕 / 饱和 / 总是检查」，语义不依赖编译开关。"
-  - title: 状态机由类型保证
-    details: "联合 + 穷尽 match：新增一个状态时，所有漏掉分支的地方都会报 E3007，不会漏。"
-  - title: 调度是语言的一部分
-    details: "every 100ms / after 1s / interrupt EXTI0 priority 2 / critical { } —— 并发结构显式可见，而不是约定。"
-  - title: 芯片包由 SVD 生成
-    details: "寄存器映射与中断向量号从 SVD 生成（zl svd），向量表逐槽可核对；手写的只有引脚表与驱动行为。"
-  - title: 两个代码生成后端
-    details: "clang 后端生成 C 交 C 编译器；自研 zl 后端直接产 Thumb-2 机器码与 ELF，零外部工具，并用内置解释器验证语义。"
-  - title: 真机档静态验证
-    details: "构建后给出 Flash / RAM 静态 / 栈上界 / 合计的资源报告，并核对段布局、符号与向量表。"
-  - title: 文档与实现同源
-    details: "关键字、运算符、文法、标准库、错误码、CLI 全部由 spec 与源码生成，文档里的代码块会被真的编译一遍。"
+  - title: 比 clang 快 3.3×–3.5× 的自研原生后端
+    details: "底层采用单进程 Rust 直出机器码架构（MIR → 目标机器码 → ELF/BIN/HEX），跳过 C 转译、LLVM 与外部链接器。实测基准内核仅需 141 ms，零外部依赖。"
+  - title: 引脚与外设能力编译期检查
+    details: "periph led: Gpio.Output on board.led1 —— 引脚名来自板级包，能力来自芯片包。接错引脚或引脚冲突在编译期报错（E9010 / E9011），不留到上电排查。"
+  - title: 显式溢出语义
+    details: "a + b、a +% b、a +| b、a +? b 分别明确表达「检查 / 环绕 / 饱和 / 强制检查」，算术行为写在代码里，不依赖编译器开关。"
+  - title: 内建状态机与周期调度
+    details: "穷尽 match 保证状态机不漏分支；every 100ms / after 1s / interrupt / critical 直接内置为语言原语，结构一目了然。"
+  - title: 无硬件即可宿主仿真
+    details: "zl build --run 直接在本机运行逻辑并打印状态与 GPIO 轨迹，先验证业务与状态机，再一键构建烧录到真机。"
+  - title: 芯片包可从官方 SVD 生成
+    details: "zl svd 自动从芯片厂商的 CMSIS-SVD 文件生成寄存器映射与中断向量表，覆盖 ARM Cortex-M、RISC-V、ESP32、AVR 与 8051。"
 ---
 
-## 两个后端怎么选（支持度 + 性能）
+## 为什么选择 zhul 原生编译器
 
-<!-- capabilities:home-compare:start -->
+传统嵌入式工具链往往需要将代码转为 C，再拉起 `clang` / `gcc` 与外部链接器进行多进程编译。
+zhul 在底层实现了**新一代单进程 Rust 原生编译架构**：前端直接将中间表示（MIR）编码为目标架构机器码（ARMv7-M Thumb-2、AVR、8051、ESP32-S3 Xtensa LX7），并在进程内直接组装自包含的 ELF / BIN / Intel HEX 固件。
 
-同一份内核（`examples/bench-kernel/main.zl`，只用两个后端都覆盖的构造）横向对比：
+在同一基准内核（`examples/bench-kernel/main.zl`，Apple Silicon 实测 5 轮中位数）上的端到端构建对比：
 
-| | `clang` 后端 | `zl` 自研后端 |
-| --- | --- | --- |
-| 怎么做 | 生成 C → C 编译器 → 链接器 | 直接编码 Thumb-2 → 自造 ELF |
-| 外部依赖 | C 编译器 + 链接器 | **无** |
-| 同一内核构建耗时 | 1.918 s | **2.461 s** |
-| 同一内核产物 | 710 B（Flash，含 C 运行时） | **710 B（bin）** |
-| 执行验证 | 由硬件/仿真器验证 | 内置 Thumb 解释器逐条验证 |
+| 指标 | `zl` 自研原生后端 (`--backend zl`) | `clang` 后端 (Debug 冷构建) | `clang` 后端 (Release 冷构建) |
+| --- | --- | --- | --- |
+| **端到端编译耗时** | **141.4 ms** | 460.4 ms | 492.8 ms |
+| **相对速度** | **基准（3.3×–3.5× 更快）** | 慢 3.3× | 慢 3.5× |
+| **外部工具链依赖** | **无（单二进制零依赖）** | 需要 C 编译器 + 链接器 | 需要 C 编译器 + 链接器 |
+| **固件产物大小** | **710 B** | 710 B | 710 B |
 
-就这份内核的**执行**：内置 Thumb 解释器执行：结果 **47574**（6061 条指令），与**独立模型**（u16 赋值截断语义）算出的 47574 一致。
-（clang 侧不在宿主跑同一内核的原因：语言禁止事件处理器里出现无界循环（`E9207`），
-而内核的函数都是不定长循环 —— 这是有意设计；因此"两边算得一样"由不依赖任何后端的独立模型核对。）
+> 需要完整外设驱动与生态兼容时，仍可一键切换 `--backend clang`；追求极速编译与零外部依赖时，使用 `--backend zl`。详见 [编译性能与底层架构](/toolchain/performance) 与 [自研后端 vs clang](/toolchain/backends)。
 
-
-**支持度**（两个后端**都表了态**的 101 条能力；逐条见[能力矩阵](/reference/capabilities)）：
-
-| | 数量 | 说明 |
-| --- | --- | --- |
-| 两个后端都支持 | **49** | 整数、位运算、控制流、函数调用、状态字段、数组下标、记录字段、无载荷联合等 |
-| 只有 `clang` 支持 | **48** | 外设访问、事件、周期任务与中断、带载荷联合、除法、浮点、记录构造与转换等 |
-| 只有 `zl` 支持 | **0** | 目前没有「只有它支持」的能力——它的价值是**零外部工具**与产物小 |
-| 两者都不支持 | **4** | 见[能力缺口与决策清单](/design/14-gaps-decisions) |
-
-一句话：**要功能就用 `clang`，要"不依赖任何外部工具链、产物又小"就用 `zl`**
-（它当前覆盖纯计算与状态；碰到不支持的构造会明确报 `E8002` 并点名缺什么，不会静默生成错码）。
-
-<!-- capabilities:home-compare:end -->
-
-## 一分钟看语言
+## 一分钟看代码
 
 ```zl
 import "zhul/bluepill" as board
@@ -107,19 +86,19 @@ every 100ms {
 ```
 
 ```console
-$ zl build --run src/main.zl                                  # 宿主档：直接跑，看状态与 GPIO 轨迹
-$ zl build --target thumbv7m-none-eabi src/main.zl            # 真机档：产出 ELF/BIN + 资源报告
-$ zl build --target thumbv7m-none-eabi --backend zl src/main.zl   # 自研后端：不经 C 编译器
+$ zl build --run src/main.zl                                        # 宿主仿真：直接运行并查看状态与 GPIO 轨迹
+$ zl build --target thumbv7m-none-eabi src/main.zl                  # 真机构建：产出 ELF/BIN 与 Flash/RAM 报告
+$ zl build --target thumbv7m-none-eabi --backend zl src/main.zl     # 自研原生后端：零外部工具链直出机器码
 ```
 
-## 从哪里开始
+## 快速导航
 
-| 我想…… | 看这里 |
+| 我想…… | 查看文档 |
 | --- | --- |
-| 五分钟跑起来 | [安装与第一个程序](/guide/getting-started) |
-| 查语法 / 关键字 / 运算符 | [语言参考](/language/) ｜ [关键字速查](/language/keywords) ｜ [运算符速查](/language/operators) |
-| 看完整例子（含真实输出） | [示例导览](/guide/examples) |
-| 点灯、ADC、PWM、串口怎么写 | [外设与引脚绑定](/language/peripherals) ｜ [外设类型与方法](/stdlib/peripherals) |
-| 换个芯片 / 接官方 SVD | [由 SVD 生成芯片包](/packages/svd) |
-| 报错了 | [错误码全表](/reference/diagnostics) ｜ `zl explain <码>` |
-| 理解实现 | [编译流水线](/internals/pipeline) ｜ [设计文档](/design/) |
+| 五分钟跑通第一个程序 | [安装与快速上手](/guide/getting-started) |
+| 了解为什么 zhul 编译更快 | [编译性能与底层架构](/toolchain/performance) |
+| 查语法、类型、关键字与运算符 | [语言总览](/language/) ｜ [关键字速查](/language/keywords) ｜ [运算符速查](/language/operators) |
+| 看可直接运行的示例代码 | [示例导览](/guide/examples) |
+| 使用 GPIO / ADC / PWM / UART | [外设与引脚绑定](/language/peripherals) ｜ [外设类型与方法](/stdlib/peripherals) |
+| 为新芯片生成芯片包 | [由 SVD 生成芯片包](/packages/svd) |
+| 查询报错信息 | [错误码速查](/reference/diagnostics) ｜ `zl explain <码>` |

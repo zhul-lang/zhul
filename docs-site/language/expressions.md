@@ -5,20 +5,6 @@ description: 四档溢出、位运算、比较、内置函数与求值顺序
 
 # 表达式与运算符
 
-<!-- capabilities:page-status -->
-
-::: info 本页能力状态（由脚本实测生成）
-下面这些能力都出现在本页。状态来自 [能力矩阵](/reference/capabilities)，每一行都有对应的编译/构建断言，不是手写的。
-
-| 能力 | clang 后端 | zl 后端 | 说明 |
-| --- | --- | --- | --- |
-| `if` 是表达式（有值） | ✅ | ✅ | 两分支类型必须一致；可直接赋给变量或作为返回值 |
-| 位运算与移位 | ✅ | ✅ | `and` / `or` / `xor` 按操作数类型分派：bool 走逻辑，整数走逐位；有符号右移是算术右移 |
-| 比较与逻辑运算（`>` `!=` / `and` `or` `not`） | ✅ | ✅ | `and`/`or`/`not` 对布尔是逻辑运算；`and`/`or`/`xor` 对整数是逐位运算 |
-:::
-
-<!-- capabilities:page-status:end -->
-
 
 ## 一句话概括
 
@@ -142,7 +128,7 @@ fn keep_last(r: Reading) -> u16 {
 
 ::: info 自研后端的限制
 `--backend zl` 目前只支持**无载荷变体**的 `match`；`Lux(v) => v` 这类绑定会报 `E8002`。
-`clang` 后端两种都支持。见 [后端覆盖范围](/toolchain/backends#自研后端-zl-arm-的覆盖范围)。
+`clang` 后端两种都支持。见 [后端覆盖范围](/toolchain/backends#zl-arm-当前支持范围)。
 :::
 
 ## 内置函数

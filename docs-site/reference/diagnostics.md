@@ -2,7 +2,7 @@
 
 # 错误码全表
 
-当前共 **111** 条诊断码，与 `spec/diagnostics.json`、`crates/zl-diag/src/codes/table.rs` 三处一致（生成脚本校验）。
+当前共 **111** 条诊断码。遇到报错时可直接运行 `zl explain <码>` 查看原因与修复建议。
 
 
 ## 怎么用
@@ -229,5 +229,5 @@ $ zl explain --all --json   # 机器可读
 
 ## 相关
 
-- [诊断接口与编辑器（设计）](/design/08-诊断接口与编辑器)
+- [编辑器与 LSP](/toolchain/editor)
 - [命令行参考](/toolchain/cli)

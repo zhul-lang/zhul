@@ -236,7 +236,7 @@ def gen_grammar() -> str:
     out.append("\n## 完整文法\n")
     out.append("```ebnf\n" + ebnf + "\n```\n")
     out.append("\n## 相关\n")
-    out.append("- [语法规范原文](/reference/syntax)")
+    out.append("- [词法与关键字](/language/lexical)")
     out.append("- [关键字速查](/language/keywords)\n")
     return "\n".join(out)
 
@@ -246,8 +246,7 @@ def gen_diagnostics() -> str:
     codes = data["codes"]
     out = [GENERATED, "\n# 错误码全表\n"]
     out.append(
-        f"当前共 **{len(codes)}** 条诊断码，与 `spec/diagnostics.json`、"
-        "`crates/zl-diag/src/codes/table.rs` 三处一致（生成脚本校验）。\n"
+        f"当前共 **{len(codes)}** 条诊断码。遇到报错时可直接运行 `zl explain <码>` 查看原因与修复建议。\n"
     )
     out.append("\n## 怎么用\n")
     out.append("```console\n$ zl explain E3007\n$ zl explain --all          # 列出全部\n$ zl explain --all --json   # 机器可读\n```\n")
@@ -279,7 +278,7 @@ def gen_diagnostics() -> str:
             sev = {"error": "错误", "warning": "警告", "hint": "提示"}.get(c["severity"], c["severity"])
             out.append(f"| <a id=\"{c['code']}\"></a>`{c['code']}` | {sev} | {c['message']} | {c['definedIn']} |")
     out.append("\n## 相关\n")
-    out.append("- [诊断接口与编辑器（设计）](/design/08-诊断接口与编辑器)")
+    out.append("- [编辑器与 LSP](/toolchain/editor)")
     out.append("- [命令行参考](/toolchain/cli)\n")
     return "\n".join(out)
 
@@ -329,7 +328,7 @@ def gen_stdlib_index() -> str:
     out.append("- 内建函数名是保留的：用同名 `fn` 定义会报重复定义（`E2002`）。\n")
     out.append("\n## 相关\n")
     out.append("- [外设类型与方法](/stdlib/peripherals)")
-    out.append("- [标准库规范原文](/reference/stdlib-spec)\n")
+    out.append("- [语言总览](/language/)\n")
     return "\n".join(out)
 
 
@@ -415,8 +414,7 @@ def gen_stdlib_peripherals() -> str:
     out.append("- 因此「接错引脚」是**编译期**错误，不会留到上电才发作。\n")
     out.append("\n## 相关\n")
     out.append("- [外设与引脚绑定](/language/peripherals)")
-    out.append("- [芯片包](/packages/chip) ｜ [板级包](/packages/board)")
-    out.append("- [外设与协议（设计）](/design/05-外设与协议)\n")
+    out.append("- [芯片包](/packages/chip) ｜ [板级包](/packages/board)\n")
     return "\n".join(out)
 
 
@@ -529,28 +527,43 @@ def host_output(name: str) -> str | None:
     return proc.stdout.strip()
 
 
+CURATED_EXAMPLES = [
+    "blink",
+    "street-light",
+    "running-light",
+    "record-point",
+    "interrupt-counter",
+    "after-oneshot",
+    "uart-echo",
+    "uart-line",
+    "stall-watchdog",
+    "multi-file",
+    "pwm-s3",
+    "blink-uno",
+    "blink-8051",
+    "native-backend",
+    "bench-kernel",
+]
+
+
 def gen_examples() -> str:
-    rows = find_examples()
+    all_rows = {r["name"]: r for r in find_examples()}
+    rows = [all_rows[name] for name in CURATED_EXAMPLES if name in all_rows]
     out = [GENERATED, "\n# 示例导览\n"]
     out.append(
-        f"仓库里有 **{len(rows)}** 个可运行示例。每个示例都能在**宿主档**直接运行"
-        "（观察状态与 GPIO 轨迹），也能构建到**真机档**（产出 ELF/BIN）。\n"
+        f"这里精选了 **{len(rows)}** 个适合入门与参考的代表性示例（完整示例集见仓库 `examples/` 目录）。"
+        "大部分示例既可在**宿主档**直接仿真运行，也可编译为**真机固件**。\n"
     )
     out.append("\n## 索引\n")
-    out.append("| 示例 | 关注点 | 宿主档输出 |")
-    out.append("| --- | --- | --- |")
+    out.append("| 示例 | 说明 |")
+    out.append("| --- | --- |")
     for r in rows:
         intro = r["intro"][0] if r["intro"] else ""
         intro = intro.replace("|", "\\|")
-        out.append(f"| [`{r['name']}`](#{r['name'].replace('_', '-')}) | {intro} | {'✅' if r['host'] else '—'} |")
+        out.append(f"| [`{r['name']}`](#{r['name'].replace('_', '-')}) | {intro} |")
 
     out.append("\n## 怎么跑\n")
-    out.append("```console\n$ zl build --run examples/blink/main.zl                      # 宿主档\n$ zl build --target thumbv7m-none-eabi examples/blink/main.zl # 真机档\n```\n")
-    if not WITH_OUTPUT:
-        out.append(
-            "\n::: tip 预期输出\n用 `python3 tools/gen-docs-site.py --with-output` 生成时，"
-            "本页会附上每个示例**真实运行**的宿主档输出（需要先 `cargo build -p zl`）。\n:::\n"
-        )
+    out.append("```console\n$ zl build --run examples/blink/main.zl                                # 宿主档仿真\n$ zl build --target thumbv7m-none-eabi examples/blink/main.zl          # ARM 真机固件\n$ zl build --target thumbv7m-none-eabi --backend zl examples/native-backend/main.zl  # 自研原生后端\n```\n")
     for r in rows:
         out.append(f"\n## {r['name']}\n")
         if r["intro"]:
@@ -561,7 +574,7 @@ def gen_examples() -> str:
             out.append("\n宿主档实际输出：\n")
             out.append("\n```console\n" + r["host"] + "\n```\n")
     out.append("\n## 相关\n")
-    out.append("- [安装与第一个程序](/guide/getting-started)")
+    out.append("- [安装与快速上手](/guide/getting-started)")
     out.append("- [构建、烧写与调试](/guide/build-and-flash)\n")
     return "\n".join(out)
 
@@ -1206,8 +1219,6 @@ def main() -> int:
     if CHECK:
         print("  模式：--check（只校验，不写入）")
 
-    docs = sorted(p.stem for p in (ROOT / "docs").glob("*.md") if p.stem != "README")
-
     ok = True
     ok &= write_if_changed(SITE / "language/keywords.md", gen_keywords(), CHECK)
     ok &= write_if_changed(SITE / "language/operators.md", gen_operators(), CHECK)
@@ -1217,17 +1228,6 @@ def main() -> int:
     ok &= write_if_changed(SITE / "stdlib/peripherals.md", gen_stdlib_peripherals(), CHECK)
     ok &= write_if_changed(SITE / "toolchain/cli.md", gen_cli(), CHECK)
     ok &= write_if_changed(SITE / "guide/examples.md", gen_examples(), CHECK)
-    ok &= write_if_changed(SITE / "examples/native-backend.md", gen_native_backend_example(), CHECK)
-    ok &= write_if_changed(SITE / "design/index.md", gen_design_index(docs), CHECK)
-    ok &= gen_design_docs(docs)
-    ok &= gen_spec_docs()
-    _cap_matrix = json.loads(read(SPEC / "capabilities.json"))
-    gen_home_compare(_cap_matrix)
-    gen_gap_table(_cap_matrix)
-    gen_capability_overviews(_cap_matrix)
-    gen_page_status(_cap_matrix)
-    # 缺口表可能刚改了 docs/ 下的源文件 → 再同步一次设计文档到站点
-    ok &= gen_design_docs(docs)
 
     if CAP_PROBLEMS:
         ok = False
@@ -1277,7 +1277,7 @@ def main() -> int:
     if CHECK:
         print("\n文档站与 spec/源码一致（含侧边栏链接完整性）。")
     else:
-        print(f"\n完成：设计文档 {len(docs)} 篇 + 规范 {5} 篇 + 参考页已生成。")
+        print("\n完成：公开文档站参考页与示例已同步生成。")
     return 0
 
 

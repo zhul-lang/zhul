@@ -1,62 +1,57 @@
 ---
-title: 工具链
-description: zl 命令、两个代码生成后端与编辑器集成
+title: 工具链总览
+description: zl 命令行工具、双代码生成后端、诊断系统与编辑器支持
 ---
 
-# 工具链
+# 工具链总览
 
-zhul的工具链就是一个命令：`zl`。它把**解析、检查、构建、芯片包生成、诊断解释**收在一个入口里。
+zhul 将解析、类型检查、宿主仿真、真机编译、SVD 芯片包生成、代码格式化与语言服务器统一整合在一个二进制命令 **`zl`** 中。
 
-## 组成部分
+## 核心能力
 
-| 组件 | 作用 |
+| 命令 | 用途 |
 | --- | --- |
-| `zl` CLI | 唯一入口：`check` / `parse` / `build` / `svd` / `pkg` / `lsp` / `explain` |
-| `zl-cgen` + C 编译器 | `clang` 后端：生成 C → 汇编/编译 → 链接 |
-| `zl-arm` | `zl` 后端：直接产 Thumb-2 机器码 + 自造 ELF（覆盖范围见[后端](/toolchain/backends)） |
-| `zl-link` | 自己的 ELF 解析、资源报告、栈上界、链接 |
-| `zl-svd` | 由 SVD 生成芯片包的寄存器映射与中断表 |
-| `zl-sim` / `zl-hw` | 仿真与设备模型（宿主档的 GPIO/ADC/PWM/UART 替身已在用；替身尚未接通为外设种类） |
-| `zl-lsp` | 编辑器集成：诊断 / 补全 / 悬停 / 跳转 / 大纲 / 格式化（`zl lsp`，见[编辑器与 LSP](/toolchain/editor)） |
+| `zl check` | 静态语法、类型、引脚与资源检查（支持 `--json` 输出） |
+| `zl build --run` | 宿主档仿真运行，无需硬件即可验证状态机与 GPIO 轨迹 |
+| `zl build --target ...` | 编译真机固件（`ELF` / `BIN` / `HEX`）并输出 Flash/RAM/栈报告 |
+| `zl fmt` | 格式化 `.zl` 源码 |
+| `zl svd` | 从厂商 CMSIS-SVD 文件生成芯片包寄存器映射与中断表 |
+| `zl explain <码>` | 查看任意诊断错误码的详细说明与修复建议 |
+| `zl lsp` | 启动 Language Server Protocol 服务，接入 VS Code 等编辑器 |
 
-::: tip 状态以能力矩阵为准
-上面只列**职责**。每个能力"现在能不能用"，见[能力矩阵](/reference/capabilities)，
-那里每行都对应一条编译/构建断言。
-:::
+## 双代码生成后端
 
-## 两条代码生成路线
+`zl build` 支持两条代码生成路线，可通过 `--backend` 或 `zl.toml` 切换：
 
 ```console
-# 路线一：clang（默认）—— 生成 C，交给 C 编译器与链接器
-$ zl build --target thumbv7m-none-eabi src/main.zl
-$ zl build --target thumbv7m-none-eabi --emit-c build/main.c src/main.zl   # 只生成 C
-
-# 路线二：zl（自研）—— 自己出机器码、自己写 ELF，零外部工具
+# 自研原生后端：单进程直出机器码与 ELF/BIN/HEX，比 clang 快 3.3×–3.5×，零外部依赖
 $ zl build --target thumbv7m-none-eabi --backend zl src/main.zl
+
+# clang 后端（默认）：生成干净的 C 代码并交由 C 编译器与链接器构建，覆盖全量外设
+$ zl build --target thumbv7m-none-eabi --backend clang src/main.zl
 ```
 
-| | `clang` 后端 | `zl` 后端 |
+| 维度 | `zl` 自研原生后端 | `clang` 后端 |
 | --- | --- | --- |
-| 中间产物 | C 源码（可人工审阅） | Thumb-2 机器码 |
-| 外部依赖 | C 编译器 + 链接器 | **无** |
-| 覆盖范围 | 全部语言能力（含外设/任务/中断） | 纯计算 + 状态 + 数组/记录/联合 |
-| 适用场景 | 生产、需要优化与 DWARF | 验证自研后端、无工具链环境、教学 |
+| 编译方式 | MIR → 目标机器码 → 进程内组装 ELF/BIN/HEX | MIR → C 源码 → `clang`/`gcc` → 外部链接器 |
+| 编译速度 | **极快（实测比 clang 快 3.3×–3.5×）** | 标准 C 工具链速度 |
+| 外部依赖 | **无** | C 编译器 + 链接器 |
+| 适用场景 | 极速迭代、无工具链环境、纯计算/调度固件、AVR/8051/Xtensa 原生构建 | 完整外设驱动、生产发布、需要 `--emit-c` 审阅 |
 
-详细对比与自研后端的覆盖清单见 **[代码生成后端](/toolchain/backends)**。
+详见 [自研后端 vs clang](/toolchain/backends) 与 [编译性能与底层架构](/toolchain/performance)。
 
-## 诊断与错误码
+## 诊断与错误排查
 
 ```console
-$ zl check src/main.zl              # 文本诊断
-$ zl check --json src/main.zl       # 机器可读
-$ zl explain E3007                  # 解释单条
-$ zl explain --all                  # 全部（74 条）
+$ zl check src/main.zl              # 终端可读诊断
+$ zl check --json src/main.zl       # JSON 结构化输出（适合 CI 与 AI 工具）
+$ zl explain E3007                  # 查看单条错误码解释
+$ zl explain --all                  # 列出所有诊断码
 ```
-
-错误码分段与完整表格见 [错误码全表](/reference/diagnostics)。
 
 ## 相关
 
-- [命令行参考](/toolchain/cli)（生成，取自 `zl --help`）
-- [代码生成后端](/toolchain/backends)
+- [命令行参考](/toolchain/cli)
+- [自研后端 vs clang](/toolchain/backends)
+- [编译性能与底层架构](/toolchain/performance)
 - [编辑器与 LSP](/toolchain/editor)

@@ -198,5 +198,5 @@ binding        = identifier ;
 
 ## 相关
 
-- [语法规范原文](/reference/syntax)
+- [词法与关键字](/language/lexical)
 - [关键字速查](/language/keywords)

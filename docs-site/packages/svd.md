@@ -103,4 +103,3 @@ typedef struct {
 
 - [芯片包](/packages/chip)
 - [包、依赖与构建](/packages/)
-- [包与构建系统（设计）§4](/design/07-包与构建系统)

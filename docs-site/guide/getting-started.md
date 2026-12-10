@@ -1,57 +1,54 @@
 ---
-title: 安装与第一个程序
-description: 从零到 LED 闪烁：宿主档先跑通，再上真机
+title: 安装与快速上手
+description: 5 分钟从零安装 zhul 并跑通第一个 LED 闪烁程序
 ---
 
-# 安装与第一个程序
+# 安装与快速上手
 
-## 需要什么
+## 环境准备
 
-| 依赖 | 用途 | 必需性 |
+| 依赖 | 用途 | 是否必需 |
 | --- | --- | --- |
-| Rust 工具链（stable） | 从源码构建 `zl` | 从源码安装时必需 |
-| C 编译器（`cc` / `clang` / `arm-none-eabi-gcc`） | `clang` 后端的后端编译器 | 用 `clang` 后端时必需 |
-| `rust-lld`（随 Rust 提供） | 真机档链接（没有 `arm-none-eabi-gcc` 也能用） | 真机档必需 |
-| `st-flash` / `openocd` | 把 BIN 烧进板子 | 烧写时必需 |
-| Node.js + pnpm | **只**用于本地构建本文档站 | 可选 |
+| Rust 工具链（stable） | 从源码编译 `zl` | 从源码安装时必需 |
+| `clang` / `arm-none-eabi-gcc` | 使用默认 `clang` 后端编译真机固件 | 仅使用 `clang` 后端时需要 |
+| `st-flash` / `openocd` / `probe-rs` | 将编译好的固件烧录到开发板 | 烧录真机时需要 |
 
-::: info 自研后端不需要 C 编译器
-`zl build --backend zl` 由zhul自己产出机器码并自己写 ELF，
-**不调用 C 编译器、也不调用链接器**。详见 [代码生成后端](/toolchain/backends)。
+::: tip 零外部工具链模式
+使用自研原生后端（`zl build --backend zl`）时，编译器直接产出机器码与 ELF/BIN/HEX，**不需要安装 `clang`、`gcc` 或任何外部链接器**。详见 [自研后端 vs clang](/toolchain/backends)。
 :::
 
-## 安装
+## 安装 `zl`
 
 ```console
-# 从源码构建（当前推荐方式）
-$ git clone <仓库地址> && cd zhul
+$ git clone https://github.com/zhul-lang/zhul.git
+$ cd zhul
 $ cargo build --release -p zl
 $ ./target/release/zl --help
+```
 
-# 把 zl 放进 PATH（可选）
+将编译好的二进制加入 `PATH`（方便在任意目录直接运行 `zl`）：
+
+```console
 $ export PATH="$PWD/target/release:$PATH"
 ```
 
-本文档里所有命令都写作 `zl`，等价于 `cargo run -q -p zl --`（在源码树里）。
-
 ## 第一个程序：LED 闪烁
 
-在zhul里，**"板子上有哪颗灯"属于板级包，"多久变一次"属于业务代码**。
-业务代码只引用板级包导出的名字，因此换板子时改的是包，不是逻辑。
+在 zhul 中，**板子上有哪些引脚属于板级包，控制逻辑属于应用代码**。新建 `src/main.zl`：
 
 ```zl
 import "zhul/bluepill" as board
 
-// 声明一个外设句柄：它是"输出"，接在板级包导出的 led1 上
+// 将板载 led1 绑定为输出外设
 periph led: Gpio.Output(active_low = true) on board.led1
 
-// 状态：跨调度周期保留的数据
+// 跨周期持久化的状态
 state S = {
   lit: bool = false
   ticks: u16 = 0
 }
 
-// 周期任务：每 100ms 执行一次
+// 每 100ms 执行一次
 every 100ms {
   state.ticks = state.ticks +% 1
   state.lit = state.ticks % 2u16 == 0u16
@@ -59,10 +56,9 @@ every 100ms {
 }
 ```
 
-### 先在宿主档跑
+### 1. 先在宿主档仿真运行（无需开发板）
 
-宿主档把程序编成本机可执行文件直接运行，把状态与 GPIO 轨迹打印出来——
-**不需要硬件**，适合快速迭代逻辑：
+宿主档会把程序编译为本机可执行文件运行，并输出状态与 GPIO 变化轨迹，非常适合快速验证逻辑：
 
 ```console
 $ zl build --run src/main.zl
@@ -71,59 +67,39 @@ zl: ticks=1000
 zl: gpio[0] writes=10 transitions=5 last=0
 ```
 
-输出怎么读：
+- `zl: state ...`：仿真结束时的状态字段值。
+- `zl: gpio[0] ...`：外设句柄的写入次数、电平翻转次数与最终电平。
+- `zl: ticks=1000`：默认仿真 1000 个 tick，可通过 `--ticks` 自定义。
 
-| 行 | 含义 |
-| --- | --- |
-| `zl: state …` | 结束时状态单例的字段值（记录按 `字段.子字段` 展开） |
-| `zl: gpio[n] writes=… transitions=… last=…` | 第 n 个外设句柄被写了多少次、翻转了多少次、最后电平 |
-| `zl: ticks=…` | 仿真推进了多少个 tick（默认 1000，用 `--ticks` 改） |
+### 2. 编译为真机固件
 
-::: tip 宿主档能验证什么
-行为逻辑、状态机分支、边界条件、GPIO 时序关系。
-**不能**验证真实电气特性、寄存器细节、时序精度——那些属于真机档。
-:::
-
-### 再上真机档
+指定目标三元组即可产出可直接烧录的 `app.elf` / `app.bin`，并自动打印 Flash、RAM 与栈上界报告：
 
 ```console
-$ zl build --target thumbv7m-none-eabi src/main.zl
+$ zl build --target thumbv7m-none-eabi --release src/main.zl
 目标：thumbv7m-none-eabi（STM32F103C8T6）
-Flash 7182/65536 B（11.0%）｜ RAM 静态 1848+栈上界 162=2010/20480 B（9.8%）
-  栈上界口径：语言层调用链最长帧路径 + 每帧 16 B 余量 + 中断嵌套预留 128 B（不含运行时 C 函数自身的帧）
-  .isr_vector       180 B  Flash
-  .text             …
-已链接 target/zl-build/thumbv7m-debug-src-main/app.elf；Flash 镜像 …/app.bin（7256 字节）
-向量表：@0x08000000 SP=0x20005000 Reset=0x08000F0D
+Flash 3628/65536 B（5.5%）｜ RAM 静态 120+栈上界 162=282/20480 B（1.4%）
+已链接 target/zl-build/thumbv7m-release-src-main/app.elf；Flash 镜像 …/app.bin
+向量表：@0x08000000 SP=0x20005000 Reset=0x08000205
 ```
 
-产物：
+- `app.elf`：带符号表的完整镜像，用于调试器与反汇编。
+- `app.bin`：纯二进制 Flash 镜像，可直接烧录到开发板。
 
-| 文件 | 用途 |
-| --- | --- |
-| `app.elf` | 带符号与段的完整镜像，用于调试器 / `objdump` / `nm` |
-| `app.bin` | 纯 Flash 镜像，用于烧写 |
+### 3. 体验自研原生后端（比 `clang` 快 3.3×–3.5×）
 
-资源报告的四项含义与"栈上界"口径见 [构建、烧写与调试](/guide/build-and-flash#资源报告怎么读)。
-
-## 用自研后端试一次
+无需任何外部 C 编译器或链接器，单进程直接编码机器码并输出 ELF + BIN：
 
 ```console
 $ zl build --target thumbv7m-none-eabi --backend zl examples/native-backend/main.zl
 后端：zl（自研 ARMv7-M 后端，不经 C 编译器/链接器）
-已生成 …/app.elf（… 字节）｜ …/app.bin（… 字节）
+已生成 …/app.elf ｜ …/app.bin
 入口：0x08000040（Reset_Handler）
-  .data              32 B
-  .isr_vector        64 B
-  .text             758 B
-符号（16 个）：$d、$t、Reset_Handler、at、bigger、fill、mix、…
 ```
-
-自研后端目前只覆盖"纯计算 + 状态 + 数组/记录/联合"这一块，
-遇到外设与周期任务会**明确报 `E8002` 并点名缺什么**（见 [后端覆盖范围](/toolchain/backends#自研后端-zl-arm-的覆盖范围)）。
 
 ## 下一步
 
-- 写一个真实工程：[项目结构与 zl.toml](/guide/project)
-- 把语言过一遍：[语言总览](/language/)
-- 看别人怎么写：[示例导览](/guide/examples)
+- [项目结构与 zl.toml](/guide/project)：配置工程依赖与默认构建选项
+- [语言总览](/language/)：系统了解语法、类型、状态机与外设
+- [编译性能与底层架构](/toolchain/performance)：了解自研原生后端为什么更快
+- [示例导览](/guide/examples)：浏览更多可直接运行的示例

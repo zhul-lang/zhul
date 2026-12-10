@@ -60,6 +60,14 @@ zl new <目录> [--name <命名空间/名字>]
 zl pkg init <命名空间/名字> --kind <种类>
 生成合规骨架（chip/board/platform/driver/lib/sim/probe/app）
 zl lsp                          以 LSP 服务器方式运行（stdio；供编辑器插件调用）
+zl fmt [--check|--stdout] <文件.zl>...
+格式化源码（默认原地写回；--check 仅检查差异；--stdout 输出到标准输出）
+zl hw check [--json] <文件或工程>
+构建确定性网表并运行电气规则检查（ERC）
+zl hw export <文件或工程> --out <目录>
+导出硬件一期交接物（netlist.json / 接线表 / 引脚图 / BOM 草稿 / ERC 报告）
+zl sim run <文件.zl> [--stats] [--ms <N>] [--max-steps <N>]
+在 MIR 确定性解释器中运行程序（虚拟时间推进，--stats 打印步数/栈深/虚拟时间）
 zl explain <错误码>             解释一个错误码（如 E3007）
 zl explain --all [--json]       列出全部错误码
 zl --version                    打印版本（`zl <版本>`，供脚本与插件解析）\n  zl --help                       显示本帮助

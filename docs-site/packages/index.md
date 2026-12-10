@@ -51,7 +51,7 @@ version = "0.1.0"
 
 ## 依赖安装（`zl_deps` / 全局 / `zl.lock`）
 
-分工只有三句话：**清单写意图、锁文件记结果、`zl_deps/` 放实物**（详见[社区包标准 §3.1](/packages/standard)）。
+分工只有三句话：**清单（`zl.toml`）写意图、锁文件（`zl.lock`）记结果、`zl_deps/` 放依赖实物**。
 
 ```console
 $ zl pkg install --path ../acme-sensor     # 本地路径
@@ -122,31 +122,12 @@ $ zl test src/lib.zl
 | 没有 test 块 | 明确提示「没有找到 test 块」，不算失败 |
 | 设备替身 | `bind` / `step` **还没实现**：测试目前只能断言纯计算与状态，不能替换外设 |
 
-<!-- capabilities:pkgmgr:start -->
+## 依赖解析优先级
 
-包管理器（`zl_deps` / 全局 / `zl.lock`）
-
-每一行都由测试覆盖：`tools/check-capability-matrix.py` 会真的跑 `cargo test -p zl --test pkg_install`（路径安装、本地 git 仓库安装、`--frozen` 校验与篡改检测、`list`、注册表拒绝）与 `-p zl-pkg`（解析优先级、锁文件往返、校验和）。
-
-### 已实现
-
-| 能力 | 工具链 | 说明 |
-| --- | --- | --- |
-| [依赖安装：路径来源（`zl pkg install --path <目录>`）](/packages/standard) | ✅ | 把本地包复制进 `zl_deps/<命名空间>/<名字>/`、写 `zl.lock`、并把条目补进 `zl.toml`；装完 `zl build` 就能 import。`path` 依赖优先级最高（本地开发取源目录，`zl_deps` 里那份是安装时的快照） |
-| [依赖安装：git 来源（`--git <仓库>` + `--tag`/`--branch`/`--rev`）](/packages/standard) | ✅ | clone（`gh:<属主>/<仓库>` 简写会展开成 GitHub 地址）→ 切到指定 ref → 复制进 `zl_deps/`；锁文件里记下 **`git rev-parse HEAD` 得到的精确 commit**（这是锁文件存在的理由） |
-| [`zl.lock` 与 `zl pkg install --frozen`（含篡改检测）](/packages/standard) | ✅ | 锁文件是 JSON、确定性序（包按名字排序）；每个包带对**目录内容**算出的 `sha256-…` 校验和（跳过 `.git`/`target`/`zl_deps`）。`--frozen` 只校验不写：缺锁文件、版本冲突（`E9130`）、校验和对不上（`E9131`）都会失败——CI 用它保证「装的是同一份东西」 |
-| [依赖解析优先级：`path` > `zl_deps/` > 全局目录](/packages/standard) | ✅ | `zl build` 找包时按这个顺序：清单里的 `path` → `<项目>/zl_deps/<命名空间>/<名字>` → `$ZL_HOME/packages/<命名空间>/<名字>`（`$ZL_HOME` 默认 `~/.zhul`）。三处都没有时报 `E2001`，提示里直接给出该敲的命令 |
-| [`zl.lock` 往返与确定性（同输入 → 逐字节相同）](/packages/standard) | ✅ | 解析 → 序列化必须逐字节稳定，否则每次安装都在 diff 里制造噪声；锁文件版本不匹配会明确拒绝 |
-| [内容校验和（`sha256-…`）](/packages/standard) | ✅ | 自实现 SHA-256（工作区不引外部依赖），用 FIPS 180-4 标准向量与百万字符向量验证；只反映包内容，不受构建产物影响 |
-| [`zl pkg list [--json]`](/packages/standard) | ✅ | 列出已装依赖（优先读锁文件，没有则扫 `zl_deps/`），`--json` 供 CI 使用 |
-
-### 未实现（明确报错）
-
-| 能力 | 工具链 | 说明 |
-| --- | --- | --- |
-| [依赖安装：索引注册表（`zl pkg install <命名空间/名字>`）](/packages/standard) | ✅ | 注册表 = 一个 `index.json`（包名 + 版本 → git 地址 + git ref）。索引只做名字解析，包内容仍走 git；清单只记版本要求，**精确来源与 commit 记进 `zl.lock`**。本地目录 / `file://` 已离线验证；没配注册表时报 `E9146` 并提示怎么配 |
-
-<!-- capabilities:pkgmgr:end -->
+`zl build` 按以下顺序查找依赖包：
+1. `zl.toml` 中声明的本地 `path` 依赖（开发期优先）；
+2. 项目内的 `zl_deps/<命名空间>/<包名>`；
+3. 全局目录 `$ZL_HOME/packages/<命名空间>/<包名>`（默认 `~/.zhul`）。
 
 ## 构建流水线
 
@@ -162,8 +143,6 @@ zl build
   │      └─ zl   ：直接编码 Thumb-2 机器码 → 自造 ELF
   └─ 6. 静态验证：符号、段布局、资源报告（Flash / RAM / 栈上界）、向量表
 ```
-
-每一步的详细职责见 [编译流水线](/internals/pipeline)。
 
 ## 后端选择
 
@@ -204,4 +183,4 @@ packages/chip/st/stm32f103c8t6：生成物与 SVD 一致
 
 - [项目结构与 zl.toml](/guide/project)
 - [芯片包](/packages/chip) ｜ [板级包](/packages/board)
-- [包与构建系统（设计）](/design/07-包与构建系统)
+- [由 SVD 生成芯片包](/packages/svd)

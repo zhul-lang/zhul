@@ -143,4 +143,3 @@ __attribute__((section(".isr_vector"), used)) const void *const
 
 - [由 SVD 生成芯片包](/packages/svd)
 - [板级包](/packages/board)
-- [外设与协议（设计）](/design/05-外设与协议)

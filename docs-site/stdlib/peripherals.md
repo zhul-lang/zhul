@@ -274,4 +274,3 @@ periph console: Uart(baud = 115_200) on board.usart1
 
 - [外设与引脚绑定](/language/peripherals)
 - [芯片包](/packages/chip) ｜ [板级包](/packages/board)
-- [外设与协议（设计）](/design/05-外设与协议)

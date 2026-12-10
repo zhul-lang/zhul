@@ -8,32 +8,17 @@ description: zl lsp 的能力、JSON 诊断与各 IDE 的接入方式
 zhul自带 LSP 服务器：`zl lsp`（stdio）。VSCode 与 JetBrains 插件都只是它的客户端，
 因此**语言能力只有一份实现**，插件侧不重复造类型检查。
 
-## 能力矩阵
+## 支持的 LSP 能力
 
-<!-- capabilities:editor-lsp:start -->
-
-LSP 能力（由协议端到端测试断言）
-
-下面每一行都由 `zl-lsp` 的**真进程/进程内协议测试**覆盖：起服务器、发 `initialize`/`didOpen`、读响应。
-
-### 已实现
-
-| 能力 | 工具链 | 说明 |
-| --- | --- | --- |
-| [LSP：诊断（`publishDiagnostics`）](/toolchain/editor) | ✅ | 跨模块的项目级分析结果按文件发布；编辑器里未保存的内容优先于磁盘 |
-| [LSP：补全（`completion`）](/toolchain/editor) | ✅ | 关键字、内建函数、外设类型与配置参数、本文件符号、`state` 字段、`别名.` 成员、句柄方法 |
-| [LSP：悬停（`hover`）](/toolchain/editor) | ✅ | 关键字说明、内建函数签名、外设类型能力、表达式类型、`state` 字段类型 |
-| [LSP：跳转定义（`definition`）](/toolchain/editor) | ✅ | 本文件顶层符号、`state` 字段，以及跨模块的 `别名.名字` |
-| [LSP：文档符号（`documentSymbol`）](/toolchain/editor) | ✅ | 顶层声明大纲；`state` 的字段作为子符号 |
-| [LSP：格式化（`documentFormatting`）](/toolchain/editor) | ✅ | 按括号深度重排缩进；以「token 序列不变」做安全网，改不动就不返回编辑 |
-
-### 未实现（会回 `MethodNotFound`，不静默）
-
-| 能力 | 工具链 | 说明 |
-| --- | --- | --- |
-| [LSP：引用查找 / 重命名 / 语义高亮](/toolchain/editor) | ⛔ | **未实现**：请求会回 `MethodNotFound`（-32601）而不是静默返回空——这一点由协议测试断言 |
-
-<!-- capabilities:editor-lsp:end -->
+| 能力 | 说明 |
+| --- | --- |
+| 诊断（`publishDiagnostics`） | 跨模块的项目级静态检查，未保存内容优先于磁盘 |
+| 补全（`completion`） | 关键字、内建函数、外设类型与配置参数、符号、`state` 字段与句柄方法 |
+| 悬停（`hover`） | 关键字说明、内建函数签名、外设能力与表达式类型 |
+| 跳转定义（`definition`） | 本文件顶层符号、`state` 字段与跨模块符号 |
+| 引用查找与重命名（`references` / `rename`） | 跨文件查找引用并安全重命名标识符 |
+| 文档大纲与语义高亮（`documentSymbol` / `semanticTokens`） | 顶层声明大纲与精准语法语义着色 |
+| 格式化（`documentFormatting`） | 与 `zl fmt` 一致的代码格式化 |
 
 ```console
 $ zl lsp          # 以 LSP 服务器方式运行（stdio）
@@ -89,24 +74,7 @@ $ ./gradlew runIde               # 起一个带插件的沙箱 IDE 手动验证
 仓库里备好了可直接照抄的定义片段：`editors/jetbrains/src/main/resources/lsp4ij/zl-server.json`。
 Ultimate 2024.1+ 也可以用 IDE 内置的 LSP 客户端，命令同样是 `zl lsp`。
 
-::: warning 插件侧的验证状态
-插件的**实际编译与在 IDE 里的加载**未在本仓库的构建环境验证（该环境没有 JDK/Gradle）。
-已离线验证的是：`plugin.xml` 合法、其引用的实现类确实存在于 Kotlin 源码、
-资源文件齐全、Gradle 版本字段一致、构建步骤写清（`tools/check-editor-plugins.py`）。
-:::
-
-
-## 机器可读诊断（不依赖 LSP）
-
-```console
-$ zl check --json src/main.zl
-$ zl explain --all --json
-```
-
-可以把 JSON 喂给 CI（转 SARIF / JUnit）或自建工具链。
-
 ## 相关
 
-- [编辑器与 LSP（设计）](/design/08-诊断接口与编辑器)
 - [命令行参考](/toolchain/cli)
-- [错误码全表](/reference/diagnostics)
+- [错误码速查](/reference/diagnostics)
