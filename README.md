@@ -55,10 +55,27 @@
 
 ### 安装
 
-**macOS / Linux（Homebrew）**
+**macOS / Linux（Homebrew 或一键脚本）**
 
 ```bash
+# Homebrew（macOS & Linux）
 brew install zhul-lang/tap/zhul
+
+# Linux / macOS 通用一键安装脚本（自动校验 SHA256）
+curl -fsSL https://raw.githubusercontent.com/zhul-lang/zhul/main/install.sh | sh
+```
+
+**Linux 发行版包（Debian / Ubuntu / Fedora / Arch）**
+
+```bash
+# Debian / Ubuntu (.deb，来自 GitHub Releases)
+sudo dpkg -i zl_0.3.0_amd64.deb
+
+# Fedora / RHEL / openSUSE (.rpm，来自 GitHub Releases)
+sudo dnf install ./zl-0.3.0-1.x86_64.rpm
+
+# Arch Linux (AUR)
+yay -S zhul-bin
 ```
 
 **Windows（Scoop / Winget）**

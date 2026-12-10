@@ -163,6 +163,49 @@ ManifestVersion: 1.6.0
     }
 
 
+def render_aur(ver: str, sums: dict[str, str]) -> dict[str, str]:
+    lin_f = f"zl-{ver}-linux-x86_64.tar.gz"
+    url = f"https://github.com/{REPO}/releases/download/v{ver}/{lin_f}"
+    sha = sums.get(lin_f, "SKIP")
+    pkgbuild = f"""# Maintainer: zhul-lang <maintainers@zhul-lang.org>
+pkgname=zhul-bin
+pkgver={ver}
+pkgrel=1
+pkgdesc="{DESC}"
+arch=('x86_64')
+url="{HOMEPAGE}"
+license=('MIT' 'Apache-2.0')
+provides=('zhul')
+conflicts=('zhul')
+source=("{lin_f}::{url}")
+sha256sums=('{sha}')
+
+package() {{
+  cd "$srcdir/zl-$pkgver-linux-x86_64"
+  install -Dm755 "bin/zl" "$pkgdir/usr/bin/zl"
+  if [ -f "LICENSE" ]; then
+    install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  fi
+}}
+"""
+    srcinfo = f"""pkgbase = zhul-bin
+\tpkgdesc = {DESC}
+\tpkgver = {ver}
+\tpkgrel = 1
+\turl = {HOMEPAGE}
+\tarch = x86_64
+\tlicense = MIT
+\tlicense = Apache-2.0
+\tprovides = zhul
+\tconflicts = zhul
+\tsource = {lin_f}::{url}
+\tsha256sums = {sha}
+
+pkgname = zhul-bin
+"""
+    return {"PKGBUILD": pkgbuild, ".SRCINFO": srcinfo}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
@@ -186,7 +229,12 @@ def main() -> int:
     for name, content in render_winget(args.version, sums).items():
         (wg_dir / name).write_text(content, encoding="utf-8")
 
-    print(f"Generated Homebrew, Scoop, and Winget manifests in {out}")
+    aur_dir = out / "aur" / "zhul-bin"
+    aur_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in render_aur(args.version, sums).items():
+        (aur_dir / name).write_text(content, encoding="utf-8")
+
+    print(f"Generated Homebrew, Scoop, Winget, and Arch AUR manifests in {out}")
     return 0
 
 

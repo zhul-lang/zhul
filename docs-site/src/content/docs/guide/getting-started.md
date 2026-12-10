@@ -17,11 +17,30 @@ description: 5 分钟从零安装 zhul 并跑通第一个 LED 闪烁程序
 
 ## 安装 `zl`
 
-### macOS / Linux（Homebrew）
+### macOS（Homebrew / 一键脚本）
 
 ```console
 $ brew install zhul-lang/tap/zhul
 $ zl --version
+```
+
+### Linux（一键脚本 / `.deb` / `.rpm` / Homebrew / AUR）
+
+```console
+# 通用一键安装脚本（自动识别架构并校验 SHA256）
+$ curl -fsSL https://raw.githubusercontent.com/zhul-lang/zhul/main/install.sh | sh
+
+# Debian / Ubuntu（从 GitHub Releases 下载 .deb）
+$ sudo dpkg -i zl_0.3.0_amd64.deb
+
+# Fedora / RHEL / openSUSE（从 GitHub Releases 下载 .rpm）
+$ sudo dnf install ./zl-0.3.0-1.x86_64.rpm
+
+# Arch Linux（AUR）
+$ yay -S zhul-bin
+
+# Homebrew on Linux
+$ brew install zhul-lang/tap/zhul
 ```
 
 ### Windows（Scoop / Winget）

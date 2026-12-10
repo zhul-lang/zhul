@@ -36,6 +36,12 @@ jobs:
         run: python3 tools/release-package.py --platform ${{ matrix.platform }}
       - name: 校验发行版本一致性
         run: python3 tools/check-release.py
+      - name: 构建 Linux .deb 与 .rpm 发行包
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y rpm
+          CARGO_VER="$(grep -A5 '^\[workspace.package\]' Cargo.toml | grep '^version' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          python3 tools/build-linux-pkgs.py --version "${CARGO_VER}" --bin target/release/zl --out dist
       - name: 上传平台发行包
         uses: actions/upload-artifact@v4
         with:
@@ -43,6 +49,8 @@ jobs:
           path: |
             dist/zl-*-${{ matrix.platform }}.tar.gz
             dist/zl-*-${{ matrix.platform }}.zip
+            dist/zl_*.deb
+            dist/zl-*.rpm
 
   publish:
     needs: package
@@ -68,7 +76,7 @@ jobs:
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
           cd release-artifacts
-          sha256sum zl-*.tar.gz zl-*.zip > SHA256SUMS
+          sha256sum zl-*.tar.gz zl-*.zip zl_*.deb zl-*.rpm > SHA256SUMS
           cat SHA256SUMS
           cd ..
           python3 tools/gen-pkg-manifests.py \
@@ -84,6 +92,8 @@ jobs:
           files: |
             release-artifacts/zl-*.tar.gz
             release-artifacts/zl-*.zip
+            release-artifacts/zl_*.deb
+            release-artifacts/zl-*.rpm
             release-artifacts/SHA256SUMS
             release-artifacts/pkg-manifests-*.tar.gz
       - name: 自动同步 Homebrew Tap 与 Scoop Bucket（若配置了 TAP_GITHUB_TOKEN）
