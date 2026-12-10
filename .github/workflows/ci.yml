@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   rust:
@@ -22,6 +23,19 @@ jobs:
       - run: python3 tools/check-stdlib-methods.py --quiet
       - run: python3 tools/check-assertions.py
       - run: python3 tools/check-packages.py --quiet
+      - run: python3 tools/check-release.py
+
+  e2e-shards:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - run: python3 tools/run-e2e-shard.py --shard ${{ matrix.shard }} --total 4
 
   docs:
     runs-on: ubuntu-latest

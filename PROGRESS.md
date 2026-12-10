@@ -4,7 +4,7 @@
 >
 > **唯一入口**：本文件合并了 `docs/22`（32 条路线图）、`docs/23 §7`（下一步实施清单）、`docs/21 §8`（TODO）、
 > `docs/25`（会话交接）与本仓库代码里所有 `TODO(P0)` 的内容。
-> 最后更新：**2026-10-28**。仓库：`/Users/zhouqiyu/Documents/InteElectron/zhul`（**无 git** ✗，改前 `cp` 到 `/tmp/bk*`）。
+> 最后更新：**2026-12-10**。仓库：`/Users/zhouqiyu/Documents/InteElectron/zhul`（**已建立 git 基线** ✓，`v0.3.0`；145 个官方包 / 66 个可编译 / 1,483 个社区包；7 条 Python 门禁全绿）。
 > **A 组 7 项全部完成（2026-10-28）**：① `delay_us`（§17）✅；② SWD 主机示例（§19）✅；③ Y7 文档复核（§25）✅；④ H9 逐字节回显（§26）✅；⑤ §7.3 Xtensa MIR 下译（七批，§27/§28/§31–§34/§35）✅；⑥ H3 8051 下译（§29）✅；⑦ §7.4 S3 启动/镜像（§30）✅。**真板未验证 ✗**（没有 GD32VF103 第二块板 / 没有 ESP32-S3 / 没有 S3 与 8051 真板运行）与**本项之外另立**的余项见各节。
 
 > **B 组继续（不需要真机）**：**S3 分区表产物 ✅**（`partitions.bin`，与 IDF `gen_esp32part.py` 逐字节相同，§36）；
@@ -90,13 +90,13 @@ packages/target/espressif/xtensa-lx7/vendor/
 
 ---
 
-## 3 🔴 P0：三个 crate **完全没实现**（`TODO(P0)` 标记）
+## 3 ✅ 原 P0 三个空壳 crate 已全部实现最小可用版本（2026-12-09/10）
 
-| crate | 位置 | 作用 | 为什么最要紧 |
+| crate | 位置 | 作用 | 当前状态（实测） |
 | --- | --- | --- | --- |
-| **`zl-sim`** | `crates/zl-sim/src/lib.rs:13` | ZL 解释器/模拟器（`zl test`、`--stats` 步数、`backend-compare`）| **关键解锁器** ✗ ⇒ 有它才能**语义级验证**：AVR 的 `/` `%`、Xtensa 下译、`backend-compare` 全靠它 ✓ |
-| **`zl-lsp`** | `crates/zl-lsp/src/lib.rs:20` | 语言服务器（编辑器补全/诊断）| 现在编辑器里没有 ZL 支持 ✗ |
-| **`zl-hw`** | `crates/zl-hw/src/lib.rs:13` | 按 docs/spec 待定 | 未实现 ✗ |
+| **`zl-sim`** | `crates/zl-sim/src/lib.rs` | MIR 确定性解释器、`zl sim run --stats`、虚拟时间推进、双引擎对拍 | **已实现 ✓**：5 条单测 + 10 组 C 后端逐行对拍（`backend_compare_smoke`）+ AVR `/` `%` 双引擎对拍（`sim_div_rem_compare`）全绿 |
+| **`zl-lsp`** | `crates/zl-lsp/src/lib.rs` | 语言服务器（诊断/补全/悬停/跳转/大纲/格式化/引用/重命名/语义高亮） | **已实现 ✓**：15 条单测与协议/stdio 端到端全绿；格式化器亦已接入 `zl fmt [--check\|--stdout]` |
+| **`zl-hw`** | `crates/zl-hw/src/lib.rs` | 硬件声明解析、确定性网表 IR、基础 ERC（`H1001`/`H1002`/`H1004`/`H1040`/`H1090`）、交接物导出 | **已实现 ✓**：`zl hw check [--json]` / `zl hw export --out <dir>` 与 `hw_cli` 集成测试全绿 |
 
 ---
 

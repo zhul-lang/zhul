@@ -669,6 +669,128 @@ pub fn build_netlist_from_periphs(
     nl
 }
 
+/// 从 `zl.toml` 的 `[hardware]` 段解析出的硬件补充声明（`docs/13 §2` & `§5`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HardwareConfig {
+    /// 全局默认 IO 电压域（如 `"3V3"`）。
+    pub io_voltage: Option<String>,
+    /// 已声明上拉的网络/总线名集合（小写匹配）。
+    pub pullup_targets: BTreeSet<String>,
+    /// ERC 豁免列表。
+    pub waivers: Vec<Waiver>,
+}
+
+/// 解析 `zl.toml` 中的 `[hardware]` 段（支持 `io_voltage`、`requires` 中的 `pullup`、`waivers`）。
+pub fn parse_hardware_toml(toml_text: &str) -> HardwareConfig {
+    let mut cfg = HardwareConfig::default();
+    let mut in_hw = false;
+    let mut list_mode: Option<&str> = None;
+
+    for raw in toml_text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && !line.starts_with("[[") && line.ends_with(']') {
+            in_hw = line == "[hardware]";
+            list_mode = None;
+            continue;
+        }
+        if !in_hw {
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("io_voltage") {
+            if let Some(val) = rest.trim().strip_prefix('=') {
+                let s = val.trim().trim_matches('"');
+                if !s.is_empty() {
+                    cfg.io_voltage = Some(s.to_string());
+                }
+            }
+            continue;
+        }
+
+        if line.starts_with("waivers") && line.contains('[') {
+            list_mode = Some("waivers");
+        } else if line.starts_with("requires") && line.contains('[') {
+            list_mode = Some("requires");
+        }
+
+        if let Some(mode) = list_mode {
+            // 解析单行内联表 `{ key = "val", ... }`
+            let mut rest = line;
+            while let Some(open) = rest.find('{') {
+                let after_open = &rest[open + 1..];
+                let Some(close) = after_open.find('}') else {
+                    break;
+                };
+                let body = &after_open[..close];
+                let kv = parse_inline_kv(body);
+                match mode {
+                    "waivers" => {
+                        if let Some(code) = kv.get("code") {
+                            cfg.waivers.push(Waiver {
+                                code: code.clone(),
+                                reason: kv.get("reason").cloned().unwrap_or_default(),
+                                until: kv.get("until").cloned(),
+                            });
+                        }
+                    }
+                    "requires" if kv.get("kind").map(String::as_str) == Some("pullup") => {
+                        if let Some(t) = kv.get("bus").or_else(|| kv.get("net")) {
+                            cfg.pullup_targets.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                    _ => {}
+                }
+                rest = &after_open[close + 1..];
+            }
+            if line.ends_with(']') {
+                list_mode = None;
+            }
+        }
+    }
+    cfg
+}
+
+fn parse_inline_kv(body: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for pair in body.split(',') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"');
+        if !key.is_empty() {
+            out.insert(key.to_string(), val.to_string());
+        }
+    }
+    out
+}
+
+/// 将 [`HardwareConfig`] 应用到已有 [`Netlist`]（设置 `io_voltage`、上拉声明与 `waivers`）。
+pub fn apply_hardware_config(netlist: &mut Netlist, cfg: &HardwareConfig) {
+    if let Some(v) = &cfg.io_voltage {
+        for net in &netlist.nets {
+            for pin in &net.pins {
+                netlist
+                    .attributes
+                    .io_voltage
+                    .entry(pin.clone())
+                    .or_insert_with(|| v.clone());
+            }
+        }
+    }
+    for net in &mut netlist.nets {
+        let lower = net.name.to_ascii_lowercase();
+        if cfg.pullup_targets.contains(&lower) {
+            net.has_pullup = true;
+        }
+    }
+    netlist.waivers.extend(cfg.waivers.iter().cloned());
+    netlist.canonicalize();
+}
+
 fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -846,5 +968,48 @@ mod tests {
             "缺失封装必须标「未声明」而不编造：{bom}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_hardware_toml_and_applies_pullup_and_waivers() {
+        let toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[hardware]
+io_voltage = "3V3"
+requires = [
+  { kind = "pullup", bus = "i2c1_scl", value = "4.7k", to = "3V3" },
+]
+waivers = [
+  { code = "H1040", reason = "演示板未引出 VDDA", until = "1.0" },
+]
+"#;
+        let cfg = parse_hardware_toml(toml);
+        assert_eq!(cfg.io_voltage.as_deref(), Some("3V3"));
+        assert!(cfg.pullup_targets.contains("i2c1_scl"));
+        assert_eq!(cfg.waivers.len(), 1);
+
+        let mut nl = sample_bluepill_netlist();
+        nl.nets[1].has_pullup = false;
+        nl.attributes
+            .unconnected_required_pins
+            .push("U1.VDDA".to_string());
+        apply_hardware_config(&mut nl, &cfg);
+
+        let erc = run_erc(&nl);
+        assert!(
+            erc.is_ok(),
+            "应用 pullup 与合法 waiver 后 ERC 应通过：{}",
+            erc.to_text()
+        );
+
+        // 缺 reason 的 waiver 必须触发 H1090
+        let bad = parse_hardware_toml("[hardware]\nwaivers = [{ code = \"H1040\" }]\n");
+        let mut nl2 = sample_bluepill_netlist();
+        apply_hardware_config(&mut nl2, &bad);
+        let erc2 = run_erc(&nl2);
+        assert!(erc2.findings.iter().any(|f| f.code == "H1090"));
     }
 }

@@ -5591,12 +5591,24 @@ fn build_hw_netlist(entry: &Path) -> Result<zl_hw::Netlist, String> {
         })
         .collect();
 
-    Ok(zl_hw::build_netlist_from_periphs(
-        &chip_name,
-        &board_name,
-        None,
-        &periphs,
-    ))
+    let mut nl = zl_hw::build_netlist_from_periphs(&chip_name, &board_name, None, &periphs);
+    // 若工程根存在 `zl.toml`，读取其中的 `[hardware]` 段（io_voltage / pullup / waivers）
+    if let Some(mut dir) = entry.parent().map(Path::to_path_buf) {
+        loop {
+            let manifest = dir.join("zl.toml");
+            if manifest.is_file() {
+                if let Ok(text) = std::fs::read_to_string(&manifest) {
+                    let cfg = zl_hw::parse_hardware_toml(&text);
+                    zl_hw::apply_hardware_config(&mut nl, &cfg);
+                }
+                break;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    Ok(nl)
 }
 
 /// `zl hw check [--json] <文件或工程>` / `zl hw export <文件或工程> --out <目录>`。
