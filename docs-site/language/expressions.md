@@ -8,8 +8,8 @@ description: 四档溢出、位运算、比较、内置函数与求值顺序
 
 ## 一句话概括
 
-zhul没有"隐式的东西"：**溢出必须显式选档**、**宽度必须显式转换**、**记录只能用构造式**。
-完整清单见 [运算符速查](/language/operators)（生成页）。
+zhul 没有“隐式行为”：**溢出必须显式选档**、**宽度必须显式转换**、**记录统一用构造式**。
+完整清单见 [运算符速查](/language/operators)。
 
 ## 溢出四档
 
@@ -126,9 +126,8 @@ fn keep_last(r: Reading) -> u16 {
 }
 ```
 
-::: info 自研后端的限制
-`--backend zl` 目前只支持**无载荷变体**的 `match`；`Lux(v) => v` 这类绑定会报 `E8002`。
-`clang` 后端两种都支持。见 [后端覆盖范围](/toolchain/backends#zl-arm-当前支持范围)。
+::: tip 穷尽性检查
+`match` 必须覆盖联合类型的每一个变体；若遗漏分支，编译器会直接报 `E3007`。`clang` 与 `zl` 原生后端均支持无载荷与带载荷变体的模式匹配。
 :::
 
 ## 内置函数
@@ -189,6 +188,6 @@ fn move_and_read(dx: i16, i: u16) -> i16 {
 
 ## 相关
 
-- [运算符速查](/language/operators)（生成）
+- [运算符速查](/language/operators)
 - [类型系统](/language/types)
 - [标准库：内建函数](/stdlib/)

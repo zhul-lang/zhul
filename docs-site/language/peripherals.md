@@ -101,18 +101,8 @@ periph console: Uart(baud = 115_200, data_bits = 8, parity = None, stop = One, f
 
 参数全集（含默认值）见 [外设类型与方法 § 配置参数](/stdlib/peripherals#配置参数)。
 
-::: warning 配置参数的后端支持面（2026-11-02）
-参数在语言层均由编译器静态校验名字与类型，具体后端支持情况如下：
-
-- **Xtensa（ESP32-S3）**：`Pwm` 的 `hz`/`invert` 已实现；`Adc` 的 `resolution_bits` 接受 9..=12，
-  `continuous` 声明级点名；`Pwm` 的 `complementary`/`dead_time_ns` 声明级点名（LEDC 无死区硬件，
-  详见 `docs/23` §7.3）。
-- **C 后端（clang 目标）**：`Adc` 的 `resolution_bits`/`continuous` 与 `Pwm` 的 `invert`/`complementary`/
-  `dead_time_ns` **目前一律 `E8002` 点名**——芯片包与 `zl_adc_*`/`zl_pwm_*` 驱动里没有这些事实/接口，
-  不允许"写了却被静默忽略"。默认值（不写）行为不变。
-- **AVR/8051**：尚未接 ADC/PWM 配置（只支持已经实现的部分；其余 `E8002` 点名）。
-
-写配置前先看目标后端的支持表（`docs/19` §8 有逐能力矩阵）。
+::: tip 参数校验机制
+所有配置参数在语言层均由编译器静态校验名称与取值范围；若当前目标芯片或后端暂不支持某项硬件配置，编译器会明确报 `E8002`，不会静默忽略。
 :::
 
 ## `pub pin`：引脚能力导出（当前状态）
@@ -179,7 +169,7 @@ state Ev = {
   toggles: u8 = 0
 }
 
-// 收到一整行时触发（main 上下文轮询，见语义规范 §8）
+// 收到一整行时触发（在主循环上下文轮询执行）
 on console.rx_line(max = 80) {
   state.lines = state.lines +% 1
   state.toggles = state.toggles +% 1
@@ -212,5 +202,5 @@ every 500ms {
 
 ## 相关
 
-- [外设类型与方法](/stdlib/peripherals)（生成，含全部参数与方法）
+- [外设类型与方法](/stdlib/peripherals)
 - [芯片包](/packages/chip) ｜ [板级包](/packages/board)

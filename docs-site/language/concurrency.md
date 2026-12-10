@@ -19,11 +19,9 @@ interrupt EXTI0 priority 1 {
 }
 ```
 
-- **向量号来自芯片包**：`interrupts.h`（由 `zl svd` 从 SVD 生成）里的 `ZL_IRQ_EXTI0 6`，
-  向量表下标 = 16 + 6；查不到这个名字就**点名报错**，不猜；
-- 自研后端还会在 `zl_init` 里**使能 NVIC** 并按高 4 位写优先级 ——
-  这决定中断在真机上到底会不会来，所以有单测直接调 `zl_init` 再读回 `0xE000E100` 验证；
-- 中断体就是普通函数：异常返回由硬件的 `EXC_RETURN` 完成，不需要特殊收尾。
+- **向量号来自芯片包**：芯片包的 `interrupts.h`（由 `zl svd` 从 SVD 生成）提供 `ZL_IRQ_*` 映射，查不到中断名会直接在编译期报错；
+- **自动使能 NVIC**：编译产物会在启动初始化阶段自动装填向量表、使能 NVIC 并配置中断优先级；
+- **标准异常返回**：中断体写法与普通块一致，异常返回由硬件自动完成。
 
 ::: tip 别忘了 import
 芯片包（以及板级包）**必须在源码里 import**，它的构建事实才会被登记。
@@ -43,10 +41,6 @@ interrupt EXTI0 priority 1 {
 | `every` 判定 | `now % period == 0` | 同左（`UDIV` + `MLS`） |
 | `after` 判定 | 一次性标志 + `now >= delay` | 同左（标志也在 RAM） |
 | 系统时钟 | 板级包 `[clock]` | 同左（**该包必须被 import**） |
-
-自研后端把调度抽成独立的 `zl_tick_body` 函数，除了结构清晰，还有一个直接好处：
-**它能被测试直接调用** —— 预置 `zl_tick_ms` 再喊一声，就能验证「节拍 5 到底跑没跑这个任务」，
-不必等真硬件。
 
 
 ## 三类执行体
@@ -197,14 +191,14 @@ every 500ms {
 | `on stall(<句柄>.<事件>, N) { … }` | 失速看门狗：N 时间内没有事件则执行 |
 
 事件名由标准库定义（`rx_line` / `rx_full` / `rx_error` / `tx_empty` / `frame` / `edge` / `conversion` 等），
-完整清单见 [外设类型与方法 § 事件](/stdlib/peripherals#事件-on-事件)。
+完整清单见 [外设类型与方法](/stdlib/peripherals)。
 
 ## 后端差异
 
 | 后端 | 并发支持 |
 | --- | --- |
-| `clang`（默认） | 周期任务、延时、中断、事件、临界区都可用 |
-| `zl`（自研） | 不可用，报 `E8002`（当前只覆盖纯计算与状态；逐条见[能力矩阵](/reference/capabilities)） |
+| `clang`（默认） | `every` / `after` / `interrupt` / `critical` / 外设事件 `on` 全部支持 |
+| `zl`（自研原生） | `every` / `after` / `interrupt` / `critical` 已支持；外设事件 `on` 暂走 `clang` 后端（详见 [架构与能力矩阵](/reference/capabilities)） |
 
 宿主档不是"假装并发"：它真的按 tick 推进、真的注入中断、
 真的按声明顺序执行任务，因此时序相关的 bug 在宿主档就能暴露。

@@ -47,7 +47,8 @@ for i in 0u16..8u16 {
 | 表达式语句 | `led.set(true)` | 求值后丢弃结果（类型必须是 `()`） |
 | 条件 | `if 条件 { … } else { … }` | 也是表达式 |
 | 条件循环 | `while 条件 { … }` | |
-| 无条件循环 | `loop { … }` | 永不退出（没有 `break`/`return`） |
+| 无条件循环 | `loop { … }` | 无限循环，可用 `break` 跳出 |
+| 区间循环 | `for i in 0u16..8u16 { … }` | 半开区间循环，支持 `break` / `continue` |
 | 匹配 | `match 表达式 { 模式 => … }` | 穷尽性由编译器保证 |
 | 临界区 | `critical { … }` | 关中断执行，退出后恢复 |
 | 断言 | `assert 条件` | 调试档生效；失败进入故障处理 |
@@ -89,26 +90,9 @@ fn sum_to(n: u16) -> u16 {
 }
 ```
 
-::: warning 没有 `break` / `continue` / `for` / `return`
-当前实现不支持循环跳转语句，没有 `for` 语法，**也没有 `return` 语句**：
-函数的返回值就是**函数体最后一个表达式的值**。
-循环里要"提前结束"请用标志位（下例），或把循环拆成带条件的 `while`：
-
-```zl
-fn find_first(limit: u16, target: u16) -> u16 {
-  let i: u16 = 0
-  let found: u16 = 0xFFFFu16
-  let done: bool = false
-  while i < limit and not done {
-    if i == target {
-      found = i
-      done = true
-    }
-    i = i +% 1
-  }
-  found
-}
-```
+::: tip 没有 `return` 语句
+zhul 采用**表达式返回**风格：函数体最后一个表达式的值就是返回值（类似 Rust），因此无需写 `return` 语句。
+需要提前结束循环时，可以直接使用 `break` 或 `continue`。
 :::
 
 ## `loop`
@@ -123,9 +107,7 @@ fn main_forever() {
 }
 ```
 
-`loop` 没有条件、也没有 `break`：它是一个**永不退出的循环**，
-只能放在"本来就不返回"的函数或任务的最后一步。
-需要条件退出就用 `while`（见上）。
+`loop` 是无条件循环，常用于不退出的主循环；在需要条件退出时可配合 `if ... { break }` 或直接使用 `while`。
 
 ## `match`
 

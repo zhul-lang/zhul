@@ -178,10 +178,8 @@ every 100ms {
 }
 ```
 
-::: tip 多文件示例的完整版本
-上面的三段代码在仓库里有一个**能直接跑**的完整工程：
-[`examples/multi-file`](/guide/examples#multi-file)（宿主档与真机档都已通过构建测试）。
-本页为了讲清 `import` 的写法把它们拆开展示，因此不参与"片段必须能单独编译"的校验。
+::: tip 完整多文件示例
+参见 [示例导览 · multi-file](/guide/examples#multi-file)。
 :::
 
 ::: info `state` 只能有一个

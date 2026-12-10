@@ -1,6 +1,6 @@
 ---
 title: 词法与关键字
-description: 注释、标识符、字面量与 31 个保留字
+description: 注释、标识符、字面量与核心保留字
 ---
 
 # 词法与关键字
@@ -52,7 +52,7 @@ every 100ms {
 | 浮点 | `1.5`、`1e3` | `f32` | 有 FPU 的目标才会用硬件；否则走软件浮点 |
 | 布尔 | `true`、`false` | `bool` | |
 | 时间 | `250us`、`100ms`、`1s`、`10ns` | `Duration` | 单位紧跟数字；`ns` / `us` / `ms` / `s` |
-| 字符串（`str`） | `"panic 用的消息"` | —— | 只在**编译期**可用（`panic "…"` 这类诊断消息）；把 `str` 用作变量或参数类型会被后端拒绝（`E8002`）——见本页顶部的能力状态表 |
+| 字符串（`str`） | `"hello"` | `str` | 显式长度的只读 UTF-8 字符串视图，可配合 `len`、`eq`、`has_prefix`、`bytes` 或 `Uart.write` 使用 |
 | 数组 | `[1u8, 2u8, 3u8]` | `u8[3]` | 定长数组字面量 |
 | 记录构造 | `Point(x = 1i16, y = 2i16)` | `Point` | **只有构造式**，没有记录字面量（理由见下） |
 | 联合变体 | `Red`、`Lux(v)` | `Phase` / `Reading` | 无载荷写名字，带载荷写调用形式 |
@@ -63,9 +63,9 @@ every 100ms {
 未知字段或缺失字段都会报错。见 [类型系统](/language/types#记录)。
 :::
 
-## 保留字（31 个）
+## 保留字
 
-完整清单见 **[关键字速查](/language/keywords)**（由源码里的关键字表生成，逐项对应）。
+完整清单见 **[关键字速查](/language/keywords)**。
 
 按用途分组：
 
@@ -92,5 +92,5 @@ every 100ms {
 
 ## 相关
 
-- [关键字速查](/language/keywords)（生成）
-- [文法（EBNF）](/language/grammar)（生成）
+- [关键字速查](/language/keywords)
+- [文法（EBNF）](/language/grammar)
