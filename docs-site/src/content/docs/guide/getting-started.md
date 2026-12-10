@@ -17,17 +17,32 @@ description: 5 分钟从零安装 zhul 并跑通第一个 LED 闪烁程序
 
 ## 安装 `zl`
 
+### macOS / Linux（Homebrew）
+
+```console
+$ brew install zhul-lang/tap/zhul
+$ zl --version
+```
+
+### Windows（Scoop / Winget）
+
+```powershell
+# Scoop（推荐，免审核即时更新）
+scoop bucket add zhul https://github.com/zhul-lang/scoop-bucket
+scoop install zhul
+
+# Winget（官方源收录后可用）
+winget install zhul-lang.zhul
+```
+
+### 从源码构建（任意平台）
+
 ```console
 $ git clone https://github.com/zhul-lang/zhul.git
 $ cd zhul
 $ cargo build --release -p zl
-$ ./target/release/zl --help
-```
-
-将编译好的二进制加入 `PATH`（方便在任意目录直接运行 `zl`）：
-
-```console
 $ export PATH="$PWD/target/release:$PATH"
+$ zl --help
 ```
 
 ## 第一个程序：LED 闪烁

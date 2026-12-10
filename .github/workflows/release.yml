@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.3.0)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -17,6 +22,8 @@ jobs:
         include:
           - os: macos-14
             platform: darwin-arm64
+          - os: macos-13
+            platform: darwin-x86_64
           - os: ubuntu-latest
             platform: linux-x86_64
           - os: windows-latest
@@ -24,9 +31,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: rustfmt, clippy
+      - uses: dtolnay/rust-toolchain@stable
       - name: 构建并从零解包验证发行包
         run: python3 tools/release-package.py --platform ${{ matrix.platform }}
       - name: 校验发行版本一致性
@@ -35,29 +40,68 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.platform }}
-          path: dist/zl-*-${{ matrix.platform }}.tar.gz
+          path: |
+            dist/zl-*-${{ matrix.platform }}.tar.gz
+            dist/zl-*-${{ matrix.platform }}.zip
 
   publish:
     needs: package
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           merge-multiple: true
-      - name: 生成顶层 SHA256SUMS 并校验 tag 与版本一致
+      - name: 生成顶层 SHA256SUMS 与包管理器清单（Homebrew / Scoop / Winget）
+        id: meta
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          CARGO_VER="$(python3 -c 'import tools.check_release' 2>/dev/null || grep -A5 '^\[workspace.package\]' Cargo.toml | grep '^version' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          test "$TAG_VER" = "$CARGO_VER"
+          CARGO_VER="$(grep -A5 '^\[workspace.package\]' Cargo.toml | grep '^version' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          TAG_NAME="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG_NAME" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          fi
+          if [ "${TAG_NAME#v}" = "$TAG_NAME" ]; then
+            TAG_NAME="v${CARGO_VER}"
+          fi
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
           cd release-artifacts
-          sha256sum zl-*.tar.gz > SHA256SUMS
+          sha256sum zl-*.tar.gz zl-*.zip > SHA256SUMS
           cat SHA256SUMS
+          cd ..
+          python3 tools/gen-pkg-manifests.py \
+            --version "${CARGO_VER}" \
+            --sums release-artifacts/SHA256SUMS \
+            --out release-manifests
+          tar -czf release-artifacts/pkg-manifests-${TAG_NAME}.tar.gz -C release-manifests .
       - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
           files: |
             release-artifacts/zl-*.tar.gz
+            release-artifacts/zl-*.zip
             release-artifacts/SHA256SUMS
+            release-artifacts/pkg-manifests-*.tar.gz
+      - name: 自动同步 Homebrew Tap 与 Scoop Bucket（若配置了 TAP_GITHUB_TOKEN）
+        if: env.TAP_TOKEN != ''
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          git config --global user.name "zhul-release-bot"
+          git config --global user.email "bot@zhul-lang.org"
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/zhul-lang/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp release-manifests/homebrew/Formula/zhul.rb tap/Formula/zhul.rb
+          cd tap && git add Formula/zhul.rb && git diff --cached --quiet || (git commit -m "chore: update zhul to v${VER}" && git push)
+          cd ..
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/zhul-lang/scoop-bucket.git" scoop
+          mkdir -p scoop/bucket
+          cp release-manifests/scoop/bucket/zhul.json scoop/bucket/zhul.json
+          cd scoop && git add bucket/zhul.json && git diff --cached --quiet || (git commit -m "chore: update zhul to v${VER}" && git push)

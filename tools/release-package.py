@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,7 +56,7 @@ def sh(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[s
     return subprocess.run(cmd, cwd=cwd or ROOT, capture_output=True, text=True)
 
 
-SUPPORTED_PLATFORMS = ("darwin-arm64", "linux-x86_64", "windows-x86_64")
+SUPPORTED_PLATFORMS = ("darwin-arm64", "darwin-x86_64", "linux-x86_64", "windows-x86_64")
 
 
 def detect_platform_label() -> str:
@@ -133,6 +134,12 @@ def main() -> int:
         tarball = DIST / f"{tag}.tar.gz"
         with tarfile.open(tarball, "w:gz") as tf:
             tf.add(stage, arcname=tag)
+        if is_windows:
+            zip_path = DIST / f"{tag}.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(stage.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, arcname=f"{tag}/{p.relative_to(stage).as_posix()}")
 
         # ③ **解包后真的跑一遍**（这才是验证）
         if unpack.exists():

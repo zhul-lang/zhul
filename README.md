@@ -55,7 +55,24 @@
 
 ### 安装
 
-需要 Rust stable 工具链：
+**macOS / Linux（Homebrew）**
+
+```bash
+brew install zhul-lang/tap/zhul
+```
+
+**Windows（Scoop / Winget）**
+
+```powershell
+# Scoop
+scoop bucket add zhul https://github.com/zhul-lang/scoop-bucket
+scoop install zhul
+
+# Winget（提交审核入库后生效）
+winget install zhul-lang.zhul
+```
+
+**从源码构建（任意平台，需 Rust stable）**
 
 ```bash
 git clone https://github.com/zhul-lang/zhul.git
