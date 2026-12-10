@@ -17,16 +17,17 @@ const ebnfGrammar = JSON.parse(
 )
 
 export default defineConfig({
+  base: process.env.VITEPRESS_BASE || '/',
   lang: 'zh-CN',
-  title: 'zhul Zhulong',
+  title: 'zhul',
   description:
-    'zhul（Zhulong）：面向 STM32 等裸机目标的嵌入式语言与工具链 —— 语言参考、标准库、包与构建、工具链与设计文档',
+    'zhul（Zhul）：面向 MCU 裸机与轻量固件的静态编译嵌入式语言与 Rust 单栈工具链 —— 语言参考、标准库、包与构建、工具链与设计文档',
   cleanUrls: true,
   lastUpdated: true,
   head: [
     ['meta', { name: 'theme-color', content: '#7c3aed' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'zhul Zhulong 官方文档' }],
+    ['meta', { property: 'og:title', content: 'zhul 官方文档' }],
   ],
 
   markdown: {
@@ -38,7 +39,7 @@ export default defineConfig({
 
   themeConfig: {
     logo: '/logo.svg',
-    siteTitle: 'zhul Zhulong',
+    siteTitle: 'zhul',
 
     nav: [
       { text: '指南', link: '/guide/', activeMatch: '^/guide/' },
