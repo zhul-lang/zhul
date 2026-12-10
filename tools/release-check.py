@@ -397,7 +397,7 @@ def main() -> int:
     rows.append(run("标准库参考穷尽校验", [PY, "tools/check-stdlib-methods.py", "--quiet"]))
     # 断言强度审计（S2）：找"能通过但通过得没有意义"的断言（弱断言比没断言更坏）
     rows.append(run("断言强度审计", [PY, "tools/check-assertions.py", "--quiet"]))
-    # 共享事实（T3）：给zhul-simulation/曜灵对接用的文档必须与实现一致（来源可达 + 产物名实测一致）
+    # 共享事实（T3）：给zhul-simulation/zhul-hardware对接用的文档必须与实现一致（来源可达 + 产物名实测一致）
     rows.append(run("共享事实校验", [PY, "tools/check-shared-facts.py", "--quiet"]))
     # 诊断参数名（防「名字写错 / 模板有洞」→ 用户看到没被替换的占位符）
     rows.append(run("诊断参数名校验", [PY, "tools/check-diagnostic-args.py", "--quiet"]))

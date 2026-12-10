@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""共享事实校验（T3）：这份文档是给zhul-simulation/曜灵对接用的，它**必须与实现一致**。
+"""共享事实校验（T3）：这份文档是给zhul-simulation/zhul-hardware对接用的，它**必须与实现一致**。
 
 校验两件事，都是"文档一漂移就会误导对面"的地方：
 

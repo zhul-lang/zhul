@@ -16,7 +16,7 @@
 | `check-docs.py` | 校验zhul设计文档的一致性。 |  |  |
 | `check-editor-plugins.py` | 校验编辑器插件工程内部与仓库之间的一致性（**离线**可跑，无需 JDK / IDE）。 | ✓ |  |
 | `check-packages.py` | 社区包门禁：仓库里**每一个包**都必须是合规的、且能真的编译。 | ✓ |  |
-| `check-shared-facts.py` | 共享事实校验（T3）：这份文档是给zhul-simulation/曜灵对接用的，它**必须与实现一致**。 |  |  |
+| `check-shared-facts.py` | 共享事实校验（T3）：这份文档是给zhul-simulation/zhul-hardware对接用的，它**必须与实现一致**。 |  |  |
 | `check-stdlib-methods.py` | 标准库参考的**穷尽执行校验**。 |  |  |
 | `fetch-idf-includes.py` | 把 esp-idf 头文件的 **#include 闭包**落进芯片包的 `vendor/idf/include/`。 |  |  |
 | `gd32vf103-enter-boot.py` | GD32VF103 串口引导：进引导模式的自查 + 握手（0x7F）逐帧取字节。 |  |  |

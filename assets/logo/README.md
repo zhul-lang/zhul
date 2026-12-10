@@ -77,10 +77,10 @@
 | 产品 | 文件 | 道具 | 对应模块 |
 | --- | --- | --- | --- |
 | **zhul** | `products/zhul.svg` | 蜡烛 | 语言与编译器（`zl-text`…`zl-link`） |
-| **赤虬** | `products/chiqiu.svg` | 包裹 | 包平台（`zl-pkg`、`zl-svd`） |
+| **zhul-pkg** | `products/zhul-pkg.svg` | 包裹 | 包平台（`zl-pkg`、`zl-svd`） |
 | **zhul-simulation** | `products/zhul-simulation.svg` | 示波屏 | 仿真平台（`zl-sim`） |
-| **执明** | `products/zhiming.svg` | 代码窗 | 开发者工作台（`zl-lsp`） |
-| **曜灵** | `products/yaoling.svg` | 芯片 | 真机与硬件产出（`zl-hw`） |
+| **zhul-studio** | `products/zhul-studio.svg` | 代码窗 | 开发者工作台（`zl-lsp`） |
+| **zhul-hardware** | `products/zhul-hardware.svg` | 芯片 | 真机与硬件产出（`zl-hw`） |
 
 每个产品另有 `-512.png` 透明底位图。
 

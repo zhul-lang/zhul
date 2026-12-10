@@ -3356,7 +3356,7 @@ impl<'a> Gen<'a> {
         self.indent -= 1;
         self.line("}");
         // `step(dt)`：只推进**虚拟时间**并跑同一份节拍主体（宿主档、仅测试）。
-        // 粒度是毫秒：`step(10ms)` = 10 次节拍。真机档另有语义（HIL 由曜灵负责）。
+        // 粒度是毫秒：`step(10ms)` = 10 次节拍。真机档另有语义（HIL 由zhul-hardware负责）。
         if self.opts.tests {
             self.line("/* ── step(dt)：虚拟时间推进（毫秒粒度）── */");
             self.line("static void zl_step_ms(u32 ms) {");

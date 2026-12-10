@@ -10,7 +10,7 @@
 //! 跳过会打印原因，不会伪装成通过。
 //!
 //! **硅上未验证**：这里验证的是"能产出形状正确的产物 + 挂钩都真的编进去了"，
-//! 不是"上板能跑"（那要硬件，属于曜灵/zhul-simulation那一边）。
+//! 不是"上板能跑"（那要硬件，属于zhul-hardware/zhul-simulation那一边）。
 
 use std::path::PathBuf;
 use std::process::Command;
